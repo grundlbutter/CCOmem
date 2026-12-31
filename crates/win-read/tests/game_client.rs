@@ -11,7 +11,6 @@ use common::{
     beside, debug_is_on, game, may_debug_programs, named, own_session, own_user, pattern, Protect,
     NO_SUCH_PID, RIGHT_TO_ASK, RIGHT_TO_READ,
 };
-use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // The numbers Windows gives for a region that is in use, for a private one, for what may be
@@ -545,53 +544,17 @@ fn falls_back_to_the_narrower_rights() {
     assert_eq!(process.read(block, 4).unwrap_err(), ReadError::Gone);
 }
 
-/// Waits up to a few seconds for a process id to leave the list of game clients. Only the
-/// list is read meanwhile: nothing is asked of the process.
-fn leaves_the_list(pid: u32) -> bool {
-    for _ in 0..100 {
-        if !listed(pid) {
-            return true;
-        }
-        sleep(Duration::from_millis(30));
-    }
-    false
-}
-
 #[test]
-fn other_clients_are_opened_or_skipped() {
-    // The real game may be running, with more rights than this test has. Windows then
-    // refuses to open it, and that is all that happens: nothing of it is read here.
-    let own = game();
-    for found in clients().unwrap() {
-        if found.pid == own.pid() {
-            continue;
-        }
-        match GameProcess::open(found.pid) {
-            // A stand-in of another test, or a client this test may open.
-            Ok(process) => assert_eq!(process.pid(), found.pid),
-            // A client with more rights.
-            Err(OpenError::AccessDenied) => {}
-            Err(OpenError::Other(error)) => panic!("a client could not be opened: {error}"),
-            // Left are "gone" and "not a game client". They are right for a client that
-            // ended since it was listed, and for a process id that went to another program
-            // since then. Such a client leaves the list. For one that still runs, only the
-            // answers above are right.
-            Err(error) => {
-                if leaves_the_list(found.pid) {
-                    continue;
-                }
-                // Still listed: then a new client was given the old process id meanwhile,
-                // and it is opened or refused like any other.
-                match GameProcess::open(found.pid) {
-                    Ok(process) => assert_eq!(process.pid(), found.pid),
-                    Err(OpenError::AccessDenied) => {}
-                    Err(again) => panic!(
-                        "client {} still runs, and opening it gave {error:?}, then {again:?}",
-                        found.pid
-                    ),
-                }
-            }
-        }
+fn every_client_of_the_list_opens_by_its_id() {
+    // The real game may be running too. Only the two stand-ins that this test started are
+    // opened: their ids are picked out of the list before anything is opened.
+    let (one, other) = (game(), game());
+    let own = [one.pid(), other.pid()];
+    let mut listed: Vec<u32> = clients().unwrap().iter().map(|found| found.pid).collect();
+    listed.retain(|pid| own.contains(pid));
+    assert_eq!(listed.len(), 2);
+    for pid in listed {
+        assert_eq!(GameProcess::open(pid).unwrap().pid(), pid);
     }
 }
 
