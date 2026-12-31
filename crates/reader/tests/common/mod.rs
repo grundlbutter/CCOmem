@@ -9,7 +9,7 @@ pub mod client;
 
 use ccomem_reader::request::Request;
 use ccomem_reader::{serve_with, Answer, Handler, Limits};
-use ccomem_win_read::{Access, Caller, PipeError, PipeServer, StopFlag};
+use ccomem_win_read::{Access, Caller, Owner, PipeError, PipeServer, StopFlag};
 use client::{unique_name, Client};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -54,7 +54,8 @@ impl Served {
     /// Makes a pipe under a name of its own and serves it with this handler.
     pub fn start<H: Handler + Send + Sync + 'static>(handler: Arc<H>, limits: Limits) -> Served {
         let name = unique_name();
-        let server = PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+        let server =
+            PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
         let stop = StopFlag::new().unwrap();
         let thread = {
             let stop = stop.clone();

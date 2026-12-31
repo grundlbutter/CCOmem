@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+default-run = "ccomem-reader"
 
 [dependencies]
 ccomem-win-read = { path = "../win-read" }
@@ -24,6 +25,14 @@ features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ]
+
+# Writes the manifest of the program when it is built. Nothing of it is in the program.
+[build-dependencies]
+embed-manifest = "1.5"
+
+[[bin]]
+name = "ccomem-reader"
+path = "src/main.rs"
 
 # The stand-in game that this crate's tests start instead of the real game. Its source is
 # shared: see the top of tools/fakegame/main.rs for why it is built here.

@@ -4,7 +4,7 @@
 
 mod common;
 
-use ccomem_win_read::{Access, Kind, PipeError, PipeServer, StopFlag};
+use ccomem_win_read::{Access, Kind, Owner, PipeError, PipeServer, StopFlag};
 use common::client::{unique_name, Client, ANONYMOUS, RIGHTS};
 use common::open_handles;
 use std::time::Duration;
@@ -73,7 +73,7 @@ fn round(server: &mut PipeServer, name: &str, stop: &StopFlag, number: usize) {
                 PipeError::TimedOut
             );
             assert_eq!(
-                PipeServer::create(name, Access::InteractiveUsers).unwrap_err(),
+                PipeServer::create(name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
                 PipeError::NameTaken
             );
         }
@@ -83,7 +83,8 @@ fn round(server: &mut PipeServer, name: &str, stop: &StopFlag, number: usize) {
 #[test]
 fn no_handle_is_left_open() {
     let name = unique_name();
-    let mut server = PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    let mut server =
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
     let stop = StopFlag::new().unwrap();
     // The first rounds make Windows and this program open what they open only once.
     for number in 0..12 {

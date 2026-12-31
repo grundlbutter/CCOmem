@@ -11,6 +11,7 @@ name = "ccomem-reader"
 version = "0.1.0"
 dependencies = [
  "ccomem-win-read",
+ "embed-manifest",
  "windows-sys",
 ]
 
@@ -20,6 +21,12 @@ version = "0.1.0"
 dependencies = [
  "windows-sys",
 ]
+
+[[package]]
+name = "embed-manifest"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba92c8f4591bf29f89716b45e5f5f56577adbb81426e5620c6e994da7c88bb7a"
 
 [[package]]
 name = "windows-sys"

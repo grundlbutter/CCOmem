@@ -4,8 +4,8 @@
 mod common;
 
 use ccomem_win_read::{
-    Access, Caller, Connection, Kind, PipeError, PipeServer, StopFlag, WinError, MAX_ANSWER,
-    MAX_CONNECTIONS, MAX_REQUEST,
+    is_elevated, Access, Caller, Connection, Kind, Owner, PipeError, PipeServer, StopFlag,
+    WinError, MAX_ANSWER, MAX_CONNECTIONS, MAX_REQUEST,
 };
 use common::client::{
     unique_name, Client, ALL_BUSY, ANONYMOUS, CONTEXT_TRACKING, IDENTIFICATION, READ_CONTROL,
@@ -19,7 +19,9 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
-use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+};
 use windows_sys::Win32::System::Pipes::{
     GetNamedPipeInfo, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
 };
@@ -48,7 +50,7 @@ const CANNOT_IMPERSONATE: u32 = 1368;
 /// A new pipe under a name of its own.
 fn server() -> (PipeServer, String) {
     let name = unique_name();
-    let server = PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    let server = PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
     (server, name)
 }
 
@@ -420,13 +422,14 @@ fn ending_waits_no_longer_than_its_limit() {
 #[test]
 fn a_second_server_finds_the_name_taken() {
     let (mut server, name) = server();
-    let second = PipeServer::create(&name, Access::InteractiveUsers).unwrap_err();
+    let second =
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err();
     assert_eq!(second, PipeError::NameTaken);
     assert_eq!(second.to_string(), "the name is taken");
     // Also while the first one has a caller and waits for the next.
     let (mut client, mut connection) = connect(&mut server, &name);
     assert_eq!(
-        PipeServer::create(&name, Access::InteractiveUsers).unwrap_err(),
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
         PipeError::NameTaken
     );
     // The first server still works.
@@ -435,12 +438,12 @@ fn a_second_server_finds_the_name_taken() {
     // The name stays taken for as long as a connection of the first server is open.
     drop(server);
     assert_eq!(
-        PipeServer::create(&name, Access::InteractiveUsers).unwrap_err(),
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
         PipeError::NameTaken
     );
     // When the last one is gone, the name is free again.
     drop(connection);
-    PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
 }
 
 #[test]
@@ -457,16 +460,16 @@ fn a_name_is_plain() {
         &"a".repeat(65),
     ] {
         assert_eq!(
-            PipeServer::create(name, Access::InteractiveUsers).unwrap_err(),
+            PipeServer::create(name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
             PipeError::BadName,
             "{name:?}"
         );
     }
     // 64 characters are the most.
     let longest = format!("{}-{}", unique_name(), "a".repeat(64));
-    PipeServer::create(&longest[..64], Access::InteractiveUsers).unwrap();
+    PipeServer::create(&longest[..64], Access::InteractiveUsers, Owner::ThisAccount).unwrap();
     let name = format!("{}_A.z", unique_name());
-    PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
 }
 
 #[test]
@@ -659,7 +662,7 @@ fn the_pipe_has_room_for_one_more_caller() {
     );
     // A second server finds the name taken, also now that the pipe is full.
     assert_eq!(
-        PipeServer::create(&name, Access::InteractiveUsers).unwrap_err(),
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
         PipeError::NameTaken
     );
     // When a connection has ended, the caller that waited is served.
@@ -781,7 +784,11 @@ extern "system" {
 
 /// The access list and the label of an open pipe, as Windows writes them.
 fn descriptor_of(pipe: RawHandle) -> String {
-    let parts = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    parts_of(pipe, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)
+}
+
+/// These parts of the security descriptor of an open pipe, as Windows writes them.
+fn parts_of(pipe: RawHandle, parts: u32) -> String {
     let mut descriptor = null_mut();
     // SAFETY: the handle is open, the four pointers that are null are allowed to be, and
     // `descriptor` is a place for one pointer.
@@ -823,7 +830,10 @@ fn descriptor_of(pipe: RawHandle) -> String {
 
 #[test]
 fn the_descriptor_is_this_text() {
-    assert_eq!(Access::InteractiveUsers.descriptor(), DESCRIPTOR);
+    assert_eq!(
+        Access::InteractiveUsers.descriptor(Owner::ThisAccount),
+        DESCRIPTOR
+    );
     // And that is what Windows holds for the pipe, for its first instance and for a later
     // one. Windows adds one mark of its own to the label (AI): it may pass the label on.
     let (mut server, name) = server();
@@ -836,10 +846,70 @@ fn the_descriptor_is_this_text() {
 }
 
 #[test]
+fn a_pipe_can_name_its_owner() {
+    let text = Access::InteractiveUsers.descriptor(Owner::Administrators);
+    assert_eq!(text, format!("O:BA{DESCRIPTOR}"));
+}
+
+#[test]
+fn only_administrators_may_give_that_owner() {
+    let name = unique_name();
+    let made = PipeServer::create(&name, Access::InteractiveUsers, Owner::Administrators);
+    if is_elevated().unwrap() {
+        // A test that runs with administrator rights may give it, to every instance.
+        let mut server = made.unwrap();
+        for _ in 0..2 {
+            let reader = Client::open_with(&name, READ_CONTROL, Some(IDENTIFICATION)).unwrap();
+            let owner = parts_of(reader.handle(), OWNER_SECURITY_INFORMATION);
+            assert_eq!(owner, "O:BA");
+            drop(accept(&mut server));
+        }
+        return;
+    }
+    let error = made.unwrap_err();
+    assert_eq!(error, PipeError::OwnerRefused);
+    assert!(error.to_string().contains("1307"), "{error}");
+    // No pipe with another owner was made in its place.
+    let opened = Client::open_once(&name, READ_CONTROL, Some(IDENTIFICATION));
+    assert_eq!(opened.unwrap_err().raw_os_error(), Some(2));
+}
+
+#[test]
+fn else_a_pipe_belongs_to_the_account() {
+    if is_elevated().unwrap() {
+        // Windows gives what such a program makes to the group Administrators.
+        return;
+    }
+    let (_server, name) = server();
+    let reader = Client::open_with(&name, READ_CONTROL, Some(IDENTIFICATION)).unwrap();
+    let owner = parts_of(reader.handle(), OWNER_SECURITY_INFORMATION);
+    assert_eq!(owner, format!("O:{}", own_user()));
+}
+
+#[test]
+fn a_flag_can_be_waited_for() {
+    let stop = StopFlag::new().unwrap();
+    let started = Instant::now();
+    assert!(!stop.wait(SHORT).unwrap());
+    assert!(started.elapsed() >= SHORT);
+    let setter = stop.clone();
+    let thread = thread::spawn(move || {
+        sleep(SHORT);
+        setter.set().unwrap();
+    });
+    let started = Instant::now();
+    assert!(stop.wait(SOON).unwrap());
+    assert!(started.elapsed() < SOON);
+    thread.join().unwrap();
+    assert!(stop.wait(Duration::ZERO).unwrap());
+}
+
+#[test]
 fn errors_say_what_happened() {
     let all = [
         PipeError::BadName,
         PipeError::NameTaken,
+        PipeError::OwnerRefused,
         PipeError::TooLarge,
         PipeError::Closed,
         PipeError::TimedOut,

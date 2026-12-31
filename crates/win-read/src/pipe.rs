@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_OWNER, ERROR_IO_PENDING,
+    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SDDL_REVISION_1;
 use windows_sys::Win32::Security::{RevertToSelf, SECURITY_ATTRIBUTES};
@@ -64,9 +64,23 @@ pub enum Access {
     InteractiveUsers,
 }
 
+/// Whom a pipe belongs to. A caller can ask Windows for the owner of the pipe they opened,
+/// and tells by it whether the real reader is at the other end: Windows lets nobody without
+/// administrator rights make a pipe that belongs to Administrators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// The group Administrators. The service makes its pipes so.
+    Administrators,
+    /// No owner is named, and Windows takes the account the program runs as. The way for
+    /// tests makes its pipes so.
+    ThisAccount,
+}
+
 impl Access {
-    /// The security descriptor of a pipe for these callers, in the notation of Windows. It
-    /// is fixed text: nothing a caller sends goes into it.
+    /// The security descriptor of a pipe for these callers and with this owner, in the
+    /// notation of Windows. It is fixed text: nothing a caller sends goes into it.
+    ///
+    /// With `O:BA` in front, the pipe belongs to the group Administrators.
     ///
     /// The pipe's owner (`OW`), the system (`SY`) and administrators (`BA`) get full
     /// control. Interactive users (`IU`) get the rights to read data, write data, read
@@ -74,9 +88,12 @@ impl Access {
     /// together are 0x12008b. The right to make an instance of the pipe is not among them:
     /// only the server may do that. The label of medium level (`ME`) with "no write up"
     /// (`NW`) and "no read up" (`NR`) keeps every program of a lower level out.
-    pub const fn descriptor(self) -> &'static str {
-        match self {
-            Access::InteractiveUsers => {
+    pub const fn descriptor(self, owner: Owner) -> &'static str {
+        match (self, owner) {
+            (Access::InteractiveUsers, Owner::Administrators) => {
+                "O:BAD:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12008b;;;IU)S:(ML;;NWNR;;;ME)"
+            }
+            (Access::InteractiveUsers, Owner::ThisAccount) => {
                 "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12008b;;;IU)S:(ML;;NWNR;;;ME)"
             }
         }
@@ -110,6 +127,9 @@ pub enum PipeError {
     BadName,
     /// A pipe of this name exists already: another program made it.
     NameTaken,
+    /// Windows does not let this program make a pipe that belongs to Administrators. That
+    /// takes administrator rights.
+    OwnerRefused,
     /// The length of a request or of an answer is above its limit.
     TooLarge,
     /// The caller closed their end in the middle of a request, or before an answer.
@@ -129,6 +149,9 @@ impl fmt::Display for PipeError {
         f.write_str(match self {
             PipeError::BadName => "a pipe cannot have this name",
             PipeError::NameTaken => "the name is taken",
+            PipeError::OwnerRefused => {
+                "Windows refused to make a pipe that belongs to Administrators (error 1307)"
+            }
             PipeError::TooLarge => "the length is above the limit",
             PipeError::Closed => "the caller closed the connection",
             PipeError::TimedOut => "the time limit passed",
@@ -194,9 +217,16 @@ impl StopFlag {
 
     /// Whether the flag is set.
     pub fn is_set(&self) -> Result<bool> {
-        // SAFETY: the event is open for as long as this value lives. A time of zero asks
-        // without waiting.
-        match unsafe { WaitForSingleObject(self.0.raw(), 0) } {
+        // A time of zero asks without waiting.
+        self.wait(Duration::ZERO)
+    }
+
+    /// Waits until the flag is set, or until this much time has passed. Says whether the
+    /// flag is set. A time longer than Windows counts, about 49 days, is cut to that.
+    pub fn wait(&self, time: Duration) -> Result<bool> {
+        let millis = Until::after(time).millis().min(INFINITE - 1);
+        // SAFETY: the event is open for as long as this value lives. The time is a number.
+        match unsafe { WaitForSingleObject(self.0.raw(), millis) } {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => Ok(false),
             _ => Err(last_error("WaitForSingleObject")),
@@ -400,10 +430,10 @@ const DESCRIPTOR_FROM_TEXT: &str =
 
 /// Makes one instance of a pipe. The first one is asked for in the way that fails when a
 /// pipe of this name exists already.
-fn instance(name: &str, who: Access, first: bool) -> Result<OwnedHandle> {
+fn instance(name: &str, who: Access, owner: Owner, first: bool) -> Result<OwnedHandle> {
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let path = wide(&format!(r"\\.\pipe\{name}"));
-    let text = wide(who.descriptor());
+    let text = wide(who.descriptor(owner));
     let mut descriptor = null_mut();
     // SAFETY: `text` is a UTF-16 string that ends with a zero, `descriptor` is a place for
     // one pointer, and the size is not asked for.
@@ -466,6 +496,7 @@ fn instance(name: &str, who: Access, first: bool) -> Result<OwnedHandle> {
 pub struct PipeServer {
     name: String,
     who: Access,
+    owner: Owner,
     /// The instance that waits for the next caller.
     listening: OwnedHandle,
     event: Event,
@@ -477,23 +508,30 @@ impl PipeServer {
     /// It is a pipe of bytes that takes no caller from another machine. Windows holds
     /// 64 KiB for each direction of a connection. If a pipe of this name exists already,
     /// that is [`PipeError::NameTaken`]: this function never joins a pipe that another
-    /// program made.
-    pub fn create(name: &str, who: Access) -> std::result::Result<PipeServer, PipeError> {
+    /// program made. If Windows does not allow the owner, that is
+    /// [`PipeError::OwnerRefused`], and no pipe is made.
+    pub fn create(
+        name: &str,
+        who: Access,
+        owner: Owner,
+    ) -> std::result::Result<PipeServer, PipeError> {
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
         if name.is_empty() || name.len() > LONGEST_NAME || !name.bytes().all(plain) {
             return Err(PipeError::BadName);
         }
         let event = Event::new()?;
-        let listening = instance(name, who, true).map_err(|error| match error.code {
+        let listening = instance(name, who, owner, true).map_err(|error| match error.code {
             // With the flag for the first instance, Windows answers "access denied" when
             // a pipe of this name exists, and "all instances are busy" when that pipe is
             // full as well. A name that nothing has taken gets neither answer.
             ERROR_ACCESS_DENIED | ERROR_PIPE_BUSY => PipeError::NameTaken,
+            ERROR_INVALID_OWNER => PipeError::OwnerRefused,
             _ => PipeError::Windows(error),
         })?;
         Ok(PipeServer {
             name: name.to_string(),
             who,
+            owner,
             listening,
             event,
         })
@@ -539,7 +577,7 @@ impl PipeServer {
             Outcome::Stopped | Outcome::TimeUp => return Ok(None),
         }
         let event = Event::new()?;
-        let next = instance(&self.name, self.who, false)?;
+        let next = instance(&self.name, self.who, self.owner, false)?;
         let pipe = replace(&mut self.listening, next);
         Ok(Some(Connection::new(pipe, event, stop.clone())))
     }

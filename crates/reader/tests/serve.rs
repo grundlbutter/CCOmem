@@ -7,7 +7,7 @@ use ccomem_reader::json::{ErrorWord, Json};
 use ccomem_reader::request::Request;
 use ccomem_reader::{serve, Answer, Limits};
 use ccomem_win_read::{
-    Access, Caller, PipeError, PipeServer, StopFlag, WinError, MAX_ANSWER, MAX_CONNECTIONS,
+    Access, Caller, Owner, PipeError, PipeServer, StopFlag, WinError, MAX_ANSWER, MAX_CONNECTIONS,
 };
 use common::client::{
     unique_name, Client, ALL_BUSY, ANONYMOUS, CONTEXT_TRACKING, IDENTIFICATION, RIGHTS,
@@ -458,7 +458,7 @@ fn the_stop_flag_ends_the_server() {
     let mut halfway = served.connect();
     halfway.send_raw(&[4, 0, 0, 0, b'i']);
     assert_eq!(
-        PipeServer::create(&name, Access::InteractiveUsers).unwrap_err(),
+        PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap_err(),
         PipeError::NameTaken
     );
 
@@ -469,7 +469,7 @@ fn the_stop_flag_ends_the_server() {
     assert!(silent.is_closed());
     assert!(answered.is_closed());
     assert!(halfway.is_closed());
-    PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
 }
 
 #[test]
@@ -484,7 +484,7 @@ fn the_time_limits_of_the_document() {
     );
     // `serve` is `serve_with` with these.
     let name = unique_name();
-    let server = PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    let server = PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
     let stop = StopFlag::new().unwrap();
     let thread = {
         let stop = stop.clone();

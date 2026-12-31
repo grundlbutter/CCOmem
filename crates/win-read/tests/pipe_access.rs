@@ -7,7 +7,7 @@
 
 mod common;
 
-use ccomem_win_read::{Access, Kind, PipeServer, StopFlag, MAX_CONNECTIONS};
+use ccomem_win_read::{Access, Kind, Owner, PipeServer, StopFlag, MAX_CONNECTIONS};
 use common::client::{
     unique_name, Client, GENERIC_READ, GENERIC_WRITE, IDENTIFICATION, READ_CONTROL, RIGHTS,
 };
@@ -260,7 +260,7 @@ fn make_instance(name: &str) -> u32 {
 /// A new pipe under a name of its own.
 fn server() -> (PipeServer, String) {
     let name = unique_name();
-    let server = PipeServer::create(&name, Access::InteractiveUsers).unwrap();
+    let server = PipeServer::create(&name, Access::InteractiveUsers, Owner::ThisAccount).unwrap();
     (server, name)
 }
 

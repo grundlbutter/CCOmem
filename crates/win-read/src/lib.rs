@@ -6,7 +6,8 @@
 //! one, copies a handle, or switches a privilege on.
 //!
 //! It also makes the local pipes through which other programs on the same PC ask for data,
-//! and learns from Windows who is calling on one.
+//! and learns from Windows who is calling on one. And it speaks with Windows' service
+//! manager, asks where two of Windows' folders are, and reads one number of the registry.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
@@ -21,21 +22,25 @@
 )]
 
 mod game;
+mod machine;
 mod own_process;
 mod pipe;
+mod service;
 mod token;
 
 pub use game::{
     clients, Found, GameProcess, OpenError, ReadError, Region, ACCESS_LIMITED_QUERY_AND_READ,
     ACCESS_QUERY_AND_READ, GAME_CLIENT, MAX_READ,
 };
+pub use machine::{machine_number, program_data, program_files};
 pub use own_process::{
     is_elevated, is_local_system, keep_memory_out_of_reports, limit_library_search,
 };
 pub use pipe::{
-    Access, Caller, Connection, Kind, PipeError, PipeServer, StopFlag, MAX_ANSWER, MAX_CONNECTIONS,
-    MAX_REQUEST,
+    Access, Caller, Connection, Kind, Owner, PipeError, PipeServer, StopFlag, MAX_ANSWER,
+    MAX_CONNECTIONS, MAX_REQUEST,
 };
+pub use service::{run_as_service, Service, ServiceBody, NOT_STARTED_AS_A_SERVICE};
 
 use std::fmt;
 use windows_sys::Win32::Foundation::GetLastError;
