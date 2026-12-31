@@ -185,14 +185,15 @@ Two things are held by tests on the built files: the reader imports no network l
 ## 4. The app
 
 1. **Nothing is sent to a site before three things happened on this PC:** the person agreed to the notice
-   (section 6), linked the PC (`PROTOCOL.md` 3), and said yes for the character in question. Started at
-   sign-in, the app does nothing (it opens no pipe and sends nothing) until this Windows user has agreed to
-   the notice. The person's own Home Assistant needs no link (point 9).
+   for that site (section 6), linked the PC to it (`PROTOCOL.md` 3), and said yes for the character in
+   question. Started at sign-in, the app does nothing (it opens no pipe and sends nothing) until this
+   Windows user has agreed to the notice. The person's own Home Assistant needs no link (point 9).
 2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. Its name in
    the key store is `ccomem-device-<8 random hex characters>`. The site only ever gets the public half.
    `ccomem unlink` deletes it.
 3. **Linking.** `ccomem link` does what `PROTOCOL.md` 3 says. A PC that is linked must be unlinked first.
-   In the person's terms:
+   Before a link to a site the app shows the notice, unless this Windows user has already agreed to it for
+   that site (section 6). In the person's terms:
    - The app shows the address that uploads will go to, opens the person's browser at the site, and shows a
      check code of six characters. The start address is not printed unless the browser could not be opened.
    - In the browser the person signs in to the site, if they are not signed in. The page shows the name of
@@ -268,12 +269,15 @@ Two things are held by tests on the built files: the reader imports no network l
 The program is built with one site address, `https://cco.ccoverwatch.com`: the one that `PROTOCOL.md` 1
 says is built in. No release of the program exists yet (section 10). Somebody who hosts their own site
 changes one setting (`"site"` in `settings.json`, or `ccomem link --site <address>`); the program then talks
-to that site and to no other. It asks `<site>/.well-known/ccomem.json` where uploads go.
+to that site and to no other. It asks `<site>/.well-known/ccomem.json` where uploads go. A person who agreed
+to the notice for one site is shown it again before a link to another site, with that site's name: an
+answer given for one site never counts for another (section 6).
 
-## 6. The notice and the choices (shown by setup, and by the app before the first link)
+## 6. The notice and the choices (shown by setup, and by the app before a link)
 
-Setup shows the notice before anything is installed (section 9). The app shows it before the first link if
-this Windows user has not agreed yet. The words are the same in both places.
+Setup shows the notice before anything is installed (section 9). The app shows it before a link to a site
+if this Windows user has not yet agreed to it for that site. The words are the same in both places. The
+notice names one site: where the text below has {site}, it shows that site's name.
 
 A window (in a console session without a desktop: the same text as a form), with exactly this:
 
@@ -302,13 +306,18 @@ A window (in a console session without a desktop: the same text as a form), with
 > [ I agree ]   [ Cancel ]
 
 The box is never ticked for the person. Cancel: nothing is linked and nothing is sent; in setup, Cancel
-changes nothing on the PC. The answer is kept in `settings.json` with the notice's version; a later version
-of the notice is shown again.
+changes nothing on the PC. The answer is kept in `settings.json` with the notice's version and the site that
+the notice named; a later version of the notice is shown again.
 (Version 0.1 keeps the choice about other players and sends no such data yet: see section 10.)
 
-Where the notice says "to {site} only" and "stops all sending", it speaks of the site that the PC is linked
-to. A person who sets up their own Home Assistant has the app send a summary there as well (section 7). That
-needs no link, and unlinking does not switch it off: `ccomem ha off` does.
+**An answer belongs to one site.** Before a link to another site (`ccomem link --site <address>`, or a new
+value of the `"site"` setting: section 5), the notice is shown again with that site's name. An answer given
+for one site never counts for another.
+
+Where the notice says "nothing, until you link this PC", "to {site} only" and "stops all sending", it speaks
+of what goes to the site that it names. A person who sets up their own Home Assistant has the app send a
+summary there as well (section 7). That needs no link: the app sends it with or without one. Unlinking does
+not switch it off: `ccomem ha off` does.
 
 ## 7. Home Assistant
 
@@ -376,10 +385,11 @@ program, or say where to get it. No release exists yet, so there is no setup pro
    - it registers the service as chosen (section 2), and lets people who are signed in start it and ask
      about it, and nothing more;
    - it writes the entry that Windows shows under installed programs.
-3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the choice
-   about other players) in the person's `settings.json`. For "Start with Windows" it adds `ccomemw.exe run`
-   to this person's sign-in programs. It offers "Link this PC now", which starts `ccomem link`, and, if
-   "Set up Home Assistant afterwards" was ticked, `ccomem ha setup`.
+3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the site
+   that the notice named, the choice about other players) in the person's `settings.json`. For
+   "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs. It offers
+   "Link this PC now", which starts `ccomem link`, and, if "Set up Home Assistant afterwards" was ticked,
+   `ccomem ha setup`.
 
 **Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks first. Then it asks Windows for
 administrator rights, stops and removes the service, and removes `%ProgramData%\CCOmem\` and the install
