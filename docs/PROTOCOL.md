@@ -8,7 +8,9 @@ browser) and **the upload door** (a second address of the same service, which on
 
 ## 0. The rules that everything else follows
 
-1. Nothing is sent before the person has linked this PC, and nothing after they unlinked it.
+1. Nothing is sent before the person has linked this PC. Unlinking at the PC ends the sending at once. Unlinked
+   on the site, the program learns it from the answer to its next upload, of which the service keeps nothing,
+   and stops.
 2. The program proves who it is with a key that never leaves the PC. The service keeps only the public half.
 3. The account an upload belongs to is the account that approved the key. No field in an upload names an account.
 4. **The service can tell the program to send less. Only the person, at the PC, can make it send more.**
