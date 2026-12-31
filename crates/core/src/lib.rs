@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 pub mod builds;
+pub mod hero;
+pub mod source;
 
 /// The version of this crate, as the workspace manifest declares it.
 pub fn version() -> &'static str {
