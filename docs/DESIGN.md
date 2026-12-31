@@ -14,7 +14,9 @@ bag, silver, warehouses, bank counts), and does two things with it:
 2. **Their account on a site.** After the person links the PC to their account, it sends the lists to that
    site about once a minute while something changed, so they can see their own characters in a browser.
    Their data stays theirs, and deleting it is in their own hands: one character or everything, at any time,
-   in their account on the site (My data, then Options). Unlinking the PC stops all sending.
+   in their account on the site (My data, then Options). Unlinking the PC stops all sending to the site.
+   The summary for the person's own Home Assistant is separate: it needs no link, and `ccomem ha off`
+   switches it off (section 7).
 
 It reads. It never writes to the game, never sends input, never injects code, never hides itself, and does not
 touch the game's files, its network traffic or its login.
@@ -28,15 +30,16 @@ release exists yet, so there is nothing to download yet: section 10.)
 |---|---|---|---|
 | `ccomem-setup.exe` | the person, ordinary rights; its elevated part with administrator rights, after the Windows prompt (section 9) | shows the notice and the choices; puts the other three files in place, repairs and removes them; switches raw access | its elevated part takes no folder from an environment variable, starts no command shell, follows no link, never works in a temporary folder |
 | `ccomem-reader.exe` | with high rights, in one of the two ways below | finds game clients, reads them, keeps "the book" (what is known of each character), serves it on local pipes | has no network code; opens nothing but game clients |
-| `ccomem.exe` | the person, ordinary rights, in a console | linking, the PC's key, sending, Home Assistant, and the questions to the person that go with them | does not ask for administrator rights for itself: the steps that need them are setup's (section 9) |
+| `ccomem.exe` | the person, ordinary rights, in a console | linking, the PC's key, sending, Home Assistant, and the questions to the person that go with them | does not ask for administrator rights for itself. The person sees the Windows prompt in two cases: for setup's steps (section 9), and, where there is no service, when `ccomem run` or `ccomem start` has to start the reader (below) |
 | `ccomemw.exe` | the same program without a console window | the same `run` loop in the background, started at sign-in or by `ccomem start` | shows no window, also not the notice: before this Windows user has agreed to the notice it ends at once (section 4) |
 
 **The reader's two ways to run.** With its high rights the reader only ever runs from
 `%ProgramFiles%\CCOmem\`.
 
-- **Service.** The Windows service `CCOmemReader` (a service: a program that Windows starts by itself and
-  runs in the background). It runs as LocalSystem: an account of Windows itself, with at least the rights of
-  an administrator. It is registered in one of two ways, as the person chose:
+- **Service.** The Windows service `CCOmemReader` (a service: a program that Windows itself starts and runs
+  in the background, either when Windows starts or only when it is asked to). It runs as LocalSystem: an
+  account of Windows itself, with at least the rights of an administrator. It is registered in one of two
+  ways, as the person chose:
   - "Start with Windows": start type automatic; the service's command is `ccomem-reader.exe service`. It
     stays up, and reads nothing while no program asks (section 3, point 10).
   - "Start when I ask": start type manual; the command is `ccomem-reader.exe service --on-demand`. That
@@ -138,8 +141,8 @@ Two things are held by tests on the built files: the reader imports no network l
    takes whole messages from it. Five kinds are decoded: a warehouse's list (1102), the warehouse's gold and
    an item leaving the bag (1009), the own character's silver (1017), four fixed sentences of the bank keeper
    (2032), the Compose Bank's counts (7015). Everything else is skipped by its length without being decoded:
-   chat, other players, movement. To find the buffer it must look through the client's private memory; what it
-   passes on the way is not decoded, not kept and not logged. The buffer's life:
+   chat, other players, movement. To find the buffer it must look through the memory that the client keeps
+   its own data in; what it passes on the way is not decoded, not kept and not logged. The buffer's life:
    - silent for 25 s: the buffer is retired;
    - up to 16 retired buffers are remembered, with their write position;
    - quiet for 15 s: looked at again every 5 s;
@@ -207,14 +210,16 @@ Two things are held by tests on the built files: the reader imports no network l
    - **A plain yes or no.** The app asks:
      `This PC will send your characters to the account <name> at <site name>. Start?`
      After a yes it confirms the link with the site. The site takes that only once the link is seen; until
-     then the app asks again every 2 s, for up to 2 minutes. After a no, after 10 minutes without an answer,
+     then the app tries again every 2 s, for up to 2 minutes. After a no, after 10 minutes without an answer,
      or when the link is not seen after those 2 minutes, the app undoes the link: the key is deleted on both
      sides. In the last case it says that the browser did not come back signed in to the account that
      approved. Nothing but the requests of linking is sent before that yes.
    - An approval given in a browser somewhere else links nothing, whatever the person at the PC is told to
      paste or to answer. So a PC cannot be linked from a browser on another device.
-   - `ccomem unlink` ends the link: the site forgets the key, and all sending stops. What was sent stays in
-     the account until the person deletes it there (My data, then Options); the app says so.
+   - `ccomem unlink` ends the link: the site forgets the key, and all sending to the site stops. What was
+     sent stays in the account until the person deletes it there (My data, then Options); the app says so.
+     Unlinking does not switch off sending to the person's own Home Assistant: where they set that up, the
+     app goes on sending there whenever it runs (point 9), until they switch it off with `ccomem ha off`.
 4. **Characters.** For each character the reader knows, the person says once: send, or never. Only "send"
    ones are ever in a batch. A character the site told the app to skip is never sent again until the person
    says so here.
@@ -260,7 +265,8 @@ Two things are held by tests on the built files: the reader imports no network l
 
 ## 5. The built-in site
 
-The program is built with one site address, `https://cco.ccoverwatch.com`. Somebody who hosts their own site
+The program is built with one site address, `https://cco.ccoverwatch.com`: the one that `PROTOCOL.md` 1
+says is built in. No release of the program exists yet (section 10). Somebody who hosts their own site
 changes one setting (`"site"` in `settings.json`, or `ccomem link --site <address>`); the program then talks
 to that site and to no other. It asks `<site>/.well-known/ccomem.json` where uploads go.
 
@@ -300,6 +306,10 @@ changes nothing on the PC. The answer is kept in `settings.json` with the notice
 of the notice is shown again.
 (Version 0.1 keeps the choice about other players and sends no such data yet: see section 10.)
 
+Where the notice says "to {site} only" and "stops all sending", it speaks of the site that the PC is linked
+to. A person who sets up their own Home Assistant has the app send a summary there as well (section 7). That
+needs no link, and unlinking does not switch it off: `ccomem ha off` does.
+
 ## 7. Home Assistant
 
 `ccomem ha setup` asks for the address of the person's Home Assistant and the key its "Classic Conquer"
@@ -307,7 +317,8 @@ integration shows, sends that integration's test message, and keeps the address 
 in `ha.bin`, protected by Windows for this Windows user. From then on, while `run` is going, the app sends the
 integration's format 1 message after a change, not more often than every 30 s and at least every 5 minutes,
 and a last one with `"running": false` when it closes. Success is only a 200 whose body says
-`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link.
+`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link. Unlinking
+does not switch it off: `ccomem ha off` does.
 
     widgets:     silver            "Total Silver"         unit "silver"     all characters' silver
                  warehouse_gold    "Warehouse Gold"       unit "gold"       all warehouses' gold
@@ -322,7 +333,8 @@ The ids never change. A value that is not known is `null`.
 
 - **The site** gets what the person lets this PC send, and nothing else. It cannot make the PC send more.
 - **A person who links at a site trusts that site's operator with what they send.** Deleting it is in the
-  person's own hands, in their account on the site (My data, then Options), and unlinking stops all sending.
+  person's own hands, in their account on the site (My data, then Options), and unlinking stops all sending
+  to that site.
 - **Whoever runs the server a site is hosted on, or a proxy in front of it,** can see what the site sees.
 - **Other programs run by the same Windows user** can ask the reader for the same decoded data the app gets.
   That is what a local API is. They can also use the PC's key while the person is signed in to Windows. With
