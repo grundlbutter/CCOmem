@@ -7,6 +7,10 @@ use ccomem_app::proto;
 use ccomem_win_user::{sha256, verify};
 use serde_json::Value;
 
+/// The two requests of the vectors: an empty batch, and one with a character
+/// that has every section.
+const REQUESTS: [&str; 2] = ["request", "request_full"];
+
 fn vectors() -> Value {
     serde_json::from_str(include_str!("../../../docs/protocol-vectors.json")).unwrap()
 }
@@ -57,9 +61,11 @@ fn check_code_is_the_fixed_one() {
 #[test]
 fn body_hash_is_the_fixed_one() {
     let vectors = vectors();
-    let request = &vectors["request"];
-    let hash = sha256(text(request, "body").as_bytes()).unwrap();
-    assert_eq!(proto::b64u_encode(&hash), text(request, "body_hash"));
+    for name in REQUESTS {
+        let request = &vectors[name];
+        let hash = sha256(text(request, "body").as_bytes()).unwrap();
+        assert_eq!(proto::b64u_encode(&hash), text(request, "body_hash"));
+    }
 }
 
 #[test]
@@ -73,20 +79,26 @@ fn the_text_this_program_signs_verifies() {
     // The same check, with the signed text built by this program's own rules
     // from the parts of the request and not taken whole from the vectors.
     let vectors = vectors();
-    let request = &vectors["request"];
-    let body_hash = proto::b64u_encode(&sha256(text(request, "body").as_bytes()).unwrap());
     let public: [u8; 65] = bytes(&vectors, "public_key");
-    let signed = proto::signed_text(
-        text(request, "method"),
-        &proto::upload_host(&format!("https://{}", text(request, "host"))).unwrap(),
-        text(request, "path"),
-        &proto::key_id(&sha256(&public).unwrap()),
-        request["time"].as_u64().unwrap(),
-        request["number"].as_u64().unwrap(),
-        &body_hash,
-    );
-    let digest = sha256(signed.as_bytes()).unwrap();
-    assert!(verify(&public, &digest, &bytes(request, "signature")));
+    for name in REQUESTS {
+        let request = &vectors[name];
+        let body_hash = proto::b64u_encode(&sha256(text(request, "body").as_bytes()).unwrap());
+        let signed = proto::signed_text(
+            text(request, "method"),
+            &proto::upload_host(&format!("https://{}", text(request, "host"))).unwrap(),
+            text(request, "path"),
+            &proto::key_id(&sha256(&public).unwrap()),
+            request["time"].as_u64().unwrap(),
+            request["number"].as_u64().unwrap(),
+            &body_hash,
+        );
+        assert_eq!(signed, text(request, "signed_text"), "{name}");
+        let digest = sha256(signed.as_bytes()).unwrap();
+        assert!(
+            verify(&public, &digest, &bytes(request, "signature")),
+            "{name}"
+        );
+    }
 }
 
 #[test]

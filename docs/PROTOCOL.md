@@ -89,8 +89,9 @@ ECDSA on the curve P-256, made and kept by Windows' own key store, marked as not
      `{}` and the cookie.
    - If that browser is signed in to another account, the attempt ends, and both accounts get a line under
      "what happened".
-   - Answers: `{"ok": true, "seen": true, "account": "<name>"}`, `{"ok": true, "seen": false}` (sign in first),
-     or `{"ok": false, "error": "ended"}`.
+   - Answers: `{"ok": true, "seen": true, "account": "<name>", "pc": "<label>"}`, `{"ok": true, "seen": false}`
+     (sign in first), or `{"ok": false, "error": "ended"}`. The page names the account and the PC, and says what the
+     link does.
 9. The program asks: "This PC will send your characters to the account <name> at <site name>. Start?"
    Yes: `POST /v1/link/confirm` with `{}`. While the link is not seen the answer is 403 `not-seen`; the program
    tries again every 2 s for up to 2 minutes. A good answer is the first set of standing instructions
@@ -106,7 +107,12 @@ What this gives:
 - A code is useless without the private key it was approved for, so a code read off a screen links nothing.
 - An approval is useless without the way back: the browser that the program on this PC opened must be signed
   in to the approving account. An approval given in a browser somewhere else links nothing, whatever the
-  person at the PC is told to paste or to answer. So a PC cannot be linked from a browser on another device.
+  person at the PC is told to paste or to answer. So a program that keeps to this text cannot be linked from a
+  browser on another device.
+- What it does not stop: somebody with a changed program, who talks a member into choosing Link, into telling the
+  code and into opening the address of the way back, links THEIR PC to that member's account. It reads nothing
+  there, but it can put data in. The pages say so before the yes, beside the code and after the way back, and the
+  member can unlink that PC.
 - The value of the way back is shown to nobody: it goes from the program to the browser on the same PC and is
   used up by the page's first request.
 
@@ -183,9 +189,9 @@ worn piece, `"effect"`. `legendary` is the legendary id, 0 for none. No names: t
 own table.
 
 In a warehouse, `capacity` is the number of places the game said it has, and null while that is not known.
-`npc` is the id of the warehouse keeper, and 0 or null when the program does not know it; a site neither shows
-nor uses it. In the Treasure Bank a count and its `_ts` are null together. Apart from these and an empty worn
-place, nothing is null.
+`npc` is the id of the warehouse keeper, and 0 or null when the program does not know it; a site may show it
+with the warehouse and uses it for nothing else. In the Treasure Bank a count and its `_ts` are null together.
+Apart from these and an empty worn place, nothing is null.
 
 Limits: 64 characters, a name of at most 32 characters, no key that is not named here (the door refuses the
 batch and names the key, never its content).
