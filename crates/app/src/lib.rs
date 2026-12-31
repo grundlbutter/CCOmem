@@ -11,12 +11,18 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+pub mod batch;
 pub mod commands;
 pub mod door;
+pub mod kept;
 pub mod link;
 pub mod listener;
 pub mod outside;
 pub mod proto;
+pub mod reader;
+pub mod run;
+pub mod send;
+pub mod show;
 pub mod state;
 pub mod web;
 

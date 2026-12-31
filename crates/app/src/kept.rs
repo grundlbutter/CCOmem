@@ -1,0 +1,255 @@
+//! What the program keeps about sending: the last bodies it sent, so the
+//! person can see what left the PC; what the door accepted, so only changes
+//! are sent; and its log, which holds the program's own words and whole
+//! numbers and never a text from outside.
+
+use crate::proto;
+use crate::state::{failed, Home, Keys, StateError, Trouble, LAST, SENT};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+
+/// How many of the bodies that were sent are kept.
+const SENT_KEPT: usize = 10;
+
+const LOG: &str = "app.log";
+
+/// The most bytes of the log. Past that the older half is dropped.
+const LOG_MOST: u64 = 1024 * 1024;
+
+/// For each character and section, the hash of the section's text.
+pub type Hashes = BTreeMap<u64, BTreeMap<String, String>>;
+
+/// What is kept about the batches of one key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Last {
+    pub key_id: String,
+    /// When the last batch was tried, in Unix seconds, or 0 for never.
+    pub time: u64,
+    /// What came of it, as one of the program's own words.
+    pub result: String,
+    /// Seconds to wait after it before the next one.
+    pub wait: u64,
+    /// The sections that the door has.
+    pub accepted: Hashes,
+    /// The sections of batches that the door could not take. They are not
+    /// sent again as they are.
+    pub refused: Hashes,
+}
+
+impl Last {
+    fn read(keys: &Keys) -> Option<Last> {
+        let text = |key: &str| Some(keys.get(key)?.as_str()?.to_owned());
+        let number = |key: &str| proto::whole(keys.get(key)?).ok();
+        // A newer program may send what the door did not take from an older one.
+        let refused = match text("program")? == crate::version() {
+            true => hashes(keys.get("refused")?)?,
+            false => Hashes::new(),
+        };
+        Some(Last {
+            key_id: text("key_id")?,
+            time: number("time")?,
+            result: text("result")?,
+            wait: number("wait")?,
+            accepted: hashes(keys.get("accepted")?)?,
+            refused,
+        })
+    }
+
+    fn write(&self) -> Keys {
+        let hashes = |hashes: &Hashes| -> Value {
+            let by_uid = hashes.iter().map(|(uid, of)| (uid.to_string(), json!(of)));
+            Value::Object(by_uid.collect())
+        };
+        let mut keys = Keys::new();
+        keys.insert(String::from("key_id"), json!(self.key_id));
+        keys.insert(String::from("program"), json!(crate::version()));
+        keys.insert(String::from("time"), json!(self.time));
+        keys.insert(String::from("result"), json!(self.result));
+        keys.insert(String::from("wait"), json!(self.wait));
+        keys.insert(String::from("accepted"), hashes(&self.accepted));
+        keys.insert(String::from("refused"), hashes(&self.refused));
+        keys
+    }
+}
+
+fn hashes(value: &Value) -> Option<Hashes> {
+    let of_one = |of: &Value| -> Option<BTreeMap<String, String>> {
+        let pair = |(name, hash): (&String, &Value)| Some((name.clone(), hash.as_str()?.into()));
+        of.as_object()?.iter().map(pair).collect()
+    };
+    let pair = |(uid, of): (&String, &Value)| Some((uid.parse().ok()?, of_one(of)?));
+    value.as_object()?.iter().map(pair).collect()
+}
+
+impl Home {
+    /// What is kept about the batches of this key. A file that is missing,
+    /// broken or about another key counts as nothing: then all is sent again,
+    /// which does no harm.
+    pub fn last(&self, key_id: &str) -> Last {
+        let kept = self.read(LAST).ok().flatten();
+        let last = kept.and_then(|keys| Last::read(&keys));
+        last.filter(|last| last.key_id == key_id)
+            .unwrap_or_else(|| Last {
+                key_id: key_id.to_owned(),
+                ..Last::default()
+            })
+    }
+
+    pub fn save_last(&self, last: &Last) -> Result<(), StateError> {
+        self.write(LAST, &last.write())
+    }
+
+    /// Keeps a body before it is sent, under the number of its request.
+    pub fn keep_sent(&self, number: u64, body: &[u8]) -> Result<(), StateError> {
+        let write = || {
+            fs::create_dir_all(self.sent())?;
+            fs::write(self.sent().join(format!("{number}.json")), body)
+        };
+        write().map_err(failed(SENT, Trouble::Write))
+    }
+
+    /// The numbers of the bodies that are kept, the newest first.
+    pub fn sent_numbers(&self) -> Vec<u64> {
+        let Ok(entries) = fs::read_dir(self.sent()) else {
+            return Vec::new();
+        };
+        let number = |name: &str| name.strip_suffix(".json")?.parse().ok();
+        let mut numbers: Vec<u64> = entries
+            .filter_map(|entry| number(entry.ok()?.file_name().to_str()?))
+            .collect();
+        numbers.sort_unstable_by(|one, other| other.cmp(one));
+        numbers
+    }
+
+    /// The body that was sent with this number.
+    pub fn sent_body(&self, number: u64) -> Result<Vec<u8>, StateError> {
+        fs::read(self.sent().join(format!("{number}.json"))).map_err(failed(SENT, Trouble::Read))
+    }
+
+    /// Forgets a body that never left this PC.
+    pub fn forget_sent(&self, number: u64) {
+        let _it_may_not_be_there = fs::remove_file(self.sent().join(format!("{number}.json")));
+    }
+
+    /// Removes all but the newest ten bodies.
+    pub fn prune_sent(&self) {
+        for number in self.sent_numbers().into_iter().skip(SENT_KEPT) {
+            self.forget_sent(number);
+        }
+    }
+
+    /// Writes one line into the log: the time, what happened, and a number.
+    /// That both words are the program's own is held by their type. A log
+    /// that cannot be written stops nothing.
+    pub fn note(&self, time: u64, event: &'static str, detail: &'static str, number: u64) {
+        let line = format!("{time} {event} {detail} {number}\n");
+        let write = || {
+            fs::create_dir_all(self.place(""))?;
+            let place = self.place(LOG);
+            let length = fs::metadata(&place).map_or(0, |log| log.len());
+            if length + line.len() as u64 > LOG_MOST {
+                let text = fs::read(&place)?;
+                let half = text.split_at(text.len() / 2).1;
+                // The first line of the half is most likely cut, so it goes too.
+                let start = half.iter().position(|&byte| byte == b'\n');
+                fs::write(&place, half.split_at(start.map_or(0, |at| at + 1)).1)?;
+            }
+            let mut log = File::options().append(true).create(true).open(&place)?;
+            log.write_all(line.as_bytes())
+        };
+        let _nothing_depends_on_it: std::io::Result<()> = write();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> (Folder, Home) {
+            let random = ccomem_win_user::random(8).unwrap();
+            let name = format!("ccomem-test-{}", proto::b64u_encode(&random));
+            let folder = std::env::temp_dir().join(name);
+            (Folder(folder.clone()), Home::new(folder))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _may_not_be_there = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn some_hashes(uid: u64) -> Hashes {
+        let of = [(String::from("bag"), String::from("h"))];
+        Hashes::from([(uid, BTreeMap::from(of))])
+    }
+
+    #[test]
+    fn what_the_door_has_is_kept_per_key() {
+        let (folder, home) = Folder::new();
+        let last = Last {
+            key_id: String::from("one"),
+            time: 5,
+            result: String::from("accepted"),
+            wait: 60,
+            accepted: some_hashes(1),
+            refused: some_hashes(2),
+        };
+        home.save_last(&last).unwrap();
+        assert_eq!(home.last("one"), last);
+        let none = Last {
+            key_id: String::from("two"),
+            ..Last::default()
+        };
+        assert_eq!(home.last("two"), none);
+        // What an older program was refused may be sent by this one.
+        let file = folder.0.join(LAST);
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace(crate::version(), "0.0.1")).unwrap();
+        assert_eq!(home.last("one").refused, Hashes::new());
+        assert_eq!(home.last("one").accepted, some_hashes(1));
+        fs::write(&file, "{").unwrap();
+        assert_eq!(home.last("two"), none);
+        home.remove_sent().unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_newest_ten_bodies_are_kept() {
+        let (folder, home) = Folder::new();
+        assert!(home.sent_numbers().is_empty());
+        for number in 5..17 {
+            home.keep_sent(number, number.to_string().as_bytes())
+                .unwrap();
+        }
+        fs::write(folder.0.join("sent").join("notes.txt"), "mine").unwrap();
+        home.prune_sent();
+        assert_eq!(home.sent_numbers(), (7..17).rev().collect::<Vec<u64>>());
+        assert_eq!(home.sent_body(16), Ok(b"16".to_vec()));
+        assert!(home.sent_body(5).is_err());
+        home.forget_sent(16);
+        assert_eq!(home.sent_numbers()[0], 15);
+        assert!(folder.0.join("sent").join("notes.txt").exists());
+    }
+
+    #[test]
+    fn the_log_drops_its_older_half() {
+        let (folder, home) = Folder::new();
+        home.note(7, "sent", "", 12);
+        let log = folder.0.join(LOG);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "7 sent  12\n");
+        let old = "1 old  0\n".repeat(LOG_MOST as usize / 9);
+        fs::write(&log, old).unwrap();
+        home.note(8, "bad-request", "bag", 0);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.len() as u64 <= LOG_MOST / 2 + 100);
+        assert!(text.starts_with("1 old  0\n"));
+        assert!(text.ends_with("1 old  0\n8 bad-request bag 0\n"));
+    }
+}

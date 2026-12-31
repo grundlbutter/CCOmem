@@ -40,6 +40,11 @@ impl std::error::Error for DoorError {}
 /// Where the number is kept on disk, it is saved before this returns.
 pub type NextNumber<'a> = dyn FnMut(u64) -> Result<u64, StateError> + 'a;
 
+/// Makes a request ready: from the seconds that the door's clock is ahead of
+/// this PC's, and this PC's clock in milliseconds, it gives the request's
+/// number and its body. The number is saved before this returns.
+pub type Prepare<'a> = dyn FnMut(i64, u64) -> Result<(u64, Vec<u8>), StateError> + 'a;
+
 /// The upload door as one key talks to it.
 pub struct SignedDoor<'a> {
     web: &'a dyn Web,
@@ -85,9 +90,20 @@ impl<'a> SignedDoor<'a> {
         body: &[u8],
         next: &mut NextNumber,
     ) -> Result<(u16, Vec<u8>), DoorError> {
+        self.post_made(path, &mut |_, clock_ms| {
+            Ok((next(clock_ms)?, body.to_vec()))
+        })
+    }
+
+    /// The same for a body that names the time: it is made anew for each try.
+    pub fn post_made(
+        &self,
+        path: &str,
+        prepare: &mut Prepare,
+    ) -> Result<(u16, Vec<u8>), DoorError> {
         let (mut clock_tried, mut number_tried) = (false, false);
         loop {
-            let (status, answer) = self.post_once(path, body, next)?;
+            let (status, answer) = self.post_once(path, prepare)?;
             match proto::refusal(status, &answer) {
                 Ok(Refusal::Clock { now }) if !clock_tried => {
                     clock_tried = true;
@@ -106,17 +122,13 @@ impl<'a> SignedDoor<'a> {
     }
 
     /// Signs and sends a request once.
-    fn post_once(
-        &self,
-        path: &str,
-        body: &[u8],
-        next: &mut NextNumber,
-    ) -> Result<(u16, Vec<u8>), DoorError> {
+    fn post_once(&self, path: &str, prepare: &mut Prepare) -> Result<(u16, Vec<u8>), DoorError> {
         let address = self.door.at(path).map_err(DoorError::Path)?;
         let hash = |data: &[u8]| sha256(data).map_err(DoorError::Windows);
-        let time = self.pc_time().saturating_add_signed(self.ahead.get());
-        let body_hash = proto::b64u_encode(&hash(body)?);
-        let number = next(self.clock.unix_ms()).map_err(DoorError::Number)?;
+        let ahead = self.ahead.get();
+        let time = self.pc_time().saturating_add_signed(ahead);
+        let (number, body) = prepare(ahead, self.clock.unix_ms()).map_err(DoorError::Number)?;
+        let body_hash = proto::b64u_encode(&hash(&body)?);
         let host = self.door.host_line();
         let text = proto::signed_text("POST", &host, path, &self.key_id, time, number, &body_hash);
         let signature = self
@@ -134,7 +146,7 @@ impl<'a> SignedDoor<'a> {
             ("X-CCOmem-Sig", &signature),
         ];
         self.web
-            .send("POST", &address, &headers, body)
+            .send("POST", &address, &headers, &body)
             .map_err(DoorError::Web)
     }
 }

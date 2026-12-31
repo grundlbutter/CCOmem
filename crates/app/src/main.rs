@@ -3,10 +3,12 @@
 
 #![forbid(unsafe_code)]
 
-use ccomem_app::commands::{parse, run};
+use ccomem_app::commands::{parse, run, Command};
 use ccomem_app::outside::{
-    Console, Outside, PcClock, Terminal, UsualBrowser, WindowsKeys, WindowsRandom,
+    Console, CtrlC, KeptAnswer, Outside, PcClock, Terminal, UsualBrowser, WindowsKeys,
+    WindowsRandom,
 };
+use ccomem_app::reader::InstalledReader;
 use ccomem_app::state::Home;
 use ccomem_app::web::WinHttp;
 use std::process::ExitCode;
@@ -39,7 +41,16 @@ fn main() -> ExitCode {
         keys: &WindowsKeys,
         browser: &UsualBrowser,
         random: &WindowsRandom,
+        readers: &InstalledReader,
+        notice: &KeptAnswer,
+        stop: &CtrlC,
     };
+    // Any other command ends at once with Ctrl+C, as a person expects.
+    if command == Command::Run {
+        if let Err(error) = ccomem_win_user::listen_for_stop() {
+            console.say(&format!("Ctrl+C will end the program at once: {error}."));
+        }
+    }
     if run(command, &outside, &home) {
         ExitCode::SUCCESS
     } else {

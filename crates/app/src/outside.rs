@@ -3,7 +3,9 @@
 //! here, with the real thing next to it. The web has a file of its own,
 //! [`crate::web`].
 
-use crate::address::Page;
+use crate::address::{Page, Site};
+use crate::reader::Readers;
+use crate::state::Settings;
 use crate::web::Web;
 use ccomem_win_user::{Error, Key};
 use std::cell::RefCell;
@@ -20,6 +22,9 @@ pub struct Outside<'a> {
     pub keys: &'a dyn KeyStore,
     pub browser: &'a dyn Browser,
     pub random: &'a dyn Random,
+    pub readers: &'a dyn Readers,
+    pub notice: &'a dyn Notice,
+    pub stop: &'a dyn Stop,
 }
 
 /// The time, and waiting.
@@ -74,6 +79,8 @@ pub enum Heard {
 pub trait Console {
     /// Shows one piece of text, and ends the line.
     fn say(&self, text: &str);
+    /// Writes exactly these bytes and nothing around them.
+    fn show(&self, bytes: &[u8]);
     /// Waits for the next line, at most this long.
     fn hear(&self, most: Duration) -> Heard;
 }
@@ -120,6 +127,11 @@ impl Console for Terminal {
         let mut out = std::io::stdout();
         // `println!` would end the program with a panic when nobody reads the output.
         let _nobody_may_read = writeln!(out, "{text}").and_then(|()| out.flush());
+    }
+
+    fn show(&self, bytes: &[u8]) {
+        let mut out = std::io::stdout();
+        let _nobody_may_read = out.write_all(bytes).and_then(|()| out.flush());
     }
 
     fn hear(&self, most: Duration) -> Heard {
@@ -204,9 +216,74 @@ impl Random for WindowsRandom {
     }
 }
 
+/// Whether the person agreed to the notice about their data.
+pub trait Notice {
+    /// Whether they agreed to the notice that named this site. An answer for
+    /// one site does not count for another.
+    fn agreed(&self, settings: &Settings, site: &Site) -> bool;
+}
+
+/// The answer to the notice as `settings.json` holds it, under the key
+/// `consent`. Whatever is not a clear yes for this site counts as a no.
+pub struct KeptAnswer;
+
+impl Notice for KeptAnswer {
+    fn agreed(&self, settings: &Settings, site: &Site) -> bool {
+        let site = site.to_string();
+        let Some(answer) = settings.get("consent") else {
+            return false;
+        };
+        let named = answer.get("site").and_then(|named| named.as_str());
+        // The notice shows a site without the `https://` in front of it.
+        let same = |named: &str| {
+            named.eq_ignore_ascii_case(&site)
+                || Some(named.to_ascii_lowercase().as_str()) == site.strip_prefix("https://")
+        };
+        answer.get("agreed").and_then(|agreed| agreed.as_bool()) == Some(true)
+            && named.is_some_and(same)
+    }
+}
+
+/// How the program hears that it should end.
+pub trait Stop {
+    fn asked(&self) -> bool;
+}
+
+/// Ctrl+C in the program's console, or the console being closed.
+pub struct CtrlC;
+
+impl Stop for CtrlC {
+    fn asked(&self) -> bool {
+        ccomem_win_user::stop_asked()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address::site_address;
+    use crate::state::Home;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_clear_yes_for_the_site_counts() {
+        let nowhere = std::env::temp_dir().join("ccomem-test-no-such-folder");
+        let mut settings = Home::new(nowhere).settings().unwrap();
+        let site = site_address("https://example.com").unwrap();
+        assert!(!KeptAnswer.agreed(&settings, &site));
+        for (answer, agreed) in [
+            (json!({"agreed": true, "site": "example.com"}), true),
+            (json!({"agreed": true, "site": "https://example.com"}), true),
+            (json!({"agreed": false, "site": "example.com"}), false),
+            (json!({"agreed": "true", "site": "example.com"}), false),
+            (json!({"agreed": true, "site": "other.example.com"}), false),
+            (json!({"agreed": true}), false),
+            (json!(true), false),
+        ] {
+            settings.set("consent", answer.clone());
+            assert_eq!(KeptAnswer.agreed(&settings, &site), agreed, "{answer}");
+        }
+    }
 
     const LONG: Duration = Duration::from_secs(20);
 

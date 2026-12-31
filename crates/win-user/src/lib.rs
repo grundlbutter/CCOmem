@@ -1,6 +1,7 @@
 //! The Windows calls of the CCOmem app, each behind a safe function: hashing,
 //! random bytes, the key of a PC, protected storage, the person's own folder
-//! for application data, requests over HTTPS, and opening their browser.
+//! for application data, requests over HTTPS, opening their browser, asking
+//! the reader over its pipe, and hearing Ctrl+C.
 //!
 //! Nothing here needs administrator rights, and no window opens but
 //! the browser that [`open_browser`] is asked for.
@@ -16,16 +17,20 @@ mod folder;
 mod hash;
 mod http;
 mod key;
+mod pipe;
 mod protect;
 mod random;
+mod stop;
 
 pub use browser::open_browser;
 pub use folder::local_app_data;
 pub use hash::sha256;
 pub use http::{request, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
+pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use protect::{protect, unprotect};
 pub use random::random;
+pub use stop::{listen_for_stop, stop_asked};
 
 use std::fmt;
 

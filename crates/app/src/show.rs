@@ -1,0 +1,378 @@
+//! The commands that show a person where things stand and take their choices:
+//! `characters`, `status`, `preview` and `sent`.
+
+use crate::batch::{self, BODY_MOST};
+use crate::outside::{Heard, Outside};
+use crate::proto::shown;
+use crate::reader::{Book, Reader, ReaderError};
+use crate::send::seconds;
+use crate::state::{Choice, Home, Link, StateError};
+use ccomem_win_user::sha256;
+use std::time::Duration;
+
+/// How long the person has for each answer.
+const ANSWER: Duration = Duration::from_secs(10 * 60);
+
+const NOT_LINKED: &str = "This PC is not linked. Link it first: ccomem link";
+
+/// The link of this PC. Says so when there is none.
+fn linked(outside: &Outside, home: &Home) -> Option<Link> {
+    match home.link() {
+        Ok(Some(link)) => return Some(link),
+        Ok(None) => outside.console.say(NOT_LINKED),
+        Err(error) => outside.console.say(&format!("{error}.")),
+    }
+    None
+}
+
+type Connected = (Box<dyn Reader>, Book);
+
+fn ask_reader(outside: &Outside) -> Result<Connected, ReaderError> {
+    let mut reader = outside.readers.connect()?;
+    let book = reader.book()?;
+    Ok((reader, book))
+}
+
+/// The reader and its book. Says so when it cannot be asked.
+fn reader_and_book(outside: &Outside) -> Option<Connected> {
+    let asked = ask_reader(outside);
+    if let Err(error) = &asked {
+        let text = format!("The reader could not be asked: {error}.");
+        outside.console.say(&text);
+    }
+    asked.ok()
+}
+
+/// `ccomem preview`: writes the exact bytes of the next batch, and nothing
+/// around them. Nothing is sent and no file is changed.
+pub fn preview(outside: &Outside, home: &Home) -> bool {
+    let say = |text: &str| outside.console.say(text);
+    let Some(link) = linked(outside, home) else {
+        return false;
+    };
+    let Some((_, book)) = reader_and_book(outside) else {
+        return false;
+    };
+    let last = home.last(&link.key_id);
+    match batch::next(&book, &link, &last, true, BODY_MOST, &sha256) {
+        Ok(Some(batch)) => outside.console.show(&batch.body(seconds(outside))),
+        Ok(None) => say("There is nothing to send now."),
+        Err(broken) => {
+            say(&format!("Nothing is sent: {broken}."));
+            return false;
+        }
+    }
+    true
+}
+
+/// `ccomem sent`: lists the bodies that were sent last, or writes one of
+/// them. The newest is number 1.
+pub fn sent(outside: &Outside, home: &Home, which: Option<usize>) -> bool {
+    let say = |text: &str| outside.console.say(text);
+    let numbers = home.sent_numbers();
+    if let Some(which) = which {
+        let Some(&number) = which.checked_sub(1).and_then(|at| numbers.get(at)) else {
+            say("There is no such number in the list of ccomem sent.");
+            return false;
+        };
+        return match home.sent_body(number) {
+            Ok(body) => {
+                outside.console.show(&body);
+                true
+            }
+            Err(error) => {
+                say(&format!("{error}."));
+                false
+            }
+        };
+    }
+    if numbers.is_empty() {
+        say("Nothing was sent yet.");
+    }
+    for (place, &number) in numbers.iter().enumerate() {
+        // A request's number is the clock in milliseconds, as long as the clock runs right.
+        let when = ago(seconds(outside), number / 1000);
+        let size = home.sent_body(number).map_or(0, |body| body.len());
+        say(&format!("{}: {when}, {size} bytes", place + 1));
+    }
+    if !numbers.is_empty() {
+        say("To see one of them: ccomem sent <number>");
+    }
+    true
+}
+
+/// How many characters the person has to answer for.
+pub(crate) fn waiting_text(count: usize) -> String {
+    let who = match count {
+        1 => String::from("1 character waits"),
+        _ => format!("{count} characters wait"),
+    };
+    format!("{who} for your answer: run ccomem characters")
+}
+
+/// How long ago something was, in words.
+fn ago(now: u64, then: u64) -> String {
+    match now.saturating_sub(then) {
+        0..120 => String::from("just now"),
+        gone @ 120..7200 => format!("{} minutes ago", gone / 60),
+        gone @ 7200..172_800 => format!("{} hours ago", gone / 3600),
+        gone => format!("{} days ago", gone / 86400),
+    }
+}
+
+/// What the kept word for the result of a batch means.
+fn result(word: &str) -> &'static str {
+    match word {
+        "accepted" => "the site has it",
+        "no-answer" => "the site did not answer",
+        "not-understood" => "the site's answer was not understood",
+        "bad-request" | "too-large" => "the site could not take it",
+        "time" | "clock" => "this PC's clock is not right",
+        "signature" | "unknown-key" => "this PC is no longer linked at the site",
+        "slow-down" | "try-later" => "the site asked to wait",
+        _ => "the site refused it",
+    }
+}
+
+/// `ccomem status`: one screen of facts. It sends nothing.
+pub fn status(outside: &Outside, home: &Home) -> bool {
+    let say = |text: String| outside.console.say(&text);
+    say(format!("CCOmem {}", crate::version()));
+    let (settings, link) = match (home.settings(), home.link()) {
+        (Ok(settings), Ok(link)) => (settings, link),
+        (Err(error), _) | (_, Err(error)) => {
+            say(format!("{error}."));
+            return false;
+        }
+    };
+    let site = link.as_ref().map_or(settings.site(), |link| &link.site);
+    say(match outside.notice.agreed(&settings, site) {
+        true => String::from("Notice: you agreed to it."),
+        false => String::from("Notice: not agreed to yet. Read it: ccomem consent"),
+    });
+    say(match &link {
+        Some(link) => format!(
+            "Link: this PC sends to the account {} at {} ({}).",
+            link.account, link.site_name, link.site
+        ),
+        None => String::from("Link: this PC is not linked. To link it: ccomem link"),
+    });
+    let asked = ask_reader(outside).and_then(|(mut reader, book)| Ok((reader.clients()?, book)));
+    let book = match asked {
+        Ok((clients, book)) => {
+            let unknown = clients.iter().filter(|client| !client.known).count();
+            let playing = clients
+                .iter()
+                .filter(|client| client.character.is_some())
+                .count();
+            say(format!(
+                "Reader: it runs. Game clients: {}, with a character in the world: {playing}.",
+                clients.len()
+            ));
+            if unknown > 0 {
+                say(format!(
+                    "{unknown} of them are of a game build that this version does not know. \
+                     Nothing is read from them."
+                ));
+            }
+            Some(book)
+        }
+        Err(error) => {
+            say(format!("Reader: {error}."));
+            None
+        }
+    };
+    let Some(link) = link else {
+        return true;
+    };
+    let last = home.last(&link.key_id);
+    say(match last.time {
+        0 => String::from("Last batch: none yet."),
+        time => format!(
+            "Last batch: {}, {}.",
+            ago(seconds(outside), time),
+            result(&last.result)
+        ),
+    });
+    let Some(book) = book else {
+        return true;
+    };
+    say(
+        match batch::next(&book, &link, &last, false, BODY_MOST, &sha256) {
+            Ok(Some(_)) => String::from("Waiting to be sent: yes. To see it: ccomem preview"),
+            Ok(None) => String::from("Waiting to be sent: nothing."),
+            Err(broken) => format!("Nothing is sent: {broken}."),
+        },
+    );
+    let ids = book.characters.iter().map(|one| one.uid);
+    let waiting = ids
+        .filter(|&uid| link.choice(uid) == Choice::NotAsked)
+        .count();
+    if waiting > 0 {
+        say(waiting_text(waiting));
+    }
+    true
+}
+
+/// `ccomem characters`: shows what becomes of each character, asks about the
+/// ones the person was not asked about, and lets them change an answer.
+pub fn characters(outside: &Outside, home: &Home) -> bool {
+    let say = |text: &str| outside.console.say(text);
+    let Some(link) = linked(outside, home) else {
+        return false;
+    };
+    let Some((mut reader, book)) = reader_and_book(outside) else {
+        return false;
+    };
+    let mut names: Vec<(u64, String)> = book
+        .characters
+        .iter()
+        .map(|one| (one.uid, shown(&one.name)))
+        .collect();
+    // The reader keeps nothing of a skipped character, so its name is not known.
+    for &uid in &link.skip {
+        if !names.iter().any(|(known, _)| *known == uid) {
+            names.push((uid, format!("the character with the id {uid}")));
+        }
+    }
+    if names.is_empty() {
+        say("The reader knows no character yet. Play for a moment, then come back.");
+        return true;
+    }
+    let mut asking = Asking {
+        outside,
+        home,
+        link,
+        reader: &mut *reader,
+    };
+    match asking.all(&names) {
+        Ok(()) => true,
+        Err(error) => {
+            say(&format!("{error}."));
+            false
+        }
+    }
+}
+
+/// The person at the console, being asked about their characters.
+struct Asking<'a> {
+    outside: &'a Outside<'a>,
+    home: &'a Home,
+    link: Link,
+    reader: &'a mut dyn Reader,
+}
+
+impl Asking<'_> {
+    fn say(&self, text: &str) {
+        self.outside.console.say(text);
+    }
+
+    /// The next typed line. `None` when nobody answers.
+    fn hear(&self) -> Option<String> {
+        match self.outside.console.hear(ANSWER) {
+            Heard::Line(line) => Some(line.trim().to_ascii_lowercase()),
+            Heard::Nothing | Heard::Closed => None,
+        }
+    }
+
+    fn all(&mut self, names: &[(u64, String)]) -> Result<(), StateError> {
+        for (uid, name) in names {
+            if self.link.choice(*uid) == Choice::NotAsked && !self.ask(*uid, name)? {
+                break;
+            }
+        }
+        loop {
+            for (place, (uid, name)) in names.iter().enumerate() {
+                let what = match self.link.choice(*uid) {
+                    Choice::Send => "send",
+                    Choice::Never => "never",
+                    Choice::NotAsked => "not asked, so it is not sent",
+                    Choice::Skipped => "skipped, as the site said",
+                };
+                self.say(&format!("{}: {name}: {what}", place + 1));
+            }
+            self.say("To change one, type its number. To end, press Enter.");
+            let Some(line) = self.hear().filter(|line| !line.is_empty()) else {
+                return Ok(());
+            };
+            let place = line.parse().ok().and_then(|at: usize| at.checked_sub(1));
+            match place.and_then(|at| names.get(at)) {
+                Some((uid, name)) => {
+                    if !self.ask(*uid, name)? {
+                        return Ok(());
+                    }
+                }
+                None => self.say("There is no such number."),
+            }
+        }
+    }
+
+    /// Asks about one character and keeps the answer. `false` when nobody
+    /// answers any more.
+    fn ask(&mut self, uid: u64, name: &str) -> Result<bool, StateError> {
+        let skipped = self.link.choice(uid) == Choice::Skipped;
+        if skipped {
+            self.say(&format!(
+                "The site said to skip {name}, usually because you deleted it there."
+            ));
+        }
+        let again = if skipped { " again" } else { "" };
+        self.say(&format!(
+            "Send {name} to the account {}{again}? (yes/never)",
+            self.link.account
+        ));
+        let send = loop {
+            match self.hear().as_deref() {
+                Some("yes" | "y") => break true,
+                Some("never" | "no" | "n") => break false,
+                Some("") => return Ok(true),
+                Some(_) => self.say("Please type yes or never, or press Enter to leave it."),
+                None => return Ok(false),
+            }
+        };
+        if skipped && !send {
+            // It stays on the list of the skipped ones, which is as good as never.
+            return Ok(true);
+        }
+        if skipped {
+            if let Err(error) = self.reader.unskip(uid) {
+                self.say(&format!("Nothing was changed: {error}."));
+                return Ok(true);
+            }
+        }
+        let change = |link: &mut Link| {
+            link.choose(uid, send);
+            link.clone()
+        };
+        match self.home.change_link(&self.link.key_id, change)? {
+            Some(link) => {
+                self.link = link;
+                Ok(true)
+            }
+            None => {
+                self.say(NOT_LINKED);
+                Ok(false)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago;
+
+    #[test]
+    fn a_time_is_said_in_words() {
+        for (gone, text) in [
+            (0, "just now"),
+            (119, "just now"),
+            (120, "2 minutes ago"),
+            (7199, "119 minutes ago"),
+            (7200, "2 hours ago"),
+            (172_800, "2 days ago"),
+        ] {
+            assert_eq!(ago(1_000_000, 1_000_000 - gone), text);
+        }
+        assert_eq!(ago(5, 9), "just now");
+    }
+}

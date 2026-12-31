@@ -13,13 +13,25 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 const SETTINGS: &str = "settings.json";
 const LINK: &str = "link.json";
 
 /// The folder of the bodies that were sent.
-const SENT: &str = "sent";
+pub(crate) const SENT: &str = "sent";
+
+/// What the program keeps about the last batch.
+pub(crate) const LAST: &str = "last.json";
+
+/// The file that is open while a program changes `link.json`.
+const LOCK: &str = "link.lock";
+
+/// How many times the lock is tried, and the pause between two tries.
+const LOCK_TRIES: u32 = 200;
+const LOCK_PAUSE: Duration = Duration::from_millis(10);
 
 /// The site that the program is built with.
 pub const USUAL_SITE: &str = "https://cco.ccoverwatch.com";
@@ -74,7 +86,10 @@ impl fmt::Display for StateError {
 impl std::error::Error for StateError {}
 
 /// The error for a file that Windows did not let the program use.
-fn failed(name: &'static str, trouble: Trouble) -> impl Fn(std::io::Error) -> StateError {
+pub(crate) fn failed(
+    name: &'static str,
+    trouble: Trouble,
+) -> impl Fn(std::io::Error) -> StateError {
     move |error| StateError {
         name,
         trouble,
@@ -91,7 +106,7 @@ fn broken(name: &'static str) -> StateError {
     }
 }
 
-type Keys = Map<String, Value>;
+pub(crate) type Keys = Map<String, Value>;
 
 /// What the person chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +183,20 @@ pub struct Link {
     pub other: Keys,
 }
 
+/// What becomes of one character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The person allowed it to be sent.
+    Send,
+    /// The person said never to send it.
+    Never,
+    /// The person was not asked yet. It is not sent.
+    NotAsked,
+    /// The service said to skip it. It is not sent, whatever the person
+    /// allowed before.
+    Skipped,
+}
+
 /// Whether a text is the name of a key that this program made. The name is
 /// used to delete a key, so nothing else will do.
 fn is_key_name(name: &str) -> bool {
@@ -234,10 +263,39 @@ impl Link {
         keys
     }
 
+    /// What becomes of the character with this id.
+    pub fn choice(&self, uid: u64) -> Choice {
+        if self.skip.contains(&uid) {
+            Choice::Skipped
+        } else if self.refused.contains(&uid) {
+            Choice::Never
+        } else if self.allowed.contains(&uid) {
+            Choice::Send
+        } else {
+            Choice::NotAsked
+        }
+    }
+
+    /// Keeps the person's yes or never for a character. Only a yes that is
+    /// given here takes it off the list of the skipped ones.
+    pub fn choose(&mut self, uid: u64, send: bool) {
+        self.allowed.retain(|&kept| kept != uid);
+        self.refused.retain(|&kept| kept != uid);
+        if send {
+            self.skip.retain(|&kept| kept != uid);
+            self.allowed.push(uid);
+        } else {
+            self.refused.push(uid);
+        }
+    }
+
     /// Remembers ids that the service said to skip. The newest 1,000 are
-    /// kept, and one that is named again counts as new.
+    /// kept, and one that is named again counts as new. The person's earlier
+    /// yes to such a character ends here, so one that drops off this list is
+    /// not sent either before the person is asked again.
     pub fn remember_skip(&mut self, ids: &[u64]) {
         for &id in ids {
+            self.allowed.retain(|&kept| kept != id);
             self.skip.retain(|&kept| kept != id);
             self.skip.push(id);
         }
@@ -277,7 +335,59 @@ impl Home {
     }
 
     pub fn save_link(&self, link: &Link) -> Result<(), StateError> {
+        let _held = self.lock()?;
         self.write(LINK, &link.write())
+    }
+
+    /// Changes what is kept about the link of this key, and gives back what
+    /// `change` gave. The file is read again first, for another command may
+    /// have changed it since. `None`, and nothing is written, when this PC
+    /// has no link any more or one with another key.
+    pub fn change_link<T>(
+        &self,
+        key_id: &str,
+        change: impl FnOnce(&mut Link) -> T,
+    ) -> Result<Option<T>, StateError> {
+        let same = |link: &Link| link.key_id == key_id;
+        if self.link()?.filter(same).is_none() {
+            return Ok(None);
+        }
+        let _held = self.lock()?;
+        let Some(mut link) = self.link()?.filter(same) else {
+            return Ok(None);
+        };
+        let given = change(&mut link);
+        self.write(LINK, &link.write())?;
+        Ok(Some(given))
+    }
+
+    /// Keeps other commands from changing `link.json` for as long as the
+    /// file it gives back is open. Windows removes that file when it closes,
+    /// also when the program ends in the middle.
+    fn lock(&self) -> Result<File, StateError> {
+        const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let failed = failed(LINK, Trouble::Write);
+        fs::create_dir_all(&self.folder).map_err(&failed)?;
+        let mut tries = 1;
+        loop {
+            let opened = File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .access_mode(WRITE_AND_DELETE)
+                .share_mode(0)
+                .custom_flags(DELETE_ON_CLOSE)
+                .open(self.folder.join(LOCK));
+            match opened {
+                Ok(file) => return Ok(file),
+                Err(_) if tries < LOCK_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(LOCK_PAUSE);
+                }
+                Err(error) => return Err(failed(error)),
+            }
+        }
     }
 
     /// Takes the number for the next request, and saves it before it gives
@@ -295,16 +405,27 @@ impl Home {
 
     /// Removes `link.json`. It is no error when there is none.
     pub fn remove_link(&self) -> Result<(), StateError> {
+        let _held = match self.folder.is_dir() {
+            true => Some(self.lock()?),
+            false => None,
+        };
         gone(fs::remove_file(self.folder.join(LINK))).map_err(failed(LINK, Trouble::Remove))
     }
 
-    /// Removes the bodies that were sent, and their folder.
+    /// Where a file of this folder is.
+    pub(crate) fn place(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    /// Removes the bodies that were sent with their folder, and what is kept
+    /// about the last batch.
     pub fn remove_sent(&self) -> Result<(), StateError> {
+        gone(fs::remove_file(self.place(LAST))).map_err(failed(LAST, Trouble::Remove))?;
         gone(fs::remove_dir_all(self.sent())).map_err(failed(SENT, Trouble::Remove))
     }
 
     /// Reads a file as one JSON object. `None` when there is no such file.
-    fn read(&self, name: &'static str) -> Result<Option<Keys>, StateError> {
+    pub(crate) fn read(&self, name: &'static str) -> Result<Option<Keys>, StateError> {
         let failed = failed(name, Trouble::Read);
         let file = match File::open(self.folder.join(name)) {
             Ok(file) => file,
@@ -327,7 +448,7 @@ impl Home {
     }
 
     /// Writes a file beside its old self and then puts it in its place.
-    fn write(&self, name: &'static str, keys: &Keys) -> Result<(), StateError> {
+    pub(crate) fn write(&self, name: &'static str, keys: &Keys) -> Result<(), StateError> {
         let new = self.folder.join(format!("{name}.new"));
         let text = serde_json::to_vec_pretty(keys).map_err(|_| broken(name))?;
         let write = || {
@@ -556,5 +677,58 @@ mod tests {
         link.remember_skip(&[1001]);
         assert_eq!(link.skip.len(), 1000);
         assert_eq!((link.skip[0], link.skip[999]), (1002, 1001));
+    }
+
+    #[test]
+    fn skipped_wins_and_only_a_yes_lifts_it() {
+        let mut link = a_link();
+        assert_eq!(link.choice(3), Choice::Send);
+        assert_eq!(link.choice(4), Choice::Never);
+        assert_eq!(link.choice(5), Choice::NotAsked);
+        link.remember_skip(&[3]);
+        assert_eq!(link.choice(3), Choice::Skipped);
+        link.choose(3, false);
+        assert_eq!(link.choice(3), Choice::Skipped);
+        link.choose(3, true);
+        assert_eq!(link.choice(3), Choice::Send);
+        assert_eq!((link.skip, link.refused), (vec![1, 2], vec![4]));
+    }
+
+    #[test]
+    fn pushed_off_the_skip_list_is_not_sent() {
+        let mut link = a_link();
+        link.remember_skip(&[3]);
+        let many: Vec<u64> = (1000..2000).collect();
+        link.remember_skip(&many);
+        assert_eq!(link.skip, many);
+        assert_eq!(link.choice(3), Choice::NotAsked);
+    }
+
+    #[test]
+    fn a_change_starts_from_the_file() {
+        let folder = Folder::new();
+        let home = folder.home();
+        let id = a_link().key_id;
+        assert_eq!(home.change_link(&id, |_| ()), Ok(None));
+        assert!(!folder.0.exists());
+        home.save_link(&a_link()).unwrap();
+        // Many hands at once, and no change is lost.
+        std::thread::scope(|scope| {
+            for hand in 0..4 {
+                let (home, id) = (&home, &id);
+                scope.spawn(move || {
+                    for uid in 0..10 {
+                        let change = |link: &mut Link| link.allowed.push(100 * hand + uid);
+                        assert_eq!(home.change_link(id, change), Ok(Some(())));
+                    }
+                });
+            }
+        });
+        assert_eq!(home.link().unwrap().unwrap().allowed.len(), 41);
+        assert_eq!(folder.names(), [LINK]);
+        assert_eq!(home.change_link("another key", |_| ()), Ok(None));
+        home.remove_link().unwrap();
+        assert_eq!(home.change_link(&id, |_| ()), Ok(None));
+        assert_eq!(home.link(), Ok(None));
     }
 }

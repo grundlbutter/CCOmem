@@ -4,6 +4,7 @@
 use crate::address::{site_address, AddressError, Site};
 use crate::link;
 use crate::outside::Outside;
+use crate::show;
 use crate::state::Home;
 use std::fmt;
 
@@ -17,23 +18,28 @@ pub enum Command {
     Link { site: Option<Site> },
     /// End the link of this PC.
     Unlink,
+    /// Which characters are sent, and the person's answers to that.
+    Characters,
+    /// Read and send until the person ends it.
+    Run,
+    /// One screen of facts.
+    Status,
+    /// The next batch, without sending it.
+    Preview,
+    /// The bodies that were sent last: a list, or the one with this place in it.
+    Sent { which: Option<usize> },
     /// A command that has its place and is not built yet.
     NotYet,
 }
 
 /// The commands that are not in this build yet.
-const NOT_YET: [&str; 13] = [
-    "characters",
+const NOT_YET: [&str; 8] = [
     "consent",
     "ha",
     "install",
-    "preview",
     "raw",
-    "run",
-    "sent",
     "skip",
     "start",
-    "status",
     "stop",
     "uninstall",
 ];
@@ -53,7 +59,12 @@ impl fmt::Display for NoCommand {
             NoCommand::Unknown => f.write_str(
                 "This is not a command. There are:\n  \
                  ccomem link [--site <address>]   link this PC to your account\n  \
-                 ccomem unlink                    end the link and delete the key",
+                 ccomem unlink                    end the link and delete the key\n  \
+                 ccomem characters                choose which characters are sent\n  \
+                 ccomem run                       read and send until you press Ctrl+C\n  \
+                 ccomem status                    where things stand\n  \
+                 ccomem preview                   the next batch, without sending it\n  \
+                 ccomem sent [<number>]           what was sent last",
             ),
             NoCommand::Site(error) => write!(f, "This cannot be the address of a site: {error}."),
         }
@@ -72,6 +83,15 @@ pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
             Err(error) => Err(NoCommand::Site(error)),
         },
         ["unlink"] => Ok(Command::Unlink),
+        ["characters"] => Ok(Command::Characters),
+        ["run"] => Ok(Command::Run),
+        ["status"] => Ok(Command::Status),
+        ["preview"] => Ok(Command::Preview),
+        ["sent"] => Ok(Command::Sent { which: None }),
+        ["sent", place] => match place.parse() {
+            Ok(place) => Ok(Command::Sent { which: Some(place) }),
+            Err(_) => Err(NoCommand::Unknown),
+        },
         [word, ..] if NOT_YET.contains(word) => Ok(Command::NotYet),
         _ => Err(NoCommand::Unknown),
     }
@@ -88,6 +108,11 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         }
         Command::Link { site } => link_command(outside, home, site),
         Command::Unlink => link::unlink(outside, home),
+        Command::Characters => show::characters(outside, home),
+        Command::Run => crate::run::run(outside, home),
+        Command::Status => show::status(outside, home),
+        Command::Preview => show::preview(outside, home),
+        Command::Sent { which } => show::sent(outside, home, which),
         Command::NotYet => {
             outside
                 .console
@@ -139,6 +164,12 @@ mod tests {
             Ok(Command::Link { site: Some(site) })
         );
         assert_eq!(parse(&["unlink"]), Ok(Command::Unlink));
+        assert_eq!(parse(&["characters"]), Ok(Command::Characters));
+        assert_eq!(parse(&["run"]), Ok(Command::Run));
+        assert_eq!(parse(&["status"]), Ok(Command::Status));
+        assert_eq!(parse(&["preview"]), Ok(Command::Preview));
+        assert_eq!(parse(&["sent"]), Ok(Command::Sent { which: None }));
+        assert_eq!(parse(&["sent", "2"]), Ok(Command::Sent { which: Some(2) }));
         for words in [
             vec!["consent"],
             vec!["ha", "setup"],
@@ -147,7 +178,6 @@ mod tests {
             vec!["raw", "on"],
             vec!["start"],
             vec!["stop"],
-            vec!["run"],
         ] {
             assert_eq!(parse(&words), Ok(Command::NotYet), "{words:?}");
         }
@@ -162,6 +192,9 @@ mod tests {
             vec!["link", "https://example.com"],
             vec!["link", "--site", "https://example.com", "more"],
             vec!["unlink", "now"],
+            vec!["run", "now"],
+            vec!["sent", "x"],
+            vec!["sent", "-1"],
             vec!["--version"],
         ] {
             assert_eq!(parse(&words), Err(NoCommand::Unknown), "{words:?}");

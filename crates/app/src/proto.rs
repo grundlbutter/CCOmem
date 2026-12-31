@@ -410,7 +410,7 @@ fn flag(keys: &Keys, key: &str) -> Result<bool, NotUnderstood> {
 }
 
 /// A whole number from 0 to 2^53 - 1, written without a fraction or an exponent.
-fn whole(value: &Value) -> Result<u64, NotUnderstood> {
+pub(crate) fn whole(value: &Value) -> Result<u64, NotUnderstood> {
     value
         .as_u64()
         .filter(|&number| number <= MAX_WHOLE)
