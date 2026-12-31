@@ -9,7 +9,7 @@ use ccomem_app::kept::Last;
 use ccomem_app::reader::{Book, Character};
 use ccomem_app::state::Link;
 use ccomem_win_user::sha256;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -189,6 +189,42 @@ fn every_field_of_the_example_is_told() {
         });
         assert!(told, "{key} is not explained");
     }
+}
+
+/// Section 7 of docs/WHAT-IT-SENDS.md and its example of a message to Home Assistant.
+fn message_for_home_assistant() -> (String, Value) {
+    let document = text("docs/WHAT-IT-SENDS.md");
+    let (_, section) = document.split_once("\n## 7. ").expect("section 7");
+    let section = section.split("\n## ").next().unwrap();
+    let (_, rest) = section.split_once("```json\n").expect("an example");
+    let (json, _) = rest.split_once("```").unwrap();
+    (section.to_owned(), serde_json::from_str(json).unwrap())
+}
+
+#[test]
+fn the_example_message_is_one_it_sends() {
+    // The book of the example batch, with its Alpha in the game.
+    let book = json!({"online": [1_000_001], "characters": example()["characters"]});
+    let (_, example) = message_for_home_assistant();
+    let sent = ccomem_ha::build(&book, "0.1.0", 1_900_000_060, true);
+    assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), example);
+}
+
+/// The list of its fields is what is sent, both ways round.
+#[test]
+fn the_fields_of_the_message_are_told() {
+    let (section, example) = message_for_home_assistant();
+    let mut sent = BTreeSet::new();
+    keys(&example, &mut sent);
+    for widget in example["widgets"].as_array().unwrap() {
+        sent.insert(widget["id"].as_str().unwrap().to_owned());
+    }
+    let told: BTreeSet<String> = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .flat_map(|line| code_words(line.split('|').nth(1).unwrap()))
+        .collect();
+    assert_eq!(told, sent);
 }
 
 #[test]

@@ -213,6 +213,45 @@ sends one kind of message to the address that you gave, and to no other:
   online. **This includes characters that you never allowed for a site**;
 - the name and the version of the program, the time, and whether the app is running.
 
+This is a complete message, about the character of section 3 while it is in the game. It is sent without the
+line breaks too.
+
+```json
+{
+  "format": 1,
+  "app": {"name": "CCOmem", "version": "0.1.0"},
+  "sent": 1900000060,
+  "running": true,
+  "widgets": [
+    {"id": "silver", "name": "Total Silver", "value": 250, "unit": "silver"},
+    {"id": "warehouse_gold", "name": "Warehouse Gold", "value": 3900, "unit": "gold"},
+    {"id": "meteors", "name": "Meteors (banked)", "value": 12},
+    {"id": "dragonballs", "name": "DragonBalls (banked)", "value": 3},
+    {"id": "characters_online", "name": "Characters online", "value": 1}
+  ],
+  "characters": [
+    {"name": "Alpha", "online": true, "level": 70, "silver": 250}
+  ]
+}
+```
+
+| Field | What it is |
+|---|---|
+| `format` | the version of this form: 1 |
+| `app`, `version` | the program: its `name` and its version |
+| `sent` | when the message was made, by this PC's clock |
+| `running` | whether the app is running. `false` only in the last message |
+| `widgets` | the five totals |
+| `id`, `value`, `unit` | of a total: which one it is, the number (`null` while it is not known), and for two of them what is counted |
+| `silver` | as a total: the silver of all characters. Of a character: what it carries |
+| `warehouse_gold` | the gold in the warehouses of all characters |
+| `meteors`, `dragonballs` | how many of each all characters have in the bank |
+| `characters_online` | how many characters are in the game now |
+| `characters` | each character that the reader knows, at most 64 |
+| `name` | the name of the character. Of a total: the words that Home Assistant shows |
+| `online` | whether it is in the game now |
+| `level` | its level |
+
 It goes out after a change, not more often than every 30 seconds, and at least every 5 minutes. When the app
 ends, it sends one last message that says so. `ccomem ha test` sends a message without any of your data.
 
