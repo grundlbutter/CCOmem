@@ -655,7 +655,8 @@ mod tests {
                     Ok(_) => assert_eq!(outcome, SetupOutcome::NotTaken(verdict.clone())),
                     Err(failure) => assert_eq!(outcome, SetupOutcome::NoAnswer(failure)),
                 }
-                assert_eq!(console.said()[3..], [line, "Nothing was saved."]);
+                // Three lines on what is sent and how, and the one that the test message goes.
+                assert_eq!(console.said()[4..], [line, "Nothing was saved."]);
                 assert_eq!(pc.nothing_kept(), !was_set_up);
                 assert_eq!(pc.as_set_up(), was_set_up);
             }
