@@ -6,17 +6,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod book;
+pub mod bookfile;
 pub mod builds;
 pub mod frames;
 mod gbk;
 pub mod hero;
 pub mod items;
 pub mod json;
+pub mod kinds;
 pub mod look;
 pub mod mem;
 pub mod pb;
 pub mod ring;
 pub mod source;
+pub mod textout;
 
 /// The version of this crate, as the workspace manifest declares it.
 pub fn version() -> &'static str {
