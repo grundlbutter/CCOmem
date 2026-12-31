@@ -317,8 +317,8 @@ A window (in a console session without a desktop: the same text as a form), with
 > [ I agree ]   [ Cancel ]
 
 The box is never ticked for the person. Cancel: nothing is linked and nothing is sent to the site; in setup,
-Cancel changes nothing on the PC. The answer is kept in `settings.json` with the notice's version and the site that
-the notice named; a later version of the notice is shown again.
+Cancel changes nothing on the PC. The answer is kept in `settings.json` with the notice's version and the site
+that the notice named; a later version of the notice is shown again.
 (Version 0.1 keeps the choice about other players and sends no such data yet: see section 10.)
 
 **An answer belongs to one site.** Before a link to another site (`ccomem link --site <address>`, or a new

@@ -1,0 +1,256 @@
+//! The documents for people, held to the program and to their form: the example of a batch is
+//! one that the program would send, every command they name is one it has, their links lead to
+//! files, and what a player has to know first stands near the top.
+
+use ccomem_app::address::{site_address, upload_address};
+use ccomem_app::batch::{self, BODY_MOST};
+use ccomem_app::commands::parse;
+use ccomem_app::kept::Last;
+use ccomem_app::reader::{Book, Character};
+use ccomem_app::state::Link;
+use ccomem_win_user::sha256;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// What a player may read first.
+const READ_FIRST: [&str; 3] = [
+    "docs/PRIVACY.md",
+    "docs/WHAT-IT-READS.md",
+    "docs/WHAT-IT-SENDS.md",
+];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn text(path: &str) -> String {
+    let read = fs::read_to_string(root().join(path)).map(|text| text.replace("\r\n", "\n"));
+    read.unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// README.md and every document in docs/, by their paths from the root.
+fn documents() -> Vec<String> {
+    let mut paths = vec![String::from("README.md")];
+    for entry in fs::read_dir(root().join("docs")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".md") {
+            paths.push(format!("docs/{name}"));
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// The text with every run of blanks and line ends as one blank.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What stands between backticks in the lines that are no code block.
+fn code_words(text: &str) -> Vec<String> {
+    let mut in_block = false;
+    let mut prose = String::new();
+    for line in text.lines() {
+        let fence = line.starts_with("```");
+        in_block ^= fence;
+        if !in_block && !fence && !line.starts_with("    ") {
+            prose.push_str(line);
+            prose.push(' ');
+        }
+    }
+    prose
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(on_one_line)
+        .collect()
+}
+
+/// The keys of every object in it that is not a list of ids or of amounts.
+fn keys(value: &Value, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(members) => {
+            for (key, value) in members {
+                found.insert(key.clone());
+                if key != "amounts" {
+                    keys(value, found);
+                }
+            }
+        }
+        Value::Array(values) => values.iter().for_each(|value| keys(value, found)),
+        _ => {}
+    }
+}
+
+/// The example batch of docs/WHAT-IT-SENDS.md.
+fn example() -> Value {
+    let document = text("docs/WHAT-IT-SENDS.md");
+    let (_, rest) = document.split_once("```json\n").expect("an example");
+    let (json, _) = rest.split_once("```").unwrap();
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn the_example_batch_is_one_it_sends() {
+    let example = example();
+    let whole = |value: &Value| value.as_u64().unwrap();
+    let characters: Vec<Character> = example["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| Character {
+            uid: whole(&one["uid"]),
+            name: one["name"].as_str().unwrap().to_owned(),
+            level: whole(&one["level"]),
+            seen: whole(&one["seen"]),
+            sections: one["sections"]
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+        })
+        .collect();
+    let site = site_address("https://example.com").unwrap();
+    let link = Link {
+        upload: upload_address("https://example.com", &site).unwrap(),
+        site,
+        site_name: String::from("Example"),
+        key_name: String::new(),
+        key_id: String::new(),
+        account: String::from("alpha"),
+        number: 0,
+        resend: String::new(),
+        skip: vec![],
+        allowed: characters.iter().map(|one| one.uid).collect(),
+        refused: vec![],
+        sightings: false,
+        other: Default::default(),
+    };
+    let book = Book {
+        rev: 1,
+        serial: whole(&example["builds"]["serial"]),
+        online: link.allowed.clone(),
+        characters,
+    };
+    let batch = batch::next(&book, &link, &Last::default(), true, BODY_MOST, &sha256);
+    let body = batch.unwrap().unwrap().body(whole(&example["made"]));
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), example);
+}
+
+#[test]
+fn the_example_shows_every_section() {
+    let example = example();
+    let sections = example["characters"][0]["sections"].as_object().unwrap();
+    let kinds: BTreeSet<&str> = sections
+        .keys()
+        .map(|name| name.split(':').next().unwrap())
+        .collect();
+    let all = [
+        "bag",
+        "compose_bank",
+        "silver",
+        "treasure_bank",
+        "warehouse",
+        "warehouse_gold",
+        "worn",
+    ];
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), all);
+}
+
+#[test]
+fn every_field_of_the_example_is_told() {
+    let mut named = BTreeSet::new();
+    keys(&example(), &mut named);
+    let told = code_words(&text("docs/WHAT-IT-SENDS.md"));
+    for key in named {
+        let told = told.iter().any(|word| {
+            *word == key || key.starts_with("warehouse:") && word == "warehouse:<map id>"
+        });
+        assert!(told, "{key} is not explained");
+    }
+}
+
+#[test]
+fn every_command_that_is_named_exists() {
+    for path in documents() {
+        for word in code_words(&text(&path)) {
+            let Some(words) = word.strip_prefix("ccomem ") else {
+                continue;
+            };
+            let words = words
+                .replace("[<number>]", "1")
+                .replace("<number>", "1")
+                .replace("<address>", "https://example.com");
+            let words: Vec<&str> = words.split(' ').collect();
+            // "ccomem ha ..." and the like stand for more than one.
+            if words.contains(&"...") {
+                continue;
+            }
+            assert!(parse(&words).is_ok(), "{path}: {word}");
+        }
+    }
+}
+
+#[test]
+fn every_link_leads_to_a_file() {
+    for path in documents() {
+        let document = text(&path);
+        let folder = root().join(&path).parent().unwrap().to_owned();
+        for rest in document.split("](").skip(1) {
+            let target = rest.split(')').next().unwrap();
+            let file = target.split('#').next().unwrap();
+            assert!(!target.contains("://"), "{path}: {target}");
+            assert!(folder.join(file).is_file(), "{path}: {target}");
+        }
+    }
+}
+
+#[test]
+fn the_lines_have_one_form() {
+    for path in documents() {
+        let document = text(&path);
+        let mut in_block = false;
+        for (at, line) in document.lines().enumerate() {
+            let at = at + 1;
+            in_block ^= line.starts_with("```");
+            assert!(!line.contains(['\t', '\r']), "{path}:{at}");
+            assert_eq!(line, line.trim_end(), "{path}:{at}");
+            let may_be_long = in_block || line.starts_with('|') || line.starts_with("    ");
+            // This one is the same text in two repositories.
+            let own = path != "docs/PROTOCOL.md";
+            let length = line.chars().count();
+            assert!(may_be_long || !own || length <= 110, "{path}:{at}");
+        }
+    }
+}
+
+#[test]
+fn the_risk_stands_near_the_top() {
+    for path in READ_FIRST {
+        let document = text(path);
+        let top: Vec<&str> = document.lines().take(25).collect();
+        let top = on_one_line(&top.join(" "));
+        for words in [
+            "reads the memory of another program",
+            "not made by, or connected with, the makers of the game",
+            "operators may not allow",
+            "hides from the game",
+            "own risk",
+        ] {
+            assert!(top.contains(words), "{path}: {words}");
+        }
+    }
+}
+
+#[test]
+fn deleting_is_told_where_data_is() {
+    for path in READ_FIRST.into_iter().chain(["docs/SECURITY.md"]) {
+        let document = on_one_line(&text(path));
+        for words in ["My data, then Options", "nlinking"] {
+            assert!(document.contains(words), "{path}: {words}");
+        }
+    }
+}
