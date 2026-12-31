@@ -9,8 +9,8 @@ use std::ptr::{from_ref, null, null_mut};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
+    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
 use crate::text::{bytes_of, wide};
@@ -93,6 +93,26 @@ impl Root {
         };
         check("RegCreateKeyExW", answer)?;
         Ok(key)
+    }
+
+    /// Whether a key is there.
+    fn has_key(&self, path: &str) -> Result<bool> {
+        let path = wide(format!("{}{path}", self.below))?;
+        let mut key = Key(null_mut());
+        // SAFETY: the path ends with a zero, and `key.0` is a place for one handle.
+        let answer = unsafe {
+            RegOpenKeyExW(
+                self.half(),
+                path.as_ptr(),
+                0,
+                KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                &mut key.0,
+            )
+        };
+        if is_missing(answer) {
+            return Ok(false);
+        }
+        check("RegOpenKeyExW", answer).map(|()| true)
     }
 
     /// Removes one value. A value or a key that is not there is no error.
@@ -224,6 +244,11 @@ pub fn write_uninstall_entry(root: &Root, entry: &UninstallEntry) -> Result<()> 
     key.number("EstimatedSize", entry.size_in_kib)
 }
 
+/// Whether there is an entry with this key.
+pub fn has_uninstall_entry(root: &Root, key: &str) -> Result<bool> {
+    root.has_key(&format!("{INSTALLED}\\{key}"))
+}
+
 /// Removes the entry with this key. One that is not there is no error.
 pub fn remove_uninstall_entry(root: &Root, key: &str) -> Result<()> {
     root.remove_key(&format!("{INSTALLED}\\{key}"))
@@ -262,8 +287,8 @@ mod tests {
     };
 
     use super::{
-        remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry, wide,
-        write_uninstall_entry, Root, UninstallEntry, INSTALLED, OWN, SIGN_IN,
+        has_uninstall_entry, remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry,
+        wide, write_uninstall_entry, Root, UninstallEntry, INSTALLED, OWN, SIGN_IN,
     };
 
     /// A key of this test's own. It is removed when the test ends, also when it fails.
@@ -384,8 +409,11 @@ mod tests {
         test.holds_number(&path, "NoRepair", 1);
         test.holds_number(&path, "EstimatedSize", 1234);
 
+        assert_eq!(has_uninstall_entry(&test.root(), "Alpha"), Ok(true));
+        assert_eq!(has_uninstall_entry(&test.root(), "Bravo"), Ok(false));
         for _ in 0..2 {
             assert_eq!(remove_uninstall_entry(&test.root(), "Alpha"), Ok(()));
+            assert_eq!(has_uninstall_entry(&test.root(), "Alpha"), Ok(false));
             test.holds_no(&path, "DisplayName");
         }
     }

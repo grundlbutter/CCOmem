@@ -98,6 +98,9 @@ pub trait Machine {
 
     /// Writes the entry in Windows' list of installed programs, with the size in bytes.
     fn write_entry(&mut self, size: u64) -> Outcome<()>;
+    /// Whether that entry is there. Only somebody with administrator rights can write it, so
+    /// it shows that setup was here.
+    fn has_entry(&mut self) -> Outcome<bool>;
     /// Removes that entry.
     fn remove_entry(&mut self) -> Outcome<()>;
     /// Writes the value that switches raw access on, or removes it.
@@ -105,6 +108,9 @@ pub trait Machine {
     /// Removes CCOmem's own key of the machine.
     fn remove_raw_key(&mut self) -> Outcome<()>;
 
+    /// Removes the data folder when nothing is in it, or nothing but an empty folder in the
+    /// place of the reader's. Anything else in it is an error.
+    fn remove_empty_data(&mut self) -> Outcome<()>;
     /// Removes the data folder with all that is in it. Gives whether nothing is left.
     fn remove_data(&mut self) -> Outcome<bool>;
     /// Removes a file from the install folder.
@@ -356,6 +362,10 @@ impl Machine for WindowsMachine {
         win::write_uninstall_entry(&self.places.registry, &entry)
     }
 
+    fn has_entry(&mut self) -> Outcome<bool> {
+        win::has_uninstall_entry(&self.places.registry, ENTRY)
+    }
+
     fn remove_entry(&mut self) -> Outcome<()> {
         win::remove_uninstall_entry(&self.places.registry, ENTRY)
     }
@@ -366,6 +376,11 @@ impl Machine for WindowsMachine {
 
     fn remove_raw_key(&mut self) -> Outcome<()> {
         win::remove_raw_key(&self.places.registry)
+    }
+
+    fn remove_empty_data(&mut self) -> Outcome<()> {
+        win::remove_empty_folder(&self.folder(Place::Reader))?;
+        win::remove_empty_folder(&self.folder(Place::Data))
     }
 
     fn remove_data(&mut self) -> Outcome<bool> {

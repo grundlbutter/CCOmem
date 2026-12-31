@@ -277,6 +277,26 @@ fn the_other_steps_on_files_work() {
     machine.put_access_list(Place::Install).expect("set");
 }
 
+/// Only empty folders in the place of the data folder are removed before it is made.
+#[test]
+fn a_data_folder_with_something_in_it_stays() {
+    let mut pc = Pc::new();
+    let data = pc.folder.0.join("reader");
+    let planted = data.join("reader").join("S-1-5-18.book.new");
+    assert_eq!(pc.machine.has_entry(), Ok(false));
+    fs::create_dir_all(data.join("reader")).expect("folders");
+    fs::write(&planted, b"x").expect("a file");
+
+    assert!(pc.machine.remove_empty_data().is_err());
+
+    assert!(planted.exists());
+    fs::remove_file(&planted).expect("removed");
+    for _ in 0..2 {
+        assert_eq!(pc.machine.remove_empty_data(), Ok(()));
+        assert_eq!(pc.machine.inspect(Place::Data), Ok(Inspected::Missing));
+    }
+}
+
 /// Setup that runs from the install folder is told by the file, not by its name.
 #[test]
 fn setup_in_the_folder_knows_where_it_is() {

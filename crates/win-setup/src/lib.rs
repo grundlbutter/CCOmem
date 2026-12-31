@@ -47,8 +47,8 @@ pub use known::{
 pub use own_process::{is_elevated, limit_library_search};
 pub use programs::{start_program, Started, Window};
 pub use registry::{
-    remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry, write_uninstall_entry,
-    Root, UninstallEntry,
+    has_uninstall_entry, remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry,
+    write_uninstall_entry, Root, UninstallEntry,
 };
 pub use rights::{elevate_request, run_elevated, ElevateError, ElevateRequest};
 pub use service::{

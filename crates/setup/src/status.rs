@@ -86,8 +86,8 @@ impl Status {
             ),
             Status::DataFolder => (
                 14,
-                "The data folder exists already, and it is a link or was not made by an \
-                 administrator.",
+                "The data folder exists already, and it is a link, was not made by an \
+                 administrator, or holds something although CCOmem is not installed.",
             ),
             Status::ServiceNotRegistered => (15, "The service could not be registered."),
             Status::ServiceNotStopped => (16, "The service could not be stopped."),
@@ -150,8 +150,8 @@ mod tests {
         ),
         (
             14,
-            "The data folder exists already, and it is a link or was not made by an \
-             administrator.",
+            "The data folder exists already, and it is a link, was not made by an \
+             administrator, or holds something although CCOmem is not installed.",
         ),
         (15, "The service could not be registered."),
         (16, "The service could not be stopped."),

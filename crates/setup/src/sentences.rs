@@ -294,8 +294,9 @@ pub fn plan_make_data_folder(folder: &str) -> String {
 pub fn plan_use_data_folder(folder: &str) -> String {
     format!(
         "Use the folder {folder}, which is there already. It must be a real folder that \
-         belongs to administrators or the system, or setup stops here. Its access is set \
-         again: only the system and administrators can open it."
+         belongs to administrators or the system, and it must be empty or CCOmem must be \
+         installed already, or setup stops here. Its access is set again: only the system \
+         and administrators can open it."
     )
 }
 
@@ -707,8 +708,9 @@ mod tests {
             (
                 plan_use_data_folder("X:\\Bravo"),
                 "Use the folder X:\\Bravo, which is there already. It must be a real folder \
-                 that belongs to administrators or the system, or setup stops here. Its access \
-                 is set again: only the system and administrators can open it.",
+                 that belongs to administrators or the system, and it must be empty or CCOmem \
+                 must be installed already, or setup stops here. Its access is set again: only \
+                 the system and administrators can open it.",
             ),
             (
                 plan_make_or_use_folder("X:\\Bravo"),

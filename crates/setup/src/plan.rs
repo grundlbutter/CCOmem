@@ -376,13 +376,15 @@ mod tests {
             ),
             concat!(
                 r"9. Use the folder X:\ProgramData\CCOmem, which is there already. It must be ",
-                "a real folder that belongs to administrators or the system, or setup stops ",
-                "here. Its access is set again: only the system and administrators can open it.",
+                "a real folder that belongs to administrators or the system, and it must be ",
+                "empty or CCOmem must be installed already, or setup stops here. ",
+                "Its access is set again: only the system and administrators can open it.",
             ),
             concat!(
                 r"10. Use the folder X:\ProgramData\CCOmem\reader, which is there already. It ",
-                "must be a real folder that belongs to administrators or the system, or setup ",
-                "stops here. Its access is set again: only the system and administrators can ",
+                "must be a real folder that belongs to administrators or the system, and it ",
+                "must be empty or CCOmem must be installed already, or setup stops here. ",
+                "Its access is set again: only the system and administrators can ",
                 "open it.",
             ),
             concat!(
@@ -482,8 +484,9 @@ mod tests {
             lines[6],
             concat!(
                 r"7. Use the folder X:\ProgramData\CCOmem, which is there already. It must be ",
-                "a real folder that belongs to administrators or the system, or setup stops ",
-                "here. Its access is set again: only the system and administrators can open it.",
+                "a real folder that belongs to administrators or the system, and it must be ",
+                "empty or CCOmem must be installed already, or setup stops here. ",
+                "Its access is set again: only the system and administrators can open it.",
             )
         );
         assert_eq!(

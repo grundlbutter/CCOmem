@@ -311,18 +311,22 @@ impl Descriptor {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr::null_mut;
 
     use windows_sys::Win32::Security::Authorization::SDDL_REVISION_1;
     use windows_sys::Win32::Security::{
-        GetFileSecurityW, SetFileSecurityW, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        GetFileSecurityW, SetFileSecurityW, SetKernelObjectSecurity, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
+    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 
     use super::{
-        inspect, make_protected_folder, put_access_list, wide, Descriptor, FolderOwner, Inspected,
-        Local, NewOwner, Who,
+        inspect, make_protected_folder, open, put_access_list, wide, Descriptor, FolderOwner,
+        Inspected, Local, NewOwner, Who,
     };
+    use crate::files::remove_empty_folder;
     use crate::files::tests::{junction, TestFolder};
     use crate::{is_elevated, program_folder, system_folder};
 
@@ -459,6 +463,41 @@ mod tests {
 
         assert_eq!(access_list_of(&folder), Who::EveryoneReads.access_list());
         assert_eq!(access_list_of(&folder.join("inside")), inside);
+    }
+
+    /// Somebody opened a folder while they could, with the right to change its access list.
+    /// Closing the list does not take that right from the open handle. So setup makes a new
+    /// folder where it does not know the old one, and the handle does not lead to that.
+    #[test]
+    fn an_old_handle_can_open_the_old_folder_again_but_not_a_new_one() {
+        let test = TestFolder::new();
+        let folder = test.0.join("a");
+        fs::create_dir(&folder).expect("a folder");
+        let held = open(&folder, READ_CONTROL | WRITE_DAC).expect("a handle");
+        let let_all_in = || {
+            let mut list = Descriptor::new("D:P(A;OICI;FA;;;WD)").expect("a list");
+            // SAFETY: the handle is open, and the descriptor is whole and lives until after
+            // the call.
+            unsafe {
+                SetKernelObjectSecurity(
+                    held.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    list.0.as_mut_ptr(),
+                )
+            }
+        };
+        put_access_list(&folder, Who::AdminsOnly).expect("the list is set");
+        assert_ne!(let_all_in(), 0);
+        assert_eq!(access_list_of(&folder), "D:P(A;OICI;FA;;;WD)");
+
+        // Where Windows cannot remove the folder at once, none is made in its place.
+        if remove_empty_folder(&folder).is_ok()
+            && make_protected_folder(&folder, Who::AdminsOnly, NewOwner::Caller).is_ok()
+        {
+            let _open_again = OpenAgain(&folder);
+            let _ = let_all_in();
+            assert_eq!(access_list_of(&folder), Who::AdminsOnly.access_list());
+        }
     }
 
     #[test]

@@ -137,6 +137,9 @@ impl Machine for Pc {
     fn write_entry(&mut self, _: u64) -> Outcome<()> {
         Ok(())
     }
+    fn has_entry(&mut self) -> Outcome<bool> {
+        Ok(true)
+    }
     fn remove_entry(&mut self) -> Outcome<()> {
         Ok(())
     }
@@ -145,6 +148,9 @@ impl Machine for Pc {
         Ok(())
     }
     fn remove_raw_key(&mut self) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_empty_data(&mut self) -> Outcome<()> {
         Ok(())
     }
     fn remove_data(&mut self) -> Outcome<bool> {

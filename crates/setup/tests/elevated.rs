@@ -31,6 +31,8 @@ struct Fake {
     from_the_folder: bool,
     something_else: bool,
     data_left: bool,
+    /// The entry in Windows' list of installed programs.
+    entry: bool,
 }
 
 impl Fake {
@@ -46,6 +48,7 @@ impl Fake {
             from_the_folder: false,
             something_else: false,
             data_left: false,
+            entry: false,
         }
     }
 
@@ -53,6 +56,7 @@ impl Fake {
     fn installed() -> Fake {
         let mut fake = Fake::new();
         fake.service = ServiceState::Running;
+        fake.entry = true;
         for place in ["install", "data", "reader"] {
             fake.folders
                 .insert(place, real(FolderOwner::Administrators));
@@ -118,7 +122,10 @@ impl Machine for Fake {
         Ok(*self.folders.get(name(place)).unwrap_or(&Inspected::Missing))
     }
     fn make_folder(&mut self, place: Place) -> Outcome<()> {
-        self.note(format!("make {}", name(place)))
+        self.note(format!("make {}", name(place)))?;
+        self.folders
+            .insert(name(place), real(FolderOwner::Administrators));
+        Ok(())
     }
     fn put_access_list(&mut self, place: Place) -> Outcome<()> {
         self.note(format!("access {}", name(place)))
@@ -167,7 +174,12 @@ impl Machine for Fake {
         Ok(b"MZ setup".to_vec())
     }
     fn write_entry(&mut self, size: u64) -> Outcome<()> {
-        self.note(format!("entry {size}"))
+        self.note(format!("entry {size}"))?;
+        self.entry = true;
+        Ok(())
+    }
+    fn has_entry(&mut self) -> Outcome<bool> {
+        self.note("entry?").map(|()| self.entry)
     }
     fn remove_entry(&mut self) -> Outcome<()> {
         self.note("remove entry")
@@ -177,6 +189,12 @@ impl Machine for Fake {
     }
     fn remove_raw_key(&mut self) -> Outcome<()> {
         self.note("remove key")
+    }
+    fn remove_empty_data(&mut self) -> Outcome<()> {
+        self.note("remove empty data")?;
+        self.folders.remove("reader");
+        self.folders.remove("data");
+        Ok(())
     }
     fn remove_data(&mut self) -> Outcome<bool> {
         self.note("remove data").map(|()| !self.data_left)
@@ -295,7 +313,7 @@ fn a_first_install_has_this_order() {
             &IN_USE,
             &WRITTEN,
             &PLACED,
-            &["inspect data", "make data", "inspect reader", "make reader"],
+            &["entry?", "inspect data", "make data", "make reader"],
             &["register Automatic", "start", "entry 38"],
         ])
     );
@@ -318,7 +336,7 @@ fn a_repair_stops_the_service_first() {
                 &IN_USE,
                 &WRITTEN,
                 &PLACED,
-                &["inspect data", "access data"],
+                &["entry?", "inspect data", "access data"],
                 &["inspect reader", "access reader"],
                 &["register OnDemand", "entry 38"],
             ])
@@ -342,7 +360,7 @@ fn a_repair_from_the_folder_keeps_setup() {
             &IN_USE[..3],
             &without_setup(&WRITTEN),
             &without_setup(&PLACED),
-            &["inspect data", "access data"],
+            &["entry?", "inspect data", "access data"],
             &["inspect reader", "access reader"],
             &["register Automatic", "start", "entry 38"],
         ])
@@ -510,6 +528,61 @@ fn a_foreign_data_folder_is_status_14() {
     }
 }
 
+/// An ordinary account can move a folder that belongs to the system to where the data folder
+/// goes, before CCOmem is there. It can have put files into it, or still hold it open with the
+/// right to change its access list. Its owner says nothing of that, so setup never goes on
+/// with such a folder.
+#[test]
+fn a_data_folder_from_before_the_install_is_never_used() {
+    for owner in [FolderOwner::Administrators, FolderOwner::System] {
+        // Something is in it. It stays as it is, and nothing is told to Windows, so the next
+        // try does not take it for setup's own.
+        for reader in [None, Some(real(owner))] {
+            let mut pc = Fake::new().fails("remove empty data");
+            pc.folders.insert("data", real(owner));
+            pc.folders.extend(reader.map(|found| ("reader", found)));
+            for made in [false, true] {
+                pc.calls.clear();
+                let status = install(&mut pc, &carried(), Service::Auto);
+                assert_eq!(status, Status::DataFolder, "{owner:?} {made}");
+                let end = &["entry?", "inspect data", "remove empty data"][..];
+                assert!(pc.calls.ends_with(&all(&[end])), "{:?}", pc.calls);
+            }
+        }
+
+        // Nothing is in it: what a first install left that went no further. Both folders are
+        // made new, so an open handle leads to a folder that is gone.
+        let mut pc = Fake::new();
+        pc.folders.insert("data", real(owner));
+        pc.folders.insert("reader", real(owner));
+        assert_eq!(install(&mut pc, &carried(), Service::Auto), Status::Done);
+        let calls = [
+            "entry?",
+            "inspect data",
+            "remove empty data",
+            "make data",
+            "make reader",
+        ];
+        assert!(pc.calls.windows(5).any(|part| part == calls));
+        assert!(!pc.calls.contains(&"access data".to_string()));
+        assert!(!pc.calls.contains(&"access reader".to_string()));
+    }
+
+    // Windows does not say whether CCOmem is installed.
+    let mut pc = Fake::installed().fails("entry?");
+    let status = install(&mut pc, &carried(), Service::Auto);
+    assert_eq!(status, Status::DataFolder);
+    assert_eq!(pc.calls.last().map(String::as_str), Some("entry?"));
+
+    // Somebody puts another folder there at the last moment.
+    for call in ["make data", "make reader"] {
+        let mut pc = Fake::new().fails(call);
+        let status = install(&mut pc, &carried(), Service::Auto);
+        assert_eq!(status, Status::DataFolder);
+        assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+    }
+}
+
 #[test]
 fn no_service_made_is_status_15() {
     for (service, call) in [
@@ -523,7 +596,8 @@ fn no_service_made_is_status_15() {
         let status = install(&mut pc, &carried(), service);
 
         assert_eq!(status, Status::ServiceNotRegistered);
-        assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+        // The entry is written all the same: the next install then knows its data folder.
+        assert!(pc.calls.ends_with(&all(&[&[call, "entry 38"]])));
     }
 }
 

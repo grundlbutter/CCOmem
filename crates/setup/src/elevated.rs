@@ -85,11 +85,14 @@ fn try_install(
     prepare(machine, Place::Install, Status::ProgramFolder)?;
     let size = put_programs(machine, carried)?;
 
-    prepare(machine, Place::Data, Status::DataFolder)?;
-    prepare(machine, Place::Reader, Status::DataFolder)?;
+    prepare_data(machine)?;
 
-    register(machine, service).map_err(|_| Status::ServiceNotRegistered)?;
-    machine.write_entry(size).map_err(|_| Status::NoEntry)
+    // The entry is written also when the service cannot be registered. By it the next install
+    // knows that the data folder is setup's own.
+    let registered = register(machine, service);
+    let entry = machine.write_entry(size);
+    registered.map_err(|_| Status::ServiceNotRegistered)?;
+    entry.map_err(|_| Status::NoEntry)
 }
 
 /// Whether a service in this state has to be stopped before its file is replaced. One that
@@ -107,6 +110,30 @@ fn prepare(machine: &mut dyn Machine, place: Place, refused: Status) -> Result<(
         _ => return Err(refused),
     }
     .map_err(|_| refused)
+}
+
+/// The data folder, and the reader's folder in it.
+///
+/// Any account can put a folder where the data folder goes before CCOmem is installed, also
+/// one that belongs to the system: a folder that is moved keeps its owner. Files may be in it
+/// already, and a handle that is open on it keeps the right to change its access list. So
+/// setup goes on with a folder that is there only when Windows lists CCOmem as installed,
+/// which only somebody with administrator rights can have written. Without that, an empty one
+/// is removed, and both are made new.
+fn prepare_data(machine: &mut dyn Machine) -> Result<(), Status> {
+    let refused = |_| Status::DataFolder;
+    if machine.has_entry().map_err(refused)? {
+        prepare(machine, Place::Data, Status::DataFolder)?;
+        return prepare(machine, Place::Reader, Status::DataFolder);
+    }
+    match machine.inspect(Place::Data).map_err(refused)? {
+        Inspected::Missing => {}
+        found if is_ours(Place::Data, found) => machine.remove_empty_data().map_err(refused)?,
+        _ => return Err(Status::DataFolder),
+    }
+    // Neither is looked at again: one that somebody put there meanwhile is an error.
+    machine.make_folder(Place::Data).map_err(refused)?;
+    machine.make_folder(Place::Reader).map_err(refused)
 }
 
 /// Whether what is in the place of a folder is a real folder with an owner that setup goes on

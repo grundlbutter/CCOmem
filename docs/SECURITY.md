@@ -31,6 +31,7 @@ There is no e-mail address for reports. Leave out keys, account names and charac
 | A site cannot have the reader delete a character that it was not sent. | "Skip" counts only for characters of the batch that the site is answering. A character that you refused, or were not asked about, is never in a batch. |
 | Batches go to one place. | The upload address is on the site's host or a name under it, is shown before linking, and is kept with the link. |
 | Setup is not led astray. | The part with administrator rights takes no path and no folder from an environment variable, starts no command shell, follows no link, and does not work in a temporary folder. |
+| Nobody can put files into the reader's data folder beforehand. | Setup makes that folder itself, closed to ordinary accounts from its first moment. It goes on with one that is there only when Windows lists CCOmem as installed. |
 
 **What linking needs, and what that stops.** The program makes a key, and you approve that key in your
 browser. The code that comes back works only with that key, so somebody who reads the code off your screen
