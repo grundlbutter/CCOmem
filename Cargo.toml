@@ -6,6 +6,9 @@ members = [
     "crates/ha",
     "crates/notice",
     "crates/ports",
+    "crates/settings",
+    "crates/setup",
+    "crates/win-setup",
     "crates/win-ui",
     "crates/win-user",
 ]
