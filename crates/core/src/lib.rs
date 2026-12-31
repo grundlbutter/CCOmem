@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+mod gbk;
+pub mod pb;
+
 /// The version of this crate, as the workspace manifest declares it.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

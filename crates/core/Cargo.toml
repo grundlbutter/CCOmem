@@ -7,3 +7,8 @@ repository.workspace = true
 
 [features]
 testkit = []
+
+# This example has tests of its own. `test = true` makes `cargo test` run them.
+[[example]]
+name = "pbdump"
+test = true
