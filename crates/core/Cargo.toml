@@ -12,3 +12,7 @@ testkit = []
 [[example]]
 name = "pbdump"
 test = true
+
+[[example]]
+name = "framedump"
+test = true
