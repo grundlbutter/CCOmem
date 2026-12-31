@@ -1,8 +1,8 @@
 # CCOmem: the local API, version 1
 
-How a program on the same PC asks the reader (`ccomem-reader.exe`) for data. The app (`ccomem.exe`) uses exactly
-this and nothing more. There is no port and no token: the channel is a Windows named pipe, and Windows tells the
-reader who is calling.
+How a program on the same PC asks the reader (`ccomem-reader.exe`) for data. The app (`ccomem.exe`) uses
+exactly this and nothing more. There is no port and no token: the channel is a Windows named pipe, and Windows
+tells the reader who is calling.
 
 ## 1. The two pipes
 
@@ -13,18 +13,21 @@ reader who is calling.
 
 Both refuse callers from other machines. Up to 32 connections each.
 
-**Opening one (client).** Open with exactly the rights to read data, write data and read attributes, plus
-"synchronize" (0x00100000 | 0x0001 | 0x0002 | 0x0080); a request for "generic write" is refused, because it
-contains the right to create a pipe instance, which only the reader has. Ask for identification-level
-impersonation only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so the other end can learn who you are
-and nothing more. Then **check the other end**: ask Windows for the server's process id
-(`GetNamedPipeServerProcessId`) and its program file (`QueryFullProcessImageNameW`); it must be
-`ccomem-reader.exe` in the folder CCOmem is installed in. If it is anything else, close and say so: something
-else took the name.
+**Opening one (client).** Open with exactly the rights to read data, write data, read attributes and read the
+descriptor, plus "synchronize" (0x00100000 | 0x00020000 | 0x0001 | 0x0002 | 0x0080); a request for "generic
+write" is refused, because it contains the right to create a pipe instance, which only the reader has. Ask for
+identification-level impersonation only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so the other end
+can learn who you are and nothing more. Then **check the other end**, on either pipe and before you send
+anything: ask the open pipe for its owner (`GetSecurityInfo`, a kernel object, owner information). It must be
+LocalSystem (`S-1-5-18`) or the group Administrators (`S-1-5-32-544`). Windows lets no program without
+administrator rights make a pipe with such an owner, so a stranger who took the name first is recognised. If
+the owner is anybody else, close and say so: another program answered in the reader's place. (Asking for the
+server's program file does not work here: Windows does not tell it to an ordinary program when the reader runs
+as a service. A reader in its test way belongs to the plain account; there, tests compare the program file.)
 
 **Who is served (reader).** For each connection the reader asks Windows for the caller's process, session and
-user. A caller sees game clients that run in the same session as the same user, and that user's book. Nothing a
-caller sends can change that.
+user. A caller sees game clients that run in the same session as the same user, and that user's book. Nothing
+a caller sends can change that.
 
 ## 2. Framing
 
@@ -48,6 +51,10 @@ An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words
     info
       -> {"ok": true, "api": 1, "program": "0.1.0", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>}
          rev rises whenever the caller's book or list of game clients changed. Ask for `book` again only then.
+         info also counts: the game clients seen; those read; those of an unknown build (`unknown_build`);
+         those "not read: refused" (Windows did not let the reader open them); how many of the read clients
+         run with administrator rights; and, for each client that is read, whether a message 1017 with an
+         own-only attribute for its own id was seen. `DESIGN.md` section 3 says what each of these is.
 
     clients
       -> {"ok": true, "clients": [{"pid": <n>, "build": "<name>" | null, "known": <bool>,
@@ -69,6 +76,14 @@ Addresses are hexadecimal without a prefix; lengths and counts are decimal.
 
     procs
       -> J {"ok": true, "procs": [{"pid": <n>, "build": "<name>" | null}]}
+
+    where <pid>
+      -> J {"ok": true, "build": "<name>", "hero": "<addr>" | null, "ring": "<addr>" | null,
+            "ring_size": <n> | null}
+         what the reader already found in this game client, so a local tool needs no search of its own.
+         hero: the address of the own character's record. ring: the address where the receive buffer
+         starts, and ring_size its length in bytes. null: not found. An address here is text, hexadecimal
+         without a prefix as elsewhere.
 
     regions <pid>
       -> J {"ok": true, "regions": [[<base>, <size>, <protection>, <type>], ...]}      numbers as Windows gives them

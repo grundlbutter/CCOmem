@@ -1,32 +1,85 @@
 # CCO Memory Service (CCOmem): the design of version 0.1
 
 What the program is made of, what each part may and may not do, and why. The contract with a site is
-`PROTOCOL.md`; the contract between the two halves of the program, and for other local tools, is `LOCAL-API.md`.
-Where this file and one of those two differ, they win.
+`PROTOCOL.md`; the contract between the two halves of the program, and for other local tools, is
+`LOCAL-API.md`. Where this file and one of those two differ, they win.
 
 ## 1. What it is for
 
-A person plays on their own PC. CCOmem reads that person's own characters from the running game (equipment, bag,
-silver, warehouses, bank counts), and does two things with it:
+A person plays on their own PC. CCOmem reads that person's own characters from the running game (equipment,
+bag, silver, warehouses, bank counts), and does two things with it:
 
 1. **Local use.** Other programs on the same PC, run by the same person, can ask it for that data over a local
    pipe (`LOCAL-API.md`), and it can send a summary to the person's own Home Assistant.
-2. **Their account on a site.** After the person links the PC to their account, it sends the lists to that site
-   about once a minute while something changed, so they can see their own characters in a browser.
+2. **Their account on a site.** After the person links the PC to their account, it sends the lists to that
+   site about once a minute while something changed, so they can see their own characters in a browser.
+   Their data stays theirs, and deleting it is in their own hands: one character or everything, at any time,
+   in their account on the site (My data, then Options). Unlinking the PC stops all sending to the site.
+   The summary for the person's own Home Assistant is separate: it needs no link, and `ccomem ha off`
+   switches it off (section 7).
 
 It reads. It never writes to the game, never sends input, never injects code, never hides itself, and does not
 touch the game's files, its network traffic or its login.
 
 ## 2. The parts
 
+Four files are built. `ccomem-setup.exe` is the one download: it carries the other three inside it. (No
+release exists yet, so there is nothing to download yet: section 10.)
+
 | File | Runs as | Does | Never |
 |---|---|---|---|
-| `ccomem-reader.exe` | a Windows service (`CCOmemReader`, LocalSystem) | finds game clients, reads them, keeps "the book" (what is known of each character), serves it on local pipes | has no network code; opens nothing but game clients |
-| `ccomem.exe` | the person, ordinary rights, in a console | linking, the PC's key, sending, Home Assistant, every question to the person | is never elevated except for the three steps of section 9 |
-| `ccomemw.exe` | the same program without a console window | the same `run` loop, started at sign-in | |
+| `ccomem-setup.exe` | the person, ordinary rights; its elevated part with administrator rights, after the Windows prompt (section 9) | shows the notice and the choices; puts the other three files in place, repairs and removes them; switches raw access | its elevated part takes no folder from an environment variable, starts no command shell, follows no link, never works in a temporary folder |
+| `ccomem-reader.exe` | with high rights, in one of the two ways below | finds game clients, reads them, keeps "the book" (what is known of each character), serves it on local pipes | has no network code; opens nothing but game clients |
+| `ccomem.exe` | the person, ordinary rights, in a console | linking, the PC's key, sending, Home Assistant, and the questions to the person that go with them | does not ask for administrator rights for itself. The person sees the Windows prompt in two cases: for setup's steps (section 9), and, where there is no service, when `ccomem run` or `ccomem start` has to start the reader (below) |
+| `ccomemw.exe` | the same program without a console window | the same `run` loop in the background, started at sign-in or by `ccomem start` | shows no window, also not the notice: before this Windows user has agreed to the notice it ends at once (section 4) |
+
+**The reader's two ways to run.** With its high rights the reader only ever runs from
+`%ProgramFiles%\CCOmem\`.
+
+- **Service.** The Windows service `CCOmemReader` (a service: a program that Windows itself starts and runs
+  in the background, either when Windows starts or only when it is asked to). It runs as LocalSystem: an
+  account of Windows itself, with at least the rights of an administrator. It is registered in one of two
+  ways, as the person chose:
+  - "Start with Windows": start type automatic; the service's command is `ccomem-reader.exe service`. It
+    stays up, and reads nothing while no program asks (section 3, point 10).
+  - "Start when I ask": start type manual; the command is `ccomem-reader.exe service --on-demand`. That
+    reader ends by itself 30 s after its last pipe client left (60 s after its start if none ever came), so
+    nothing of CCOmem keeps running in the background. (A pipe client: a program that holds a connection to
+    one of the reader's pipes open.)
+
+  People who are signed in may start the service and ask about it, and nothing more: they cannot stop or
+  change it.
+- **Prompt.** No service. Windows asks for permission each time the installed reader is started
+  (`ccomem-reader.exe prompt`): that is the Windows prompt, the window in which Windows asks whether a
+  program may make changes to the PC. That reader too ends by itself 30 s after its last pipe client left.
+
+Setup registers the service unless it is told not to (`--no-service`). The prompt way is the fallback for a PC
+where a service cannot read the game.
+
+`ccomem run` (in the console) and `ccomem start` (in the background) make sure the reader runs: they start a
+stopped service, and where there is no service they have Windows ask. The program that Windows starts at
+sign-in never causes a Windows prompt: it starts a stopped service, else it waits.
+
+There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence.
+
+For tests and for development the reader has a third way, `console --stand-in <process id>`. It needs no
+administrator rights and refuses to start with them. It reads only the one process with that id (a stand-in
+game that a test started), serves it on pipe names of its own that carry the word `test`, keeps its files in
+a folder the caller names, and ends when its input closes. In this way the image's time stamp and size are
+not asked for (section 3, point 2); the first 8 bytes of the record still are. It can never take the real
+reader's pipe names.
+
+The app has no such switch in a normal build. A build with the cargo feature `stand-in` (a switch that is
+set when the program is built, and never used for a release) adds these options:
+`--stand-in <data pipe name> <reader program file>` (which pipe to ask, and which program must be answering
+on it), `--home <folder>` (where its own files lie instead of the person's folder) and `--no-browser`
+(linking prints the address instead of opening a browser). Such a build refuses to run with administrator
+rights and says DEVELOPMENT BUILD in its first line and in `status`.
 
 Why two halves: the part that needs administrator rights is the part that should be small and should not be
 able to talk to the internet; the part that talks to the internet should have no more rights than the person.
+Setup is neither of the two halves: section 9 says what it does, and which of its steps have administrator
+rights.
 
 ### 2.1 The code
 
@@ -35,74 +88,167 @@ able to talk to the internet; the part that talks to the internet should have no
     crates/win-read    Windows calls of the reader: process list, opening and reading a game client, the pipe
                        server, the service. The only crate that may read another process's memory.
     crates/win-user    Windows calls of the app: hashing, the key store, protected storage, random bytes, HTTPS,
-                       the pipe client, opening the browser, the consent window
+                       the pipe client, opening the browser
+    crates/win-ui      Windows calls of the notice's window: the notice of section 6 as a window
+    crates/win-admin   Windows calls of setup
+    crates/ports       what the app needs from outside its own rules, each as a small interface: a person at a
+                       console, the settings file, the file that keeps one secret, a web request, the time
+    crates/notice      the notice of section 6: its words, the notice as a form for a console, the person's
+                       answer and how it is kept. It opens no window and makes no Windows calls.
     crates/reader      ccomem-reader.exe
     crates/app         ccomem.exe and ccomemw.exe
+    crates/setup       ccomem-setup.exe
     tools/fakegame     a stand-in game for tests: a program that lays out memory the way a build's numbers say
 
-Dependencies, all of them: `windows-sys` 0.60 (the three Windows crates and the stand-in), `serde_json` and
-`httparse` (the app only), `embed-manifest` (at build time, for the two programs' manifests). The reader has
-`windows-sys` and `core` and nothing else. Before a crate is added: `cargo tree` must show no `windows-sys`
-above 0.60 and no `windows-link` (they do not build with the toolchain the instructions name).
+Dependencies, all of them: `windows-sys` 0.60 (the four Windows crates and the stand-in), `serde_json` (the
+app, `ports` and `notice`), `httparse` (the app only), `embed-manifest` (at build time, for the programs'
+manifests). The reader has `windows-sys` and `core` and nothing else. Before a crate is added: `cargo tree`
+must show no `windows-sys` above 0.60 and no `windows-link` (they do not build with the toolchain the
+instructions name).
 
 Two things are held by tests on the built files: the reader imports no network library (`ws2_32`, `winhttp`,
 `wininet`, `urlmon`, `mswsock`), and no built file holds a path of the PC it was built on.
 
 ## 3. The reader
 
-1. **Which processes.** Every 2 s it lists processes; one whose image file is named `ImConquer.exe` is a game
-   client. It opens it with the rights to ask about it and to read its memory (0x0410; where Windows refuses
-   that, 0x1010) and no other right, ever. It notes the client's Windows session and user.
-2. **Which build.** It tells the game build from the client's program image and looks its numbers up in
-   `core`. On a build it has no numbers for it reads no record from memory and says "unknown build"; it does
-   not guess.
-3. **What it reads from memory, every 2 s:** the own character's record (id, name, level, silver), the bag,
-   the worn pieces. Exact ranges, not blocks around them.
+1. **Which processes.** Every 2 s it lists processes. A process is read as a game client only if all of this
+   holds: its image file (the program file it was started from) is named `ImConquer.exe`, which is asked
+   again on the opened handle (the reader's hold on the opened process); it runs in the Windows session of a
+   program that is connected to one of the reader's pipes (a session: one sign-in to the PC, with its own
+   desktop); and it runs under that program's Windows user (point 10). Whether a game client runs with
+   administrator rights is not a condition: the game's own file does not ask for them (its launcher does on
+   many PCs), so a PC where the game runs without them is read all the same. The status (`info` in
+   `LOCAL-API.md`) counts how many of the read clients run with them. The reader opens a client with the
+   rights to ask about it and to read its memory (0x0410; where Windows refuses that, 0x1010). Never another
+   right, and the reader never switches a privilege on (a privilege: a special right, such as the one to
+   debug other programs, that counts only after a program switched it on). A client that Windows does not
+   let it open with these rights is left alone; the status counts it as "not read: refused". It notes the
+   client's Windows session and user.
+2. **Which build.** The numbers per game build are a table compiled into `core`. A build is known only if all
+   of these match the table: the time stamp and the size of image in the header of the client's program
+   image, and the first 8 bytes of the own character's record. Where the table also names the first 8 bytes
+   of the map object or of an item, those must match too. Otherwise the client's state is `unknown_build` and
+   nothing more is read from it: no record, no bag, no receive buffer. It does not guess. For build 1108 the
+   time stamp is 0x6b28bc6d and the size of image is 0x28cc000.
+3. **What it reads from memory, and how often:** the own character's record (id, name, level, silver) once a
+   second, read just before each look. The bag when its head changed, or every 2 s. The worn pieces when a
+   pointer changed, or every 10 s. After the item reads, the id and the record's self pointer are read again;
+   if either changed, the look is dropped. Exact ranges, not blocks around them. (A look: one pass of the
+   reader over a client, once a second. The bag's head: the few numbers in the record that describe the bag.
+   A pointer: the address of the record of an item that is worn. The self pointer: a place where the record
+   holds its own address.)
 4. **What it reads from the game's receive buffer, ten times a second:** it finds the buffer by its shape and
-   takes whole messages from it. Five kinds are decoded: a warehouse's list (1102), the warehouse's gold and an
-   item leaving the bag (1009), the own character's silver (1017), four fixed sentences of the bank keeper
+   takes whole messages from it. Five kinds are decoded: a warehouse's list (1102), the warehouse's gold and
+   an item leaving the bag (1009), the own character's silver (1017), four fixed sentences of the bank keeper
    (2032), the Compose Bank's counts (7015). Everything else is skipped by its length without being decoded:
-   chat, other players, movement. To find the buffer it must look through the client's private memory; what it
-   passes on the way is not decoded, not kept and not logged.
+   chat, other players, movement. To find the buffer it must look through the memory that the client keeps
+   its own data in; what it passes on the way is not decoded, not kept and not logged. The buffer's life:
+   - silent for 25 s: the buffer is retired;
+   - up to 16 retired buffers are remembered, with their write position;
+   - quiet for 15 s: looked at again every 5 s;
+   - no search within 5 s of a logout;
+   - every buffer of the reader that held bytes of the game's receive buffer is overwritten before it is
+     freed.
 5. **The guards.** A value is put into the book only when it passes the checks that keep a half-loaded or
-   closing game from being believed: a level of 0 means nothing is believed; a bag that is suddenly empty or
-   silver that is suddenly 0 is not believed until seen twice; a character seen for the first time is put in
-   after two equal looks; a piece whose record cannot be read keeps its old value; messages from before the
-   reader started (backlog) do not change the book.
-6. **The book.** Per Windows user, what is known of each character, in the shape `PROTOCOL.md` section 5 gives
-   a character. Kept in memory and in `%ProgramData%\CCOmem\reader\` (a folder only administrators and the
-   system can open), written at most every 10 s, so warehouses seen yesterday are still known today.
+   closing game from being believed. An empty bag after a kept bag, or zero silver after a kept amount, is
+   believed only on the game server's own word (a message says that the items left, or that the silver is
+   0), never because it was seen twice. A level of 0 means that no character is in the world: nothing is put
+   into the book and the last real values stay. A character seen for the first time is put in after two
+   equal looks. A piece whose record cannot be read keeps its old value. Messages from before the reader
+   attached (backlog) do not change the book.
+6. **The book.** One per Windows user, keyed by character id: what is known of each character, in the shape
+   `PROTOCOL.md` section 5 gives a character. Kept in memory and in `%ProgramData%\CCOmem\reader\` (a folder
+   only administrators and the system can open), written at most every 10 s, so warehouses seen yesterday are
+   still known today. Its file is replaced in one step (written beside, flushed, renamed). At most 64
+   characters; when a 65th comes, the one seen longest ago is dropped. `skip <id>` deletes what is kept of
+   that character at once and keeps it away until `unskip <id>`. After a power cut the file can be older than
+   what was already sent: there is nothing to repair, a site keeps the newer time.
 7. **Who is served.** A caller on the pipe gets the book of their own Windows user and nothing of anybody
    else's. The reader finds out who the caller is from Windows, never from what the caller says.
 8. **Raw access is off.** A second pipe that lets a local program read the game client's memory directly
    (for an overlay that draws live values) exists only after an administrator switched it on (section 9).
-9. It logs event words and whole numbers, never text from the game. It asks Windows not to keep a copy of its
-   memory when it fails.
+9. One client's failure drops that client only. The reader's log takes an event number and whole numbers; no
+   text from the game can be passed to it. The text of a panic (what a program leaves when it stops on an
+   error of its own) is fixed. The reader asks Windows not to keep a copy of its memory when it fails.
+10. **Only while somebody asks.** The reader opens the game clients of a Windows user only while a program of
+    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its
+    handles for 60 s (so that a restarted app costs no new search) and then closes them and reads nothing.
+11. **Limits in code that no data can raise:** a record span of at most 0x2000 bytes, an item of at most
+    0x100, a bag of at most 64 items, a list of at most 4096 places, a name of at most 31 printable ASCII
+    characters, an id of at least 1,000,000, a level below 256, eight worn places.
+12. **Who a client is.** The id and the name come from the same read as level and silver. A character counts
+    as identified after two equal looks a second apart. A message of kind 1017 that carries an own-only
+    attribute (5, 6, 10 or 29: attributes that the game sends only about a client's own character) for
+    another id stops that client until its record's id changes. Whether such a message for the same id was
+    seen is counted and shown in the status. This version does not require it.
 
 ## 4. The app
 
-1. **Nothing is sent to the site before three things happened on this PC:** the person agreed to the notice
-   (section 6), linked the PC (`PROTOCOL.md` 3), and said yes for the character in question.
-2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. The site
-   only ever gets the public half. `ccomem unlink` deletes it.
-3. **Linking.** `ccomem link` opens the person's browser at the site and waits on a loopback address for the
-   one hand-over (`PROTOCOL.md` 3). The start address is not printed unless the browser could not be opened.
-   When the site has answered with the account's name, the app does not show it and ask "yes?": it asks the
-   person to **type the name of their account on the site** and goes on only if it is the same. Otherwise it
-   undoes the link. (Somebody guiding a person through a screen share cannot get a yes this way; they would
-   have to make the person type the stranger's own account name.) Pasting a code by hand is offered only
-   after a minute in which nothing reached the loopback address.
+1. **Nothing is sent to a site before three things happened on this PC:** the person agreed to the notice
+   for that site (section 6), linked the PC to it (`PROTOCOL.md` 3), and said yes for the character in
+   question. Started at sign-in, the app does nothing (it opens no pipe and sends nothing) until this
+   Windows user has agreed to the notice. The person's own Home Assistant needs no link (point 9).
+2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. Its name in
+   the key store is `ccomem-device-<8 random hex characters>`. The site only ever gets the public half.
+   `ccomem unlink` deletes it.
+3. **Linking.** `ccomem link` does what `PROTOCOL.md` 3 says. A PC that is linked must be unlinked first.
+   Before a link to a site the app shows the notice, unless this Windows user has already agreed to it for
+   that site (section 6). In the person's terms:
+   - The app shows the address that uploads will go to, opens the person's browser at the site, and shows a
+     check code of six characters. The start address is not printed unless the browser could not be opened.
+   - In the browser the person signs in to the site, if they are not signed in. The page shows the name of
+     their account, the label of the PC and the same check code. The person compares the two codes and
+     chooses Link. By default the label is "My PC", never the computer's name.
+   - The page hands a code to the app, which waits for it on a loopback address (one that only programs on
+     this PC can reach), for 5 minutes at most. A code works once, and only for the key this app just made,
+     so a code read off a screen links nothing. Pasting a code by hand is offered only after a minute in
+     which nothing reached the loopback address.
+   - **The way back.** The app sends the browser on this PC to the site once more, with a value that it made
+     for this one attempt and that is shown to nobody. The link counts as seen only when the browser that
+     brought that value is signed in to the account that approved. If it is not signed in, the person signs
+     in first. If it is signed in to another account, the attempt ends, and both accounts get a line about
+     it under "what happened".
+   - **A plain yes or no.** The app asks:
+     `This PC will send your characters to the account <name> at <site name>. Start?`
+     After a yes it confirms the link with the site. The site takes that only once the link is seen; until
+     then the app tries again every 2 s, for up to 2 minutes. After a no, after 10 minutes without an answer,
+     or when the link is not seen after those 2 minutes, the app undoes the link: the key is deleted on both
+     sides. In the last case it says that the browser did not come back signed in to the account that
+     approved. Nothing but the requests of linking is sent before that yes.
+   - An approval given in a browser somewhere else links nothing, whatever the person at the PC is told to
+     paste or to answer. So a PC cannot be linked from a browser on another device.
+   - `ccomem unlink` ends the link: the site forgets the key, and all sending to the site stops. What was
+     sent stays in the account until the person deletes it there (My data, then Options); the app says so.
+     Unlinking does not switch off sending to the person's own Home Assistant: where they set that up, the
+     app goes on sending there whenever it runs (point 9), until they switch it off with `ccomem ha off`.
 4. **Characters.** For each character the reader knows, the person says once: send, or never. Only "send"
    ones are ever in a batch. A character the site told the app to skip is never sent again until the person
    says so here.
 5. **Sending.** `ccomem run` (or `ccomemw`, at sign-in) asks the reader for the book, and at most once a
    minute sends the sections that changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6).
-   `ccomem preview` prints the exact bytes the next batch would be, and sends nothing. The last ten sent
-   bodies are kept in `%LOCALAPPDATA%\CCOmem\sent\`.
+   `ccomem preview` prints the exact bytes the next batch would be, and sends nothing: one function builds a
+   batch's bytes for `preview` and for sending. The last ten sent bodies are kept in
+   `%LOCALAPPDATA%\CCOmem\sent\`; `ccomem sent` lists them, and `ccomem unlink` removes them.
 6. **The narrowing rule.** An answer of the site can make the app send less (skip a character, wait longer,
-   stop). Nothing in an answer makes it send more, changes its numbers, or deletes its key.
+   stop). Nothing in an answer makes it send more, changes its numbers, or deletes its key. Of an answer's
+   text only the account's name and the site's name are ever shown, and only cleaned: printable characters,
+   at most 64 of them.
 7. **Files.** `%LOCALAPPDATA%\CCOmem\`: `settings.json` (the site's address, the person's choices),
-   `link.json` (`PROTOCOL.md` 9), `ha.bin` (section 7), `sent\`, `app.log` (event words and numbers).
+   `link.json` (`PROTOCOL.md` 9), `ha.bin` (section 7), `sent\`, `app.log` (event words and numbers; at most
+   1 MiB, then the older half is dropped). The person's yes or no about other players is kept once, with the
+   answer to the notice, in `settings.json`. Where `link.json` has a field for it, it is written from there
+   and never read. Version 0.1 sends nothing of other players, whatever it says.
+8. **One running app per Windows user.** `ccomem run` reads and sends in the console until it is closed.
+   `ccomem start` does the same in the background: it makes sure the reader runs (section 2) and starts
+   `ccomemw.exe run` from its own folder. A second `run` for the same Windows user says that one is running
+   already and ends. `ccomem stop` asks this user's running app to end and waits for it; the reader then
+   ends by itself ("Start when I ask", and the prompt way) or stays ready and reads nothing ("Start with
+   Windows"). `ccomem link` and `ccomem unlink` end a running app first and say so.
+9. **Home Assistant needs no link.** With Home Assistant set up (section 7) and no link, `run` reads the book
+   and sends to Home Assistant only. With neither, `run` says what to do first and ends.
+10. **Without a window.** `ccomemw.exe` takes the one word `run`. It shows no window, also not the notice:
+    before this Windows user has agreed to the notice it ends at once. What it would say goes to `app.log`
+    as event words and numbers.
 
 ### 4.1 Commands
 
@@ -112,17 +258,26 @@ Two things are held by tests on the built files: the reader imports no network l
     ccomem characters      which characters are sent
     ccomem run             read and send until closed            ccomem status     one screen of facts
     ccomem preview         the next batch, exactly, without sending it
+    ccomem sent            the last ten bodies that were sent (unlinking removes them)
     ccomem ha setup        connect your Home Assistant           ccomem ha test | ha off
-    ccomem start | stop    start or stop the reader (when it is installed "on demand")
-    ccomem install | uninstall | raw on | raw off      the elevated steps (section 9)
+    ccomem start | stop    read and send in the background | ask the running app to end (section 4, point 8)
+    ccomem install | uninstall | raw on | raw off      only start the installed setup program, or say where
+                                                       to get it (section 9)
 
 ## 5. The built-in site
 
-The program is built with one site address, `https://cco.ccoverwatch.com`. Somebody who hosts their own site
+The program is built with one site address, `https://cco.ccoverwatch.com`: the one that `PROTOCOL.md` 1
+says is built in. No release of the program exists yet (section 10). Somebody who hosts their own site
 changes one setting (`"site"` in `settings.json`, or `ccomem link --site <address>`); the program then talks
-to that site and to no other. It asks `<site>/.well-known/ccomem.json` where uploads go.
+to that site and to no other. It asks `<site>/.well-known/ccomem.json` where uploads go. A person who agreed
+to the notice for one site is shown it again before a link to another site, with that site's name: an
+answer given for one site never counts for another (section 6).
 
-## 6. The notice and the choices (shown at install, and before the first link if it was not shown)
+## 6. The notice and the choices (shown by setup, and by the app before a link)
+
+Setup shows the notice before anything is installed (section 9). The app shows it before a link to a site
+if this Windows user has not yet agreed to it for that site. The words are the same in both places. The
+notice names one site: where the text below has {site}, it shows that site's name.
 
 A window (in a console session without a desktop: the same text as a form), with exactly this:
 
@@ -154,19 +309,29 @@ A window (in a console session without a desktop: the same text as a form), with
 >
 > [ I agree ]   [ Cancel ]
 
-The box is never ticked for the person. Cancel: nothing is linked and nothing is sent to the site. The answer is kept in
-`settings.json` with the notice's version; a later version of the notice is shown again.
+The box is never ticked for the person. Cancel: nothing is linked and nothing is sent to the site; in setup,
+Cancel changes nothing on the PC. The answer is kept in `settings.json` with the notice's version and the site that
+the notice named; a later version of the notice is shown again.
 (Version 0.1 keeps the choice about other players and sends no such data yet: see section 10.)
+
+**An answer belongs to one site.** Before a link to another site (`ccomem link --site <address>`, or a new
+value of the `"site"` setting: section 5), the notice is shown again with that site's name. An answer given
+for one site never counts for another.
+
+Where the notice says "nothing, until you link this PC", "to {site} only" and "stops all sending", it speaks
+of what goes to the site that it names. A person who sets up their own Home Assistant has the app send a
+summary there as well (section 7). That needs no link: the app sends it with or without one. Unlinking does
+not switch it off: `ccomem ha off` does.
 
 ## 7. Home Assistant
 
 `ccomem ha setup` asks for the address of the person's Home Assistant and the key its "Classic Conquer"
 integration shows, sends that integration's test message, and keeps the address in `settings.json` and the key
 in `ha.bin`, protected by Windows for this Windows user. From then on, while `run` is going, the app sends the
-integration's format 1 message after a change, not more often than every 30 s and at least every 5 minutes, and
-a last one with `"running": false` when it closes. Success is only a 200 whose body says
-`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link, and
-`ccomem unlink` does not stop it: `ccomem ha off` does. So `ccomem ha setup` says first what will be sent.
+integration's format 1 message after a change, not more often than every 30 s and at least every 5 minutes,
+and a last one with `"running": false` when it closes. Success is only a 200 whose body says
+`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link. Unlinking
+does not switch it off: `ccomem ha off` does. So `ccomem ha setup` says first what will be sent.
 
     widgets:     silver            "Total Silver"         unit "silver"     all characters' silver
                  warehouse_gold    "Warehouse Gold"       unit "gold"       all warehouses' gold
@@ -180,37 +345,84 @@ The ids never change. A value that is not known is `null`.
 ## 8. What may see what
 
 - **The site** gets what the person lets this PC send, and nothing else. It cannot make the PC send more.
+- **A person who links at a site trusts that site's operator with what they send.** Deleting it is in the
+  person's own hands, in their account on the site (My data, then Options), and unlinking stops all sending
+  to that site.
 - **Whoever runs the server a site is hosted on, or a proxy in front of it,** can see what the site sees.
 - **Other programs run by the same Windows user** can ask the reader for the same decoded data the app gets.
   That is what a local API is. They can also use the PC's key while the person is signed in to Windows. With
   raw access switched on they can read the game client's memory, which includes received chat.
-- **Other Windows users on the same PC** get nothing of this person's.
+- **Other Windows users on the same PC** get nothing of this person's. An administrator of the PC is the
+  exception: they can open the folder in which the reader keeps the books (section 3, point 6).
 - **A person can send made-up data into their own account.** A site must not treat what a PC says as proof.
 - **A character played on somebody else's linked PC** is asked about on that PC ("send, or never"), and if
   that person says "send" it lands in their account. The program cannot know whose a character is.
 
-## 9. Installing (three elevated steps, each asked once, each saying what it does in its own window)
+## 9. Installing (what setup does, and the steps that need administrator rights)
 
-`ccomem install`, started from the unpacked folder, shows the notice of section 6, then asks Windows for
-administrator rights once and: copies the program to `%ProgramFiles%\CCOmem\`; makes
-`%ProgramData%\CCOmem\reader\` for administrators and the system only; registers the service `CCOmemReader`
-(LocalSystem), either **starting with Windows** or **on demand**, as the person chose; lets signed-in users
-start and stop it; and, for "starting with Windows", adds `ccomemw.exe run` to the person's sign-in programs.
-On demand, `ccomem start` and `ccomem stop` start and stop the reader without a prompt. Either way the part
-with high rights only ever runs from `%ProgramFiles%`, where an ordinary program cannot change it: there is
-no "run the reader from a download folder" mode, because every program of the person could then swap the file
-before they approve the prompt.
+`ccomem-setup.exe` does all of it: installing, repairing, removing, and switching raw access.
+`ccomem install`, `ccomem uninstall`, `ccomem raw on` and `ccomem raw off` only start the installed setup
+program, or say where to get it. No release exists yet, so there is no setup program to download yet
+(section 10).
 
-`ccomem uninstall` removes all of that and, asked separately, the person's own files and key.
-`ccomem raw on` asks in its own elevated window, in plain words, before it switches raw access on.
+**Installing.** What the person sees, in order:
+
+1. They start `ccomem-setup.exe`, from a new, empty folder (the end of this section says why). It starts
+   without administrator rights. It shows the notice of section 6 and three choices. Cancel changes nothing
+   on the PC. The choices:
+   - "Start with Windows" or "Start when I ask";
+   - the box about other players, never ticked for the person;
+   - "Set up Home Assistant afterwards", not ticked.
+2. It asks Windows for administrator rights, once: the person sees the Windows prompt. For that, setup starts
+   itself again and hands over the choices as a few fixed words; no path is ever passed. The elevated part
+   takes no folder from an environment variable, starts no command shell, follows no link and never works in
+   a temporary folder. (An environment variable: a named setting that a program is handed when it starts. A
+   command shell: a program that runs typed commands. A link: a folder entry that points to another place.)
+   What it does:
+   - it makes `%ProgramFiles%\CCOmem\` (administrators and the system may change it; everybody may read and
+     run), and refuses to go on if the folder exists and is a link, or is not owned by administrators or the
+     system;
+   - it writes the three files it carries, then checks each written file's SHA-256 (a fingerprint worked
+     out from the file's bytes) against the list inside itself, and removes them all if one differs;
+   - it copies itself there as `ccomem-setup.exe`, for repair and removal;
+   - it makes `%ProgramData%\CCOmem\reader\` for administrators and the system only;
+   - it registers the service as chosen (section 2), and lets people who are signed in start it and ask
+     about it, and nothing more;
+   - it writes the entry that Windows shows under installed programs.
+3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the site
+   that the notice named, the choice about other players) in the person's `settings.json`. For
+   "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs. It offers
+   "Link this PC now", which starts `ccomem link`, and, if "Set up Home Assistant afterwards" was ticked,
+   `ccomem ha setup`.
+
+**Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks first. Then it asks Windows for
+administrator rights, stops and removes the service, and removes `%ProgramData%\CCOmem\` and the install
+folder; its own file is marked to be removed at the next restart. Asked separately, for the person who runs
+it: unlink first, then remove their own files and key. It never opens another Windows user's folders, and it
+says plainly what stays behind. Removing the program deletes nothing that was sent: that stays in the
+person's account on the site until they delete it there (My data, then Options).
+
+**Raw access.** `ccomem-setup.exe raw on` and `ccomem-setup.exe raw off` each ask in an elevated window of
+their own, in plain words, before raw access is switched.
+
+Either way (service or prompt, section 2) the reader only ever runs with its high rights from
+`%ProgramFiles%\CCOmem\`, where an ordinary program cannot change it: there is no "run the reader from a
+download folder" mode, because every program of the person could then swap the file before they approve the
+prompt.
 
 Every program first limits where Windows may load libraries from to the system folder. No elevated step
-works in a temporary folder or follows a link when it creates or deletes a folder.
+works in a temporary folder or follows a link when it creates or deletes a folder. Even so, one point is
+open: started from a download folder, setup may load a library that somebody planted beside it. Until that
+is closed, the instructions say to start setup from a new, empty folder (section 10).
 
 ## 10. Not in version 0.1
 
 - Sightings of other players (the Known Players list): the choice is kept, nothing is sent.
 - A build-data file fetched from the site: the numbers per game build are compiled in, so a new game build
   needs a new version of the program. The program says so plainly when it meets an unknown build.
-- A tray icon, updating itself, signed releases (a release page with hashes, and building it yourself, are
-  what there is; see `VERIFY-A-RELEASE.md` when the first release exists).
+- A tray icon, updating itself, signed releases. No release exists yet; when the first one does, a release
+  page with hashes, and building it yourself, are what there will be (see `VERIFY-A-RELEASE.md` when the
+  first release exists).
+- A fix for one open point, which `SECURITY.md` names too: started from a download folder, setup may load a
+  library that somebody planted beside it. Until that is closed, the instructions say to start setup from a
+  new, empty folder.
