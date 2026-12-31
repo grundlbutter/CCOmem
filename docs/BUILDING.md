@@ -78,9 +78,9 @@ stand-ins, not against the game (section 3). The design also asks for two tests 
 holds a path of the PC it was built on. What no test can prove: that the places in the game's memory, which
 are compiled in for each game build, are right. No test starts the game.
 
-The repository's CI file, `.github/workflows/ci.yml`, has the same three commands without the
-`+stable-x86_64-pc-windows-gnu` part: there they run with whatever toolchain that machine has as its default.
-(CI: checks that the service which hosts a repository runs by itself when the code changes.)
+The repository's CI file, `.github/workflows/ci.yml`, runs the same three checks with the same toolchain, and
+then builds what a release holds (section 4). (CI: checks that the service which hosts a repository runs by
+itself when the code changes.)
 
 ## 3. What the tests do not need
 
@@ -116,18 +116,52 @@ out of this step: `ccomem-reader.exe`, `ccomem.exe` and `ccomemw.exe` ([DESIGN.m
 Other files in that folder belong to the build or to the tests, the stand-in game among them. They are no part
 of what gets installed.
 
-The fourth file, the setup program `ccomem-setup.exe`, is built in a second step from those three. That step
-is described here when the setup program is in the repository. Until then, nothing installs what you build the
-way the design describes: installing is the setup program's work, and with its high rights the reader only
-ever runs from `%ProgramFiles%\CCOmem\` ([DESIGN.md](DESIGN.md), section 9).
+The fourth file, the setup program `ccomem-setup.exe`, carries those three inside itself. The command above
+builds one that carries nothing, and such a setup program cannot install. To build one with the three programs
+in it, use the script.
+
+### 4.1 Everything that a release holds, with one command
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1
+
+The script needs Git, the toolchain of section 1 and the Windows PowerShell that is part of Windows 10 and 11.
+`-ExecutionPolicy Bypass` lets this one PowerShell run a script, and changes no setting of the PC. The script
+installs nothing, starts none of the programs that it builds, and publishes nothing. What it does:
+
+1. It stops if the work folder has changes that no commit holds. With `-AllowDirty` it goes on, and the setup
+   program is then named `ccomem-setup-dirty.exe`.
+2. It runs the three checks of section 2. `-SkipChecks` leaves them out.
+3. It builds the three programs, and puts them alone into `target\release-carried`.
+4. It builds the setup program from that folder. (The variable `CCOMEM_PAYLOAD` names the folder while setup
+   is built. The setup program itself reads no such variable.)
+5. It writes `ccomem-setup.exe` and `SHA256SUMS.txt` into `target\release-out`. The second file holds the
+   SHA-256 of the setup program and of each program that it carries.
+6. It prints those sums, and the commit that the files were built from.
+
+If a step fails, the script says so and ends with the status 1. `ccomem-setup.exe payload` prints what a setup
+program carries, with the sums, and changes nothing.
+
+The files are not signed. A sum shows that a file is the one that the list was made for. It does not show who
+made the file, or that the file does no harm.
+
+### 4.2 A draft of a release
+
+No release exists yet. `.github/workflows/release.yml` is there for the first one. It runs only when a person
+with write access to the repository starts it and types the version, which must be the one in `Cargo.toml`. It
+runs the script, and makes a draft with the two files. A draft is not public. A person looks at it, and
+publishes it by hand or deletes it.
+
+**Nobody has run these two workflows on GitHub yet.** The machines there may run programs with administrator
+rights, and some tests start programs that refuse to run with them, so the first run may fail for that reason.
+
+### 4.3 Development builds, and what a hash says
 
 The app can also be built with the cargo feature `stand-in` (a switch that is set when a program is built).
 That is for tests and development, and never used for a release. Such a build says DEVELOPMENT BUILD in its
 first line and in `status`, and refuses to run with administrator rights ([DESIGN.md](DESIGN.md), section 2).
 
-**Nobody has tried whether two builds give the same bytes.** Do not expect it. Until somebody has, the hash of
-a file that you built says nothing about a file that somebody else built, and a difference between the two
-proves nothing either way.
+**Do not expect two builds to give the same bytes.** The hash of a file that you built says nothing about a file
+that somebody else built, and a difference between the two proves nothing either way.
 
 ## 5. The dependencies
 

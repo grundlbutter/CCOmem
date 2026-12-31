@@ -1,0 +1,58 @@
+# Builds what a release holds and puts it into a draft release, when a person presses the button.
+# Nothing is published without a person: they read the draft, and publish it by hand or delete it.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version in Cargo.toml, such as 0.1.0
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  TOOLCHAIN: stable-x86_64-pc-windows-gnu
+
+jobs:
+  draft:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The version is the one of the workspace
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1
+          $own = $line.Matches[0].Groups[1].Value
+          if ($env:VERSION -cne $own) {
+            Write-Host "The workspace has the version $own, and this is not the one that was typed."
+            exit 1
+          }
+      - run: rustup toolchain install $env:TOOLCHAIN --profile minimal --component rustfmt,clippy
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1
+      - name: A draft with two files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $text = @'
+          SHA256SUMS.txt holds the SHA-256 of ccomem-setup.exe and of each of the three programs that
+          it carries. The files are not signed.
+
+          This program reads another program's memory. It is not made by, or connected with, the makers
+          of the game. The game's operators may not allow tools like it. Nothing in it hides from the
+          game or from the game's own protection, and nothing ever will. A person who uses it takes that
+          risk themselves.
+          '@
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $text)
+          gh release create "v$env:VERSION" `
+            target\release-out\ccomem-setup.exe target\release-out\SHA256SUMS.txt `
+            --draft --title "v$env:VERSION" --target $env:GITHUB_SHA `
+            --notes-file "$env:RUNNER_TEMP\notes.md" --repo $env:GITHUB_REPOSITORY
+          exit $LASTEXITCODE
