@@ -117,7 +117,7 @@ fn a_release_is_a_draft_made_by_a_person() {
     assert!(release.contains("gh release create "));
     // Without -SkipChecks: a draft holds what passed the checks.
     assert!(!release.contains("-SkipChecks"));
-    // Only a release writes anything, and only its one job may.
+    // Only a release writes anything, and only one of its jobs may.
     assert!(release.contains("\npermissions: {}\n"));
     for (path, text) in workflows() {
         let writes = lines(&text)
@@ -132,6 +132,78 @@ fn a_release_is_a_draft_made_by_a_person() {
     }
 }
 
+/// The jobs of a workflow: the name of each, and its lines.
+fn jobs(text: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut jobs: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in below(text, "jobs:") {
+        let is_name = line.starts_with("  ") && !line.starts_with("   ");
+        match (is_name, jobs.last_mut()) {
+            (true, _) => jobs.push((line.trim().trim_end_matches(':'), Vec::new())),
+            (false, Some((_, lines))) => lines.push(line.trim()),
+            (false, None) => panic!("a line before the first job: {line}"),
+        }
+    }
+    jobs
+}
+
+/// What is built runs the build scripts of packages from outside. So the job that builds may
+/// write nothing, and the one that may write runs nothing of the repository.
+#[test]
+fn the_job_that_may_write_builds_nothing() {
+    let release = text(RELEASE);
+    let jobs = jobs(&release);
+    let names: Vec<&str> = jobs.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["build", "draft"]);
+    let (build, draft) = (&jobs[0].1, &jobs[1].1);
+    let has = |lines: &[&str], text: &str| lines.iter().any(|line| line.contains(text));
+
+    assert!(has(build, "contents: read") && !has(build, "write"));
+    assert!(has(build, "actions/checkout@") && has(build, "persist-credentials: false"));
+    assert!(has(build, r"tools\build-release.ps1"));
+    assert!(!has(build, "GH_TOKEN") && !has(build, "gh release"));
+
+    assert!(has(draft, "contents: write") && has(draft, "needs: build"));
+    for never in [
+        "checkout",
+        "cargo",
+        "rustup",
+        r"tools\",
+        "tools/",
+        ".ps1",
+        r"target\",
+        "target/",
+        "powershell",
+        "Invoke-Expression",
+        "Start-Process",
+    ] {
+        assert!(!has(draft, never), "the job that may write holds {never}");
+    }
+    // It starts one program, and that is GitHub's own.
+    let starts = |line: &&&str| line.starts_with("& ") || line.starts_with("gh ");
+    assert_eq!(draft.iter().filter(starts).count(), 1);
+    // The sums are compared before anything is made of the files.
+    let at = |text: &str| draft.iter().position(|line| line.contains(text));
+    assert!(at("actions/download-artifact@").unwrap() < at("Get-FileHash").unwrap());
+    assert!(at("Get-FileHash").unwrap() < at("gh release create").unwrap());
+}
+
+/// The same two files, and no other, go from one job to the other and into the draft.
+#[test]
+fn two_files_go_from_job_to_job() {
+    let release = text(RELEASE);
+    let files = ["ccomem-setup.exe", "SHA256SUMS.txt"];
+    let jobs = jobs(&release);
+    let (build, draft) = (&jobs[0].1, &jobs[1].1);
+    for file in files {
+        assert!(build.contains(&format!("target/release-out/{file}").as_str()));
+        assert!(draft
+            .iter()
+            .any(|line| line.contains(&format!(r"files\{file}"))));
+    }
+    assert!(build.contains(&"if-no-files-found: error"));
+    assert_eq!(release.matches("name: release-files").count(), 2);
+}
+
 #[test]
 fn only_actions_of_github_itself() {
     let mut used = 0;
@@ -141,10 +213,13 @@ fn only_actions_of_github_itself() {
                 continue;
             };
             used += 1;
-            assert!(action.trim().starts_with("actions/"), "{path}: {line}");
+            // All of one major version.
+            let known = ["checkout", "upload-artifact", "download-artifact"];
+            let known = known.map(|name| format!("actions/{name}@v4"));
+            assert!(known.contains(&action.trim().to_owned()), "{path}: {line}");
         }
     }
-    assert_eq!(used, 2);
+    assert_eq!(used, 4);
 }
 
 #[test]

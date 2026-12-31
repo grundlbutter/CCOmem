@@ -1,5 +1,9 @@
 # Builds what a release holds and puts it into a draft release, when a person presses the button.
 # Nothing is published without a person: they read the draft, and publish it by hand or delete it.
+#
+# Two jobs. A build runs the build scripts of packages from outside this repository, so the job
+# that builds may only read. The job that may write runs nothing of the repository: it takes the
+# two files and makes the draft.
 name: release
 
 on:
@@ -16,10 +20,10 @@ env:
   TOOLCHAIN: stable-x86_64-pc-windows-gnu
 
 jobs:
-  draft:
+  build:
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +40,33 @@ jobs:
           }
       - run: rustup toolchain install $env:TOOLCHAIN --profile minimal --component rustfmt,clippy
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            target/release-out/ccomem-setup.exe
+            target/release-out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: files
+      - name: The setup program is the one in the list
+        run: |
+          $listed = @(Get-Content files\SHA256SUMS.txt | Where-Object { $_ -cmatch '^[0-9a-f]{64}  ccomem-setup\.exe$' })
+          $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath files\ccomem-setup.exe).Hash.ToLowerInvariant()
+          if ($listed.Count -ne 1 -or $listed[0] -cne "$sum  ccomem-setup.exe") {
+            Write-Host 'The setup program is not the one that SHA256SUMS.txt names.'
+            exit 1
+          }
       - name: A draft with two files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,7 +83,7 @@ jobs:
           '@
           [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $text)
           gh release create "v$env:VERSION" `
-            target\release-out\ccomem-setup.exe target\release-out\SHA256SUMS.txt `
+            files\ccomem-setup.exe files\SHA256SUMS.txt `
             --draft --title "v$env:VERSION" --target $env:GITHUB_SHA `
             --notes-file "$env:RUNNER_TEMP\notes.md" --repo $env:GITHUB_REPOSITORY
           exit $LASTEXITCODE

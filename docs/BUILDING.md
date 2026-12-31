@@ -159,8 +159,11 @@ made the file, or that the file does no harm.
 
 No release exists yet. `.github/workflows/release.yml` is there for the first one. It runs only when a person
 with write access to the repository starts it and types the version, which must be the one in `Cargo.toml`. It
-runs the script, and makes a draft with the two files. A draft is not public. A person looks at it, and
-publishes it by hand or deletes it.
+has two jobs. The first runs the script and may write nothing to the repository, because a build also runs
+the build scripts of the dependencies. The second takes the two files, compares the setup program with
+`SHA256SUMS.txt`, and makes a draft with them. It has no copy of the repository and builds nothing. A draft
+is not public. A person looks at it, and publishes it by hand or deletes it. The two files also stay with the
+run for one day, and there anybody who is signed in to GitHub may be able to fetch them.
 
 **Nobody has run these two workflows on GitHub yet.** The machines there may run programs with administrator
 rights, and some tests start programs that refuse to run with them, so the first run may fail for that reason.
