@@ -756,7 +756,9 @@ mod tests {
         pipe.time = Duration::from_millis(100);
         let started = Instant::now();
         assert_eq!(pipe.ask("info"), Err(PipeError::Slow));
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        // It was waited for. Windows measures a wait with a clock that is up to 16 ms coarse, so
+        // the wait can seem a little shorter than it was asked to be.
+        assert!(started.elapsed() >= Duration::from_millis(80));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(pipe.ask("info"), Err(PipeError::Closed));
     }

@@ -252,8 +252,14 @@ impl Clock for Pc {
 
     fn wait(&self, time: Duration) {
         self.running.set(self.running.get() + time);
-        // The other threads of the test need a moment of real time.
-        std::thread::sleep(Duration::from_millis(1));
+        // The other threads of the test need a moment of real time, and more of it while a
+        // browser waits for the listener: a slow PC must not take that for silence.
+        let real = if self.browser.borrow().is_some() {
+            10
+        } else {
+            1
+        };
+        std::thread::sleep(Duration::from_millis(real));
     }
 }
 
@@ -375,7 +381,7 @@ fn a_pc_is_linked_and_unlinked() {
         pc.door.lock().unwrap().approved.as_ref()
     );
     assert_eq!(Pc::test_name(&kept.key_name), pc.keys.borrow()[0]);
-    assert!(kept.number >= pc.door.lock().unwrap().last_number);
+    assert!(kept.number >= pc.door.lock().unwrap().last_numbers[&kept.key_id]);
     assert!(pc.has_key());
 
     // A second link is refused before anything is asked or made.
@@ -1017,6 +1023,9 @@ fn a_link_that_the_site_ended_is_made_anew() {
             pc.door.lock().unwrap().linked = false;
         }
         let old = pc.home().link().unwrap().unwrap();
+        // The new key starts at a number that is not above the old key's last one. A number
+        // has to rise for its own key only.
+        pc.running.set(Duration::ZERO);
         // With and without the site's address.
         let site = [None, Some(pc.site())][usize::from(word == "signature")].clone();
         let done = commands::run(Command::Link { site }, &pc.outside(), &pc.home());

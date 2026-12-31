@@ -14,7 +14,7 @@ use ccomem_notice::{Answer, Notice, NOTICE_VERSION};
 use ccomem_ports::{Store, WebFailure};
 use ccomem_win_user::{sha256, verify, Error, ServiceState, SetupStep};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -116,7 +116,8 @@ pub struct Door {
     pub back_hash: Option<Vec<u8>>,
     pub seen: bool,
     pub linked: bool,
-    pub last_number: u64,
+    /// The last number of each key that sent something, by the key's id.
+    pub last_numbers: HashMap<String, u64>,
     pub link_file: PathBuf,
     /// The path of each request, in order.
     pub paths: Vec<String>,
@@ -202,8 +203,8 @@ impl Door {
         let signature = b64u_decode(got.header("X-CCOmem-Sig")).unwrap_or_default();
         let signature: [u8; 64] = signature.try_into().unwrap_or([0; 64]);
         check(verify(&public, &digest, &signature), "the signature");
-        check(number > self.last_number, "a number that did not rise");
-        self.last_number = number;
+        let last = self.last_numbers.insert(key_id.clone(), number);
+        check(number > last.unwrap_or(0), "a number that did not rise");
         if got.path == "/v1/batch" {
             check(got.body.len() <= 512 * 1024, "the size");
             check(body["format"] == 1, "the format");
@@ -321,7 +322,7 @@ impl Server {
             back_hash: None,
             seen: false,
             linked: false,
-            last_number: 0,
+            last_numbers: HashMap::new(),
             link_file,
             paths: Vec::new(),
             batches: Vec::new(),
