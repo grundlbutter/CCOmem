@@ -216,9 +216,37 @@ pub const OWN_FILES_STAY: &str =
 pub const SETUP_FILE_GOES_LATER: &str =
     "The setup program's own file is removed the next time this PC restarts.";
 
-/// Added to it when not everything could be removed at once.
+/// Added to it when a program could not be removed at once, and goes at the next restart.
 pub const IN_USE_GOES_LATER: &str =
     "A CCOmem program that was still running is removed the next time this PC restarts.";
+
+/// Added to it when the folder of the reader could not be removed. It can also be one that
+/// setup did not make, so this says what may be in it.
+pub const DATA_LEFT: &str =
+    "The folder %ProgramData%\\CCOmem could not be removed. What the reader kept of the \
+     characters of every Windows account on this PC may still be in it. The reader's \
+     files there can be opened by administrators and the system only. To be rid of \
+     them, an administrator has to delete that folder.";
+
+/// Added to it when the service could not be removed.
+pub const SERVICE_LEFT: &str =
+    "The reader's service could not be removed, and Windows may still list it. Restart \
+     this PC, and then start setup with the word uninstall again.";
+
+/// Added to it when what setup wrote about CCOmem for the whole PC could not be removed.
+pub const ENTRY_LEFT: &str =
+    "CCOmem's entry among the installed programs, or its switch for raw access, could \
+     not be removed. Start setup with the word uninstall again to remove it.";
+
+/// Added to it when the install folder stays.
+pub const PROGRAM_FOLDER_LEFT: &str =
+    "The folder %ProgramFiles%\\CCOmem is still there, because something in it could \
+     not be removed or does not belong to CCOmem. An administrator can delete it.";
+
+/// Said when the removal could not begin.
+pub const FOLDERS_NOT_NAMED: &str =
+    "Windows did not say where its program folders are, so the programs, the service \
+     and the reader's own files were not removed.";
 
 // ---- Raw access.
 
@@ -538,7 +566,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 51] = [
+    const OF_THE_WINDOWS: [(&str, &str); 56] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -687,6 +715,36 @@ mod tests {
             IN_USE_GOES_LATER,
             "A CCOmem program that was still running is removed the next time this PC \
              restarts.",
+        ),
+        (
+            DATA_LEFT,
+            "The folder %ProgramData%\\CCOmem could not be removed. What the reader \
+             kept of the characters of every Windows account on this PC may still be in \
+             it. The reader's files there can be opened by administrators and the \
+             system only. To be rid of them, an administrator has to delete that \
+             folder.",
+        ),
+        (
+            SERVICE_LEFT,
+            "The reader's service could not be removed, and Windows may still list it. \
+             Restart this PC, and then start setup with the word uninstall again.",
+        ),
+        (
+            ENTRY_LEFT,
+            "CCOmem's entry among the installed programs, or its switch for raw access, \
+             could not be removed. Start setup with the word uninstall again to remove \
+             it.",
+        ),
+        (
+            PROGRAM_FOLDER_LEFT,
+            "The folder %ProgramFiles%\\CCOmem is still there, because something in it \
+             could not be removed or does not belong to CCOmem. An administrator can \
+             delete it.",
+        ),
+        (
+            FOLDERS_NOT_NAMED,
+            "Windows did not say where its program folders are, so the programs, the \
+             service and the reader's own files were not removed.",
         ),
         (RAW_QUESTION, "Switch raw access on?"),
         (

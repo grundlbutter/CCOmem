@@ -10,7 +10,7 @@ use ccomem_setup::carried::Carried;
 use ccomem_setup::elevated::{install, raw, take, uninstall, Step};
 use ccomem_setup::machine::{Machine, Outcome, Place};
 use ccomem_setup::sha256::Sha256;
-use ccomem_setup::status::Status;
+use ccomem_setup::status::{Left, Status};
 use ccomem_setup::words::{Service, Switch};
 use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState, WinError};
 
@@ -697,7 +697,7 @@ fn a_removal_with_nothing_there_is_done() {
 
 /// One thing fails, and all the rest is still done.
 #[test]
-fn what_cannot_be_removed_is_status_18() {
+fn what_cannot_be_removed_is_named() {
     let whole = {
         let mut pc = Fake::installed();
         assert_eq!(uninstall(&mut pc), Status::Done);
@@ -711,7 +711,13 @@ fn what_cannot_be_removed_is_status_18() {
         }
         let mut pc = Fake::installed().fails(call);
 
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{call}");
+        let left = match call.as_str() {
+            "stop" | "remove service" => Left::SERVICE,
+            "raw false" | "remove key" | "remove entry" => Left::ENTRY,
+            "remove data" => Left::DATA,
+            _ => Left::PROGRAM_FOLDER,
+        };
+        assert_eq!(uninstall(&mut pc), Status::Left(left), "{call}");
 
         let mut expected = whole.clone();
         if REMOVED.contains(&call.as_str()) {
@@ -728,8 +734,18 @@ fn what_cannot_be_removed_is_status_18() {
 
     let mut pc = Fake::installed();
     pc.data_left = true;
-    assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+    assert_eq!(uninstall(&mut pc), Status::Left(Left::DATA));
     assert_eq!(pc.calls, whole);
+
+    // Several parts at once: each is named.
+    let mut pc = Fake::installed()
+        .fails("remove service")
+        .fails("remove entry")
+        .fails("remove ccomemw.exe");
+    pc.data_left = true;
+    let left = Left::SERVICE.and(Left::ENTRY).and(Left::DATA);
+    let left = left.and(Left::PROGRAM_IN_USE);
+    assert_eq!(uninstall(&mut pc), Status::Left(left));
 }
 
 /// A program that still runs is set aside, and goes with the folder at the next restart. So
@@ -740,7 +756,7 @@ fn a_program_in_use_goes_at_the_restart() {
         let call = format!("remove {file}");
         let mut pc = Fake::installed().fails(&call);
 
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+        assert_eq!(uninstall(&mut pc), Status::Left(Left::PROGRAM_IN_USE));
 
         assert!(pc.calls.contains(&format!("aside {file}")), "{file}");
         let last = pc.calls.last().map(String::as_str);
@@ -750,7 +766,7 @@ fn a_program_in_use_goes_at_the_restart() {
         let mut pc = Fake::installed()
             .fails(&call)
             .fails(&format!("aside {file}"));
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+        assert_eq!(uninstall(&mut pc), Status::Left(Left::PROGRAM_FOLDER));
         assert!(!pc.calls.iter().any(|call| call.contains("folder")));
     }
 
@@ -768,14 +784,18 @@ fn a_foreign_folder_is_not_removed() {
     for found in refused(true) {
         let mut pc = Fake::installed();
         pc.folders.insert("data", found);
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{found:?}");
+        assert_eq!(uninstall(&mut pc), Status::Left(Left::DATA), "{found:?}");
         assert!(!pc.calls.contains(&"remove data".to_string()));
         assert!(pc.calls.contains(&"remove folder".to_string()));
     }
     for found in refused(false) {
         let mut pc = Fake::installed();
         pc.folders.insert("install", found);
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{found:?}");
+        assert_eq!(
+            uninstall(&mut pc),
+            Status::Left(Left::PROGRAM_FOLDER),
+            "{found:?}"
+        );
         let last = pc.calls.last().map(String::as_str);
         assert_eq!(last, Some("inspect install"));
         assert!(pc.calls.contains(&"remove data".to_string()));
@@ -791,7 +811,7 @@ fn something_else_in_the_folder_stays() {
         pc.something_else = true;
         pc.from_the_folder = from_the_folder;
 
-        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+        assert_eq!(uninstall(&mut pc), Status::Left(Left::PROGRAM_FOLDER));
 
         let last = if from_the_folder {
             "aside ccomem-setup.exe"

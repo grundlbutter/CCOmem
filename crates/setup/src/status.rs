@@ -3,6 +3,38 @@
 
 #![forbid(unsafe_code)]
 
+/// What a removal left behind: one of these parts, or several of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left(u8);
+
+impl Left {
+    /// Nothing.
+    pub const NOTHING: Left = Left(0);
+    /// A program that was in use. It goes at the next restart.
+    pub const PROGRAM_IN_USE: Left = Left(1);
+    /// The reader's data folder.
+    pub const DATA: Left = Left(2);
+    /// The reader's service.
+    pub const SERVICE: Left = Left(4);
+    /// The entry among the installed programs, or the switch for raw access.
+    pub const ENTRY: Left = Left(8);
+    /// The program folder, with something in it.
+    pub const PROGRAM_FOLDER: Left = Left(16);
+
+    /// All parts together.
+    const ALL: u8 = 31;
+
+    /// The parts of both.
+    pub const fn and(self, other: Left) -> Left {
+        Left(self.0 | other.0)
+    }
+
+    /// Whether a part is among these.
+    pub const fn has(self, part: Left) -> bool {
+        self.0 & part.0 != 0
+    }
+}
+
 /// A way the setup program ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -33,16 +65,22 @@ pub enum Status {
     ServiceNotStopped,
     /// The entry in Windows' list of installed programs could not be written.
     NoEntry,
-    /// Something could not be removed.
+    /// Something could not be removed. The step with administrator rights says what, with
+    /// [`Status::Left`].
     NotAllRemoved,
     /// Raw access could not be switched.
     RawNotSwitched,
     /// Windows could not start the step that needs administrator rights.
     NotStarted,
+    /// The step with administrator rights that removes CCOmem left this behind.
+    Left(Left),
 }
 
 impl Status {
-    /// Every status, in the order of its number.
+    /// The number of [`Status::Left`] is this and the numbers of its parts.
+    const LEFT_FROM: u8 = 20;
+
+    /// Every status but [`Status::Left`], in the order of its number.
     pub const ALL: [Status; 16] = [
         Status::Done,
         Status::Cancelled,
@@ -102,6 +140,7 @@ impl Status {
                 20,
                 "Windows could not start the step with administrator rights.",
             ),
+            Status::Left(left) => (Status::LEFT_FROM + left.0, Status::NotAllRemoved.sentence()),
         }
     }
 
@@ -117,15 +156,17 @@ impl Status {
 
     /// The status that a number stands for, when it stands for one.
     pub fn from_code(code: u32) -> Option<Status> {
+        let left = (1..=Left::ALL).map(|parts| Status::Left(Left(parts)));
         Status::ALL
             .into_iter()
+            .chain(left)
             .find(|status| u32::from(status.code()) == code)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Status;
+    use super::{Left, Status};
 
     /// The whole table, written out: every number with its sentence.
     const TABLE: [(u8, &str); 16] = [
@@ -217,6 +258,7 @@ mod tests {
                 Status::NotAllRemoved => 13,
                 Status::RawNotSwitched => 14,
                 Status::NotStarted => 15,
+                Status::Left(_) => panic!("it has a test of its own"),
             };
             assert_eq!(Status::ALL[at], status);
         }
@@ -249,8 +291,38 @@ mod tests {
         for status in Status::ALL {
             assert_eq!(Status::from_code(u32::from(status.code())), Some(status));
         }
-        for code in (5..10).chain(21..300).chain([u32::MAX, 256, 0x100 + 2]) {
+        for code in (5..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
             assert_eq!(Status::from_code(code), None, "{code}");
         }
+    }
+
+    /// 20 and 1 for a program in use, 2 for the data folder, 4 for the service, 8 for an
+    /// entry, 16 for the program folder.
+    #[test]
+    fn what_was_left_is_in_the_number() {
+        let parts = [
+            (Left::PROGRAM_IN_USE, 21),
+            (Left::DATA, 22),
+            (Left::SERVICE, 24),
+            (Left::ENTRY, 28),
+            (Left::PROGRAM_FOLDER, 36),
+        ];
+        for (part, code) in parts {
+            assert_eq!(Status::Left(part).code(), code);
+            assert!(!Left::NOTHING.has(part));
+            for (other, _) in parts {
+                assert_eq!(part.has(other), part == other);
+            }
+        }
+        for code in 21..=51 {
+            let status = Status::from_code(code).expect("a status");
+            assert!(matches!(status, Status::Left(_)), "{code}");
+            assert_eq!(u32::from(status.code()), code);
+            assert_eq!(status.sentence(), "Not everything could be removed.");
+        }
+        let all = parts
+            .iter()
+            .fold(Left::NOTHING, |all, (part, _)| all.and(*part));
+        assert_eq!(Status::Left(all).code(), 51);
     }
 }

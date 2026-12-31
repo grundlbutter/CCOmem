@@ -13,7 +13,7 @@ use crate::carried::{Carried, NAMES};
 use crate::machine::{Machine, Outcome, Place};
 use crate::names::SETUP_FILE;
 use crate::sha256::Sha256;
-use crate::status::Status;
+use crate::status::{Left, Status};
 use crate::words::{Service, Switch};
 
 /// One of the steps, as the words name it.
@@ -272,20 +272,21 @@ fn register(machine: &mut dyn Machine, service: Service) -> Outcome<()> {
     }
 }
 
-/// The removal. Each part is done also when one before it failed.
+/// The removal. Each part is done also when one before it failed. The status names every
+/// part that is left.
 pub fn uninstall(machine: &mut dyn Machine) -> Status {
+    let unless = |removed: bool, part: Left| if removed { Left::NOTHING } else { part };
     let parts = [
-        remove_service(machine),
-        machine.set_raw(false).is_ok(),
-        machine.remove_raw_key().is_ok(),
-        machine.remove_entry().is_ok(),
-        remove_data(machine),
+        unless(remove_service(machine), Left::SERVICE),
+        unless(machine.set_raw(false).is_ok(), Left::ENTRY),
+        unless(machine.remove_raw_key().is_ok(), Left::ENTRY),
+        unless(machine.remove_entry().is_ok(), Left::ENTRY),
+        unless(remove_data(machine), Left::DATA),
         remove_programs(machine),
     ];
-    if parts.into_iter().all(|removed| removed) {
-        Status::Done
-    } else {
-        Status::NotAllRemoved
+    match parts.into_iter().fold(Left::NOTHING, Left::and) {
+        Left::NOTHING => Status::Done,
+        left => Status::Left(left),
     }
 }
 
@@ -313,15 +314,15 @@ fn remove_data(machine: &mut dyn Machine) -> bool {
 
 /// Removes the programs, the copy of setup and the install folder. A program that is still
 /// in use, which the setup that runs from that folder is itself, is set aside: it and then
-/// the folder go at the next restart.
-fn remove_programs(machine: &mut dyn Machine) -> bool {
+/// the folder go at the next restart. Gives what is left.
+fn remove_programs(machine: &mut dyn Machine) -> Left {
     match machine.inspect(Place::Install) {
-        Ok(Inspected::Missing) => return true,
+        Ok(Inspected::Missing) => return Left::NOTHING,
         Ok(found) if is_ours(Place::Install, found) => {}
-        _ => return false,
+        _ => return Left::PROGRAM_FOLDER,
     }
 
-    let mut all = true;
+    let mut left = Left::NOTHING;
     // Something waits for the restart, and something cannot go even then.
     let (mut later, mut stuck) = (false, false);
     for file in NAMES.into_iter().chain([SETUP_FILE]) {
@@ -331,38 +332,39 @@ fn remove_programs(machine: &mut dyn Machine) -> bool {
         stuck |= machine.remove_old(file).is_err();
     }
     for file in NAMES {
-        if machine.remove_file(file).is_err() {
-            all = false;
-            set_aside(machine, file, &mut later, &mut stuck);
+        if machine.remove_file(file).is_err() && set_aside(machine, file, &mut later, &mut stuck) {
+            left = left.and(Left::PROGRAM_IN_USE);
         }
     }
     // When nobody knows where setup runs from, the restart is the way that always works.
     if machine.runs_from_install_folder().unwrap_or(true) {
         set_aside(machine, SETUP_FILE, &mut later, &mut stuck);
-    } else if machine.remove_file(SETUP_FILE).is_err() {
-        all = false;
-        set_aside(machine, SETUP_FILE, &mut later, &mut stuck);
+    } else if machine.remove_file(SETUP_FILE).is_err()
+        && set_aside(machine, SETUP_FILE, &mut later, &mut stuck)
+    {
+        left = left.and(Left::PROGRAM_IN_USE);
     }
 
     // Something else in the folder is not setup's to remove. Then the folder stays.
     if stuck || !machine.only_setup_is_left().unwrap_or(false) {
-        return false;
+        return left.and(Left::PROGRAM_FOLDER);
     }
     let folder = if later {
         machine.install_folder_goes_at_restart()
     } else {
         machine.remove_install_folder()
     };
-    all && folder.is_ok()
+    match folder {
+        Ok(_) => left,
+        Err(_) => left.and(Left::PROGRAM_FOLDER),
+    }
 }
 
-/// Has a file that cannot be removed now go at the next restart.
-fn set_aside(machine: &mut dyn Machine, file: &str, later: &mut bool, stuck: &mut bool) {
-    if machine.set_aside(file).is_ok() {
-        *later = true;
-    } else {
-        *stuck = true;
-    }
+/// Has a file that cannot be removed now go at the next restart. Gives whether it will.
+fn set_aside(machine: &mut dyn Machine, file: &str, later: &mut bool, stuck: &mut bool) -> bool {
+    let goes = machine.set_aside(file).is_ok();
+    *(if goes { later } else { stuck }) = true;
+    goes
 }
 
 /// The switch for raw access. The reader reads it when it starts, so a service that runs is

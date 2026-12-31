@@ -475,16 +475,28 @@ Then, in this order:
    person's sign-in programs;
 2. after the Windows prompt: it stops and removes the service, the switch for raw access, the entry under
    installed programs, `%ProgramData%\CCOmem\` with the books of all Windows users, and the install folder.
-   Its own file, and any program that still runs, is marked to be removed at the next restart. If
-   `%ProgramData%\CCOmem\` could not be removed, setup says that not everything was. The entry and
-   the service are gone then, so a later install refuses to go on until an administrator has removed that
-   folder;
+   Its own file, and any program that still runs, is marked to be removed at the next restart. If something
+   could not be removed, the last window says what: a program that goes at the next restart, the reader's
+   service, an entry, something in the program folder, or `%ProgramData%\CCOmem\`. For that folder it says
+   that the characters of every Windows account may still be in it, and that only administrators and the
+   system can open the reader's files there. The entry and the service are gone then, so a later install
+   refuses to go on until an administrator has removed that folder;
 3. as the person again: it removes their folder `%LOCALAPPDATA%\CCOmem\`, only if the box was ticked and the
    unlinking worked.
 
 What stays: without the tick, the person's own files and key; always, the files, keys and sign-in entries of
 other Windows users, whose folders it never opens; and everything that was sent. That stays in the person's
 account on the site until they delete it there (My data, then Options).
+
+**What setup ends with**, for a program that starts it. 0: all was done. 1: cancelled. 2: words that it does
+not know. 3: a step that only setup itself starts. 4: no desktop to show a window on. 10: no program files in
+this build. 11: the program folder cannot be trusted. 12: a CCOmem program still runs. 13: a file was not
+written as it should be. 14: the data folder cannot be trusted. 15: the service could not be registered.
+16: it could not be stopped. 17: no entry under installed programs. 18: not everything could be removed.
+19: raw access could not be switched. 20: Windows could not start the step with administrator rights. 21 to
+51: only from the removal step with those rights, which says so what is left: 20, and 1 for a program that
+goes at the next restart, 2 for the data folder, 4 for the service, 8 for an entry or the switch for raw
+access, 16 for the program folder. A removal that a person goes through ends with 18 then.
 
 **Raw access.** `ccomem-setup.exe raw on` asks first, in an ordinary window and in plain words. After a yes
 comes the Windows prompt, and then raw access is switched on. `ccomem-setup.exe raw off` has no question of

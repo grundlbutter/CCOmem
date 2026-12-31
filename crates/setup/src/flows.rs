@@ -22,7 +22,7 @@ use crate::names::{
     RUN_WORD, START_KEY, STOP_WORD, UNLINK_WORD,
 };
 use crate::sentences as say;
-use crate::status::Status;
+use crate::status::{Left, Status};
 use crate::words::{Choice, Switch};
 
 /// The site that CCOmem sends to when the person's settings name no other.
@@ -159,7 +159,11 @@ impl Ports<'_> {
             return Ok(self.rights.take_here(step));
         }
         let code = self.rights.ask_windows(step.words())?;
-        Ok(Status::from_code(code).unwrap_or(Status::NotStarted))
+        let ended = Status::from_code(code).filter(|status| {
+            // Only a removal leaves something behind.
+            step == Step::Uninstall || !matches!(status, Status::Left(_))
+        });
+        Ok(ended.unwrap_or(Status::NotStarted))
     }
 
     /// Ends the app that runs for this Windows account, so that its files are not in use.
@@ -432,7 +436,7 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     }
 
     let (main, status) = match ports.with_rights(Step::Uninstall) {
-        Ok(status @ (Status::Done | Status::NotAllRemoved)) => {
+        Ok(status @ (Status::Done | Status::NotAllRemoved | Status::Left(_))) => {
             let own_files = match (own_files_too, unlinked) {
                 (false, _) => OwnFiles::NotAskedFor,
                 (true, false) => OwnFiles::StillLinked,
@@ -487,12 +491,10 @@ fn after_the_removal(
     if own_files == OwnFiles::NotAskedFor {
         said.push(say::OWN_FILES_STAY);
     }
-    if ports.from_install_folder {
+    if ports.from_install_folder && status != Status::NotAllRemoved {
         said.push(say::SETUP_FILE_GOES_LATER);
     }
-    if status == Status::NotAllRemoved {
-        said.push(say::IN_USE_GOES_LATER);
-    }
+    said.extend(what_is_left(status));
     let sign_in_left = failed.contains(&say::SIGN_IN_NOT_REMOVED);
     said.extend(failed);
     let own_files_left = match own_files {
@@ -510,6 +512,25 @@ fn after_the_removal(
     };
     ports.tell(main, &said.join("\n\n"));
     status
+}
+
+/// What the part with administrator rights left behind, and why.
+fn what_is_left(status: Status) -> Vec<&'static str> {
+    let left = match status {
+        Status::Left(left) => left,
+        // Then the step did nothing.
+        Status::NotAllRemoved => return vec![say::FOLDERS_NOT_NAMED],
+        _ => Left::NOTHING,
+    };
+    let sentences = [
+        (Left::PROGRAM_IN_USE, say::IN_USE_GOES_LATER),
+        (Left::DATA, say::DATA_LEFT),
+        (Left::SERVICE, say::SERVICE_LEFT),
+        (Left::ENTRY, say::ENTRY_LEFT),
+        (Left::PROGRAM_FOLDER, say::PROGRAM_FOLDER_LEFT),
+    ];
+    let of_these = sentences.into_iter().filter(|(part, _)| left.has(*part));
+    of_these.map(|(_, sentence)| sentence).collect()
 }
 
 /// Runs the app with one word and without a window. Gives whether the app says, within the

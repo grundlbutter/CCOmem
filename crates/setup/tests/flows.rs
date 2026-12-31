@@ -1157,20 +1157,32 @@ fn a_no_to_windows_removes_nothing() {
 fn a_removal_that_left_something() {
     let not_all = "Not everything could be removed.";
 
-    let mut left_by_the_step = Pc {
-        windows_says: Ok(18),
-        from_install_folder: true,
-        ..removing(true)
-    };
-    let (status, calls) = left_by_the_step.go(Flow::Uninstall);
-    assert_eq!(status, Status::NotAllRemoved);
-    let said = [
-        say::WHAT_STAYS,
-        say::SETUP_FILE_GOES_LATER,
-        say::IN_USE_GOES_LATER,
-    ]
-    .join("\n\n");
-    assert_eq!(calls[5..], [Call::RemoveOwnFolder, told(not_all, &said)]);
+    // What the step says is left, by the number it ended with. Nothing else is said of it: a
+    // program that goes at the restart only where there is one.
+    for (code, left) in [
+        (21, vec![say::IN_USE_GOES_LATER]),
+        (22, vec![say::DATA_LEFT]),
+        (24, vec![say::SERVICE_LEFT]),
+        (28, vec![say::ENTRY_LEFT]),
+        (36, vec![say::PROGRAM_FOLDER_LEFT]),
+        (23, vec![say::IN_USE_GOES_LATER, say::DATA_LEFT]),
+        (18, vec![say::FOLDERS_NOT_NAMED]),
+    ] {
+        let mut left_by_the_step = Pc {
+            windows_says: Ok(code),
+            from_install_folder: true,
+            ..removing(true)
+        };
+        let (status, calls) = left_by_the_step.go(Flow::Uninstall);
+        assert_eq!(status, Status::NotAllRemoved);
+        let mut said = vec![say::WHAT_STAYS];
+        if code != 18 {
+            said.push(say::SETUP_FILE_GOES_LATER);
+        }
+        said.extend(left);
+        let said = said.join("\n\n");
+        assert_eq!(calls[5..], [Call::RemoveOwnFolder, told(not_all, &said)]);
+    }
 
     let mut own_files_left = Pc {
         own_folder_goes: false,
