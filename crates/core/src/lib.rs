@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod gbk;
+pub mod kinds;
 pub mod pb;
 
 /// The version of this crate, as the workspace manifest declares it.
