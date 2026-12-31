@@ -246,6 +246,12 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
                 false => (unknown > 0).then_some(Nobody::UnknownBuild),
             };
             if let Some(why) = nobody {
+                if why == Nobody::UnknownBuild && clients.len() > 1 {
+                    say(format!(
+                        "Game clients of an unknown build: {unknown} of {}.",
+                        clients.len()
+                    ));
+                }
                 say(why.to_string());
             }
             if let Some(counts) = counts {
@@ -332,7 +338,12 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
     let Some((mut reader, book)) = reader_and_book(outside) else {
         return false;
     };
-    let (book, nobody) = match looking::wait(outside, &mut *reader, book, &link.skip) {
+    let old_skips = home.old_skips().unwrap_or_else(|error| {
+        say(&format!("{error}."));
+        Vec::new()
+    });
+    let skipped = [&link.skip[..], &old_skips].concat();
+    let (book, nobody) = match looking::wait(outside, &mut *reader, book, &skipped) {
         Ok(seen) => seen,
         Err(error) => {
             say(&NoReader::Failed(error).to_string());
@@ -348,7 +359,7 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
         .map(|one| (one.uid, shown(&one.name)))
         .collect();
     // The reader keeps nothing of a skipped character, so its name is not known.
-    for &uid in &link.skip {
+    for &uid in &skipped {
         if !names.iter().any(|(known, _)| *known == uid) {
             names.push((uid, format!("the character with the id {uid}")));
         }
@@ -360,6 +371,7 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
         outside,
         home,
         link,
+        old_skips,
         reader: &mut *reader,
     };
     match asking.all(&names) {
@@ -376,6 +388,8 @@ struct Asking<'a> {
     outside: &'a Outside<'a>,
     home: &'a Home,
     link: Link,
+    /// Skipped on a link that is gone. The reader keeps them away all the same.
+    old_skips: Vec<u64>,
     reader: &'a mut dyn Reader,
 }
 
@@ -427,7 +441,8 @@ impl Asking<'_> {
     /// Asks about one character and keeps the answer. `false` when nobody
     /// answers any more.
     fn ask(&mut self, uid: u64, name: &str) -> Result<bool, StateError> {
-        let skipped = self.link.choice(uid) == Choice::Skipped;
+        let skipped_now = self.link.choice(uid) == Choice::Skipped;
+        let skipped = skipped_now || self.old_skips.contains(&uid);
         if skipped {
             self.say(&format!(
                 "The site said to skip {name}, usually because you deleted it there."
@@ -447,11 +462,11 @@ impl Asking<'_> {
                 None => return Ok(false),
             }
         };
-        if skipped && !send {
+        if skipped_now && !send {
             // It stays on the list of the skipped ones, which is as good as never.
             return Ok(true);
         }
-        if skipped {
+        if skipped && send {
             if let Err(error) = self.reader.unskip(uid) {
                 self.say(&format!("Nothing was changed: {error}."));
                 return Ok(true);
@@ -464,6 +479,10 @@ impl Asking<'_> {
         match self.home.change_link(&self.link.key_id, change)? {
             Some(link) => {
                 self.link = link;
+                if send && self.old_skips.contains(&uid) {
+                    self.old_skips.retain(|&kept| kept != uid);
+                    self.home.lift_old_skip(uid)?;
+                }
                 Ok(true)
             }
             None => {

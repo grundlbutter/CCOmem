@@ -10,8 +10,8 @@ and with no other.
 ## 1. What you need
 
 - **Windows 10 or 11, 64-bit.**
-- **A copy of this repository** on your PC: unpacked from a zip file of it, or fetched with `git clone` if you
-  use Git.
+- **A copy of this repository** on your PC, fetched with `git clone`. One that was unpacked from a zip file
+  does for everything on this page but the script of section 4.1, which asks Git for the commit it builds.
 - **A terminal** opened in the repository's folder, the one that holds `Cargo.toml`. PowerShell and the
   Command Prompt both do, and `cd` with the folder's path takes either of them there. Do not start the
   terminal "as administrator" (section 3 says why).
@@ -104,14 +104,13 @@ itself when the code changes.)
 
 Two things that the tests do, and that you may want to know before you run them:
 
-- **If the real game is running at the same time.** One test of the reader's Windows code asks Windows for
-  every process with the game's file name and opens each one the way the reader would, to see that opening
-  either works or is refused. It reads nothing from a process that it did not start itself. Close the game
-  first if you want no code of this project to touch it.
+- **If the real game is running at the same time.** Tests ask Windows for the list of processes with the
+  game's file name, and the real game is in that list too. They open only the stand-ins that they started
+  themselves.
 - **Test keys and folders.** Tests of the app's Windows code make keys in the key store of your Windows user,
   under names that start with `ccomem-test-`, and delete them again. The folders that tests make under your
-  temporary folder have names that start with `ccomem-`, and are removed again too. A run that is cut off can
-  leave one of these behind.
+  temporary folder have names that start with `ccomem-` or `CCOmem-test-`, and are removed again too. A run
+  that is cut off can leave one of these behind.
 
 ## 4. Building the programs
 
@@ -134,7 +133,8 @@ Windows service.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1
 
-The script needs Git, the toolchain of section 1 and the Windows PowerShell that is part of Windows 10 and 11.
+The script needs Git, a folder that `git clone` made (a copy unpacked from a zip file will not do), the
+toolchain of section 1 and the Windows PowerShell that is part of Windows 10 and 11.
 `-ExecutionPolicy Bypass` lets this one PowerShell run a script, and changes no setting of the PC. The script
 installs nothing, starts none of the programs that it builds, and publishes nothing. What it does:
 

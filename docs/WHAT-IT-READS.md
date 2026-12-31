@@ -35,8 +35,9 @@ with the same second one (0x1010). It never asks for another right.
 
 With these rights a program cannot write to the game's memory, start or stop a thread in it, or end it. The
 reader also has no code that would send keys or clicks. It never switches a privilege on. (A privilege is a
-special right of a Windows account that a program can switch on for itself.) A test reads the source and
-fails when a call for any such change to another process appears in it: `crates/win-read/tests/rights.rs`.
+special right of a Windows account that a program can switch on for itself.) A test reads the source of the
+reader and of the two parts it is built from, and fails when one of the usual Windows calls for any of this
+appears in it: `crates/win-read/tests/rights.rs`.
 
 ## 3. When, and when not
 

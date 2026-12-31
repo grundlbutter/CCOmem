@@ -215,7 +215,7 @@ fn an_old_word_and_a_clock_set_back() {
 /// 64 characters with a warehouse each, and a new one without. The one that was
 /// not seen for the longest time leaves, and no other one loses anything.
 #[test]
-fn a_newcomer_costs_only_the_oldest_a_warehouse() {
+fn newcomer_costs_only_oldest_warehouse() {
     let mut book = Book::new();
     for uid in 1..=MAX_CHARACTERS as u64 {
         enter(&mut book, &who(uid, "Charlie"), T + 10 * uid);

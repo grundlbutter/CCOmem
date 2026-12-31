@@ -497,20 +497,20 @@ fn an_install_that_starts_when_asked() {
     }
 }
 
-/// The person closes the last window: nothing is linked and Home Assistant is not set up.
+/// The person closes the last window: nothing is linked. Home Assistant needs no link, so it is
+/// set up all the same for a person who ticked its box, and for nobody else.
 #[test]
 fn closing_the_last_window_links_nothing() {
-    for message in [
-        Ok(MessageAnswer {
-            yes: false,
-            box_ticked: false,
-        }),
-        Err(UiError::NoTaskDialog),
-    ] {
+    let closed = Ok(MessageAnswer {
+        yes: false,
+        box_ticked: false,
+    });
+    let no_window = Err(UiError::NoTaskDialog);
+    for (message, home_assistant) in [(closed, false), (closed, true), (no_window, true)] {
         let mut pc = Pc {
             choices: Ok(Some(Choices {
                 start: Start::Windows,
-                home_assistant: true,
+                home_assistant,
             })),
             message,
             ..pc()
@@ -519,10 +519,10 @@ fn closing_the_last_window_links_nothing() {
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        assert_eq!(
-            calls[7..],
-            [installed(&[say::NOTHING_SENT_YET]), app_started()]
-        );
+        let mut last = vec![installed(&[say::NOTHING_SENT_YET])];
+        last.extend(home_assistant.then(|| in_a_console("ha setup")));
+        last.push(app_started());
+        assert_eq!(calls[7..], last);
     }
 }
 

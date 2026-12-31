@@ -543,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn varint_starts_where_it_is_told_and_says_where_it_ended() {
+    fn varint_says_where_it_ended() {
         // One byte to skip, then 1000, then 42.
         let bytes = [0xFF, 0xE8, 0x07, 0x2A];
         assert_eq!(read_varint(&bytes, 1), Ok((1000, 3)));
@@ -642,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn writer_gives_ten_bytes_for_a_negative_number() {
+    fn negative_number_takes_ten_bytes() {
         // -1 as a 64-bit number is all ones.
         assert_eq!(enc_varint(-1_i64 as u64), LARGEST);
         assert_eq!(enc_varint(u64::MAX).len(), 10);
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn every_number_the_writer_writes_is_read_back() {
+    fn every_number_writer_writes_is_read_back() {
         let mut dice = Dice(71);
         for _ in 0..5_000 {
             let number = dice.number();
@@ -668,7 +668,7 @@ mod tests {
     // ---- Reading fields ----
 
     #[test]
-    fn fields_come_in_the_order_they_were_written() {
+    fn fields_come_in_order_they_were_written() {
         let message = join(&[
             &key(1, VARINT),
             &leb(150),
@@ -713,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn bytes_values_are_borrowed_from_the_input() {
+    fn bytes_values_are_borrowed_from_input() {
         let message = join(&[&key(2, BYTES), &leb(5), b"Bravo", &key(3, BYTES), &leb(0)]);
         let read = fields(&message).expect("a good message");
         assert_eq!(
@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_keeps_every_value_in_the_order_written() {
+    fn decode_keeps_values_in_order() {
         let message = join(&[
             &key(7, VARINT),
             &leb(1),
@@ -762,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn one_is_the_last_value_and_many_is_all_of_them() {
+    fn one_last_value_and_many_all_of_them() {
         let message = join(&[
             &key(7, VARINT),
             &leb(1),
@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn field_number_is_looked_at_before_the_wire_type() {
+    fn field_number_looked_at_before_wire_type() {
         // Number 0 with wire type 3, and a number above the limit with wire
         // type 7: both are refused for the number.
         assert_eq!(fields(&key(0, 3)), Err(Malformed::FieldNumber));
@@ -939,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn the_other_wire_types_are_refused_whatever_follows() {
+    fn other_wire_types_are_refused() {
         // Each tail would be a good value if the wire type were read as one
         // of the four: a varint, a length with its bytes, four bytes, eight
         // bytes.
@@ -967,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn a_length_that_ends_exactly_at_the_end_is_accepted() {
+    fn length_ends_exactly_at_end_accepted() {
         let message = join(&[&key(1, BYTES), &leb(3), b"abc"]);
         assert_eq!(fields(&message), Ok(vec![field(1, Value::Bytes(b"abc"))]));
         let empty = join(&[&key(1, BYTES), &leb(0)]);
@@ -975,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_and_lengths_may_use_more_bytes_than_they_need() {
+    fn keys_and_lengths_may_be_overlong() {
         // Field 1 as a varint, the key written in two bytes and in ten.
         assert_eq!(
             fields(&[0x88, 0x00, 0x05]),
@@ -991,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn bits_above_the_64th_count_in_a_key_and_in_a_length() {
+    fn bits_above_the_64th_count() {
         // The low 64 bits of this key say "field 1, varint", but it has one
         // more bit above them. The number is too large.
         let key_with_more = [
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn sint_reads_back_a_negative_number_from_a_varint_field() {
+    fn sint_reads_back_a_negative_number() {
         // A negative number goes on the wire as a 64-bit number: ten bytes.
         let message = encode(&[(1, Value::Varint(-321_i64 as u64))]);
         assert_eq!(message.len(), 11);
@@ -1081,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn sint_of_a_value_wider_than_the_width_takes_the_width_off_once() {
+    fn sint_takes_a_width_off_once() {
         assert_eq!(sint((1 << 33) + 5, 32), (1 << 32) + 5);
         assert_eq!(sint(0x1FF, 8), 0xFF);
         // The largest value loses 2^63 and is then exactly the largest i64.
@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn sint_with_no_width_or_one_above_64_changes_nothing() {
+    fn sint_with_an_odd_width_changes_nothing() {
         assert_eq!(sint(9, 0), 9);
         assert_eq!(sint(0x8000_0000, 65), 0x8000_0000);
         assert_eq!(sint(1 << 62, 200), 1 << 62);
@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn text_that_is_not_gbk_either_is_read_byte_by_byte() {
+    fn text_not_gbk_either_read_byte_by_byte() {
         assert_eq!(text(bytes(&[0xFF, 0xFE, 0x80])), "\u{FF}\u{FE}\u{80}");
         // "cafe" with the single byte 0xE9 at the end: a lead byte with
         // nothing after it is not GBK.
@@ -1158,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn text_of_something_that_is_not_bytes_is_the_default() {
+    fn text_of_something_not_bytes_default() {
         assert_eq!(text(None), "");
         assert_eq!(text(Some(Value::Varint(42))), "");
         assert_eq!(text(Some(Value::Fixed32(42))), "");
@@ -1184,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn looks_like_text_wants_printable_bytes_only() {
+    fn looks_like_text_wants_printable_bytes() {
         assert!(looks_like_text(b"You have 3 new messages."));
         assert!(looks_like_text(b"line one\r\nline two\tend"));
         assert!(looks_like_text(&[0xC4, 0xE3, 0xBA, 0xC3]));
@@ -1259,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_is_the_fields_one_after_the_other() {
+    fn encode_is_fields_one_after_other() {
         assert!(encode(&[]).is_empty());
         let pairs = [
             (3, Value::Varint(1)),
@@ -1282,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_then_decode_gives_the_values_back() {
+    fn encode_then_decode_gives_values_back() {
         let inner = encode(&[(1, Value::Varint(5)), (2, Value::Bytes(b"x"))]);
         let first = encode(&[(1, Value::Varint(7))]);
         let second = encode(&[(1, Value::Varint(8))]);

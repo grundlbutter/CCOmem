@@ -187,7 +187,10 @@ built on.
    an installed reader leaves no log. The text of a panic (what a program leaves when it stops on an error
    of its own) is fixed. The reader asks Windows not to keep a copy of its memory when it fails.
 10. **Only while somebody asks.** The reader opens the game clients of a Windows user only while a program of
-    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its handles and goes on reading for 60 s (so that a restarted app costs no new search); then it closes them and reads nothing. The app is such a program: while `run` is going, the game is read whenever it runs. The list of processes is asked for all the time, but that opens none of them.
+    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its
+    handles and goes on reading for 60 s (so that a restarted app costs no new search); then it closes them
+    and reads nothing. The app is such a program: while `run` is going, the game is read whenever it runs.
+    The list of processes is asked for all the time, but that opens none of them.
 11. **Limits in code that no data can raise:** a record span of at most 0x2000 bytes, an item of at most
     0x100, a bag of at most 64 items, a list of at most 4096 places, a name of at most 31 printable ASCII
     characters, an id of at least 1,000,000, a level below 256, eight worn places.
@@ -257,7 +260,8 @@ built on.
    at most 64 of them.
 7. **Files.** `%LOCALAPPDATA%\CCOmem\`: `settings.json` (the site's address, the person's choices),
    `link.json` (`PROTOCOL.md` 9), `last.json` (what came of the last batch, and hashes of what the site
-   has), `ha.bin` (section 7), `ha-last.json` (the time and the result of the last message to Home
+   has), `skipped.json` (the ids that a site said to skip on a link that is gone; each leaves the file by the
+   person's yes), `ha.bin` (section 7), `ha-last.json` (the time and the result of the last message to Home
    Assistant), `sent\`, `app.log` (event words and numbers; at most 1 MiB, then the older half is dropped).
    For a short time also `new-key.json` (the name of the key while a link is being made), `run.lock`,
    `link.lock` and `run.stop` (so that one app runs, and can be asked to end). The person's yes or no about
@@ -398,6 +402,11 @@ program, or say where to get it. No release exists yet, so there is no setup pro
 (section 10). The steps with administrator rights were tested against a stand-in for Windows; nobody has run
 them on a real PC yet.
 
+**Looking first.** Some words only print, and change nothing on the PC. `ccomem-setup.exe plan start=windows`,
+`plan start=ask` and `plan --no-service` print every step of an install with that choice, with the folders.
+`ccomem-setup.exe payload` prints the files it carries with their SHA-256. `ccomem-setup.exe version` and
+`ccomem-reader.exe version` print the version.
+
 **Installing.** What the person sees, in order:
 
 1. They start `ccomem-setup.exe`, from a new, empty folder (the end of this section says why). It starts
@@ -430,8 +439,8 @@ them on a real PC yet.
    that the notice named, the choice about other players) and the way to start in the person's
    `settings.json`. For "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs and
    starts it; for "Start when I ask" it takes that entry away. It offers "Link this PC now", which starts
-   `ccomem link` and, if "Set up Home Assistant afterwards" was ticked, `ccomem ha setup` as well. After
-   "Close" neither starts, also when the box was ticked: the person types `ccomem ha setup` themselves.
+   `ccomem link`. If "Set up Home Assistant afterwards" was ticked, `ccomem ha setup` starts after that, and
+   also after "Close": it needs no link.
 
 A setup program that was itself started with administrator rights installs in one go. It does not start the
 app or the link then, and says how the person does that.

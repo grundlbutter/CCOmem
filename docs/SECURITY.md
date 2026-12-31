@@ -20,7 +20,7 @@ There is no e-mail address for reports. Leave out keys, account names and charac
 | Promise | How it is held |
 |---|---|
 | The part with high rights cannot talk to a network. | `ccomem-reader.exe` has no network code. A test builds it as for a release and fails when it names one of Windows' network libraries (`crates/reader/tests/built_file.rs`). |
-| It can only read the game. | It opens a game client with two rights, to ask about it and to read its memory. A test reads the source and fails when it names another right, or a call that changes another process (`crates/win-read/tests/rights.rs`). |
+| It can only read the game. | It opens a game client with two rights, to ask about it and to read its memory. A test reads the source and fails when it names another right, or one of the usual calls that change another process (`crates/win-read/tests/rights.rs`). |
 | A caller gets the data of their own Windows account only. | Windows tells the reader which account and session a caller has. Nothing that a caller sends can change that. |
 | A caller cannot make the reader do anything else. | Requests are a short list of fixed words with numbers. None takes a file path, runs a program or changes a setting. |
 | The app does not take another program for the reader. | It asks Windows whom the pipe belongs to, and goes on only for administrators or the system. An ordinary program cannot make such a pipe. |

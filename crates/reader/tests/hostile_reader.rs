@@ -120,7 +120,7 @@ fn dice() -> impl FnMut() -> u64 {
 /// The record is read once a second and the messages ten times. A character that comes in
 /// between two reads of the record must not have its messages put down for the one before.
 #[test]
-fn messages_after_a_switch_are_not_for_the_one_before() {
+fn messages_after_a_switch_stay_apart() {
     let folder = Folder::new();
     let books = books(&folder);
     let memory = FakeMemory::new();
@@ -157,7 +157,7 @@ fn messages_after_a_switch_are_not_for_the_one_before() {
 /// DECISIONS B4: where the table names the first 8 bytes of the map object, they must match
 /// too, or the client's build is unknown and nothing is read of it.
 #[test]
-fn another_map_object_makes_the_build_unknown() {
+fn another_map_object_makes_build_unknown() {
     let mut world = World::new(&all()[0]).character(ALPHA, "Alpha", 70, 5);
     world.map_id = 1002;
     let mut source = world.source();
@@ -170,7 +170,7 @@ fn another_map_object_makes_the_build_unknown() {
 
 /// The same for a program image whose header was read and is no header.
 #[test]
-fn an_image_without_a_signature_is_an_unknown_build() {
+fn image_without_signature_unknown_build() {
     let world = World::new(&all()[0]).character(ALPHA, "Alpha", 70, 5);
     let mut source = world.source();
     source.put(world.image_base + 0x80, b"XXXX");
@@ -201,7 +201,7 @@ fn skip_also_removes_what_a_crash_left() {
 /// Another program holds the file for a moment, so that it cannot be read. That does not make
 /// it a damaged one.
 #[test]
-fn a_file_that_is_busy_for_a_moment_is_not_put_aside() {
+fn file_that_busy_for_moment_not_put_aside() {
     let folder = Folder::new();
     let first = books(&folder);
     enter(&first, ALPHA, "Alpha", T);
@@ -222,7 +222,7 @@ fn a_file_that_is_busy_for_a_moment_is_not_put_aside() {
 
 /// DECISIONS B9: when a 65th character comes, the one seen longest ago is dropped.
 #[test]
-fn a_65th_character_takes_the_place_of_the_oldest() {
+fn a_65th_character_takes_place_of_oldest() {
     let folder = Folder::new();
     let books = books(&folder);
     let listed = Event::WarehouseListed {
@@ -288,7 +288,7 @@ fn skip_and_unskip_at_once_agree() {
 /// records and lists lead to themselves and to each other, by a number at an edge, or by
 /// anything. Each step asks for no more than its bound.
 #[test]
-fn worlds_that_lead_to_themselves_stay_within_the_bound() {
+fn circular_worlds_stay_within_the_bound() {
     let mut next = dice();
     let (mut read, mut most) = (0, 0);
     for round in 0..1_500_u64 {
@@ -390,7 +390,7 @@ fn a_hostile_buffer_ends_nothing() {
 /// What the reader copied out of a game's receive buffer is zeros before its memory is given
 /// back: while it searches and reads, and after a read of which Windows gave only a part.
 #[test]
-fn nothing_received_is_left_in_freed_memory() {
+fn nothing_received_left_in_freed_memory() {
     let mut game = game();
     let block = game.alloc(ring::BLOCK);
     let (mut ring, mut writes) = FakeRing::new(block);

@@ -66,7 +66,7 @@ fn an_old_mark_says_nothing_of_a_new_app() {
 /// A command that looks while an app without a window begins or ends must never
 /// take it for one in a console: it would not start it again after a link.
 #[test]
-fn an_app_without_a_window_is_one_from_the_start() {
+fn app_without_a_window_is_one_from_start() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let folder = Folder::new();
     let ended = AtomicBool::new(false);
@@ -105,7 +105,7 @@ fn a_command_at_work_is_no_running_app() {
 
 /// Some editors put a mark at the start of a file. `link.json` may have it.
 #[test]
-fn an_editors_mark_does_not_break_the_settings() {
+fn an_editors_mark_does_not_break_settings() {
     let folder = Folder::new();
     let text = "\u{feff}{\"label\": \"Desk\"}";
     std::fs::write(folder.0.join("settings.json"), text).unwrap();
@@ -116,7 +116,7 @@ fn an_editors_mark_does_not_break_the_settings() {
 /// The build that people get knows nothing of the other one's options.
 #[cfg(not(feature = "stand-in"))]
 #[test]
-fn a_release_holds_no_word_of_the_other_build() {
+fn a_release_holds_no_word_of_other_build() {
     for program in [env!("CARGO_BIN_EXE_ccomem"), env!("CARGO_BIN_EXE_ccomemw")] {
         let file = std::fs::read(program).unwrap();
         for text in ["DEVELOPMENT BUILD", "--stand-in", "--no-browser", "--home"] {
@@ -443,7 +443,7 @@ mod built {
     /// The log is all that a person has of the program without a window. It
     /// must not say that they did not agree when their file is broken.
     #[test]
-    fn a_broken_file_is_not_logged_as_no_agreement() {
+    fn broken_file_not_logged_as_no_agreement() {
         let mut pc = Pc::new(book);
         std::fs::write(pc.folder.0.join("settings.json"), "{").unwrap();
         assert_eq!(pc.does(CCOMEMW, &["run"]), Some(1));
@@ -530,7 +530,7 @@ mod built {
     }
 
     #[test]
-    fn an_odd_reader_sends_nothing_and_holds_nothing_up() {
+    fn odd_reader_sends_and_blocks_nothing() {
         type Reader = fn(&str) -> String;
         let readers: [Reader; 5] = [
             |_| String::from("{\"ok\": true}"),

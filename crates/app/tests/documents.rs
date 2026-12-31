@@ -48,14 +48,32 @@ fn on_one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether each line belongs to a code block that is set in by spaces. In a list the text of a
+/// point is set in too, by up to four spaces, and its code blocks further.
+fn set_in(text: &str) -> Vec<bool> {
+    let mut in_point = false;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let rest = line.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        if rest.starts_with("- ") || (rest.len() < line.len() && rest.starts_with(". ")) {
+            in_point = true;
+        } else if !line.is_empty() && !line.starts_with(' ') {
+            in_point = false;
+        }
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        found.push(spaces > 4 || (spaces == 4 && !in_point));
+    }
+    found
+}
+
 /// What stands between backticks in the lines that are no code block.
 fn code_words(text: &str) -> Vec<String> {
     let mut in_block = false;
     let mut prose = String::new();
-    for line in text.lines() {
+    for (line, set_in) in text.lines().zip(set_in(text)) {
         let fence = line.starts_with("```");
         in_block ^= fence;
-        if !in_block && !fence && !line.starts_with("    ") {
+        if !in_block && !fence && !set_in {
             prose.push_str(line);
             prose.push(' ');
         }
@@ -213,12 +231,12 @@ fn the_lines_have_one_form() {
     for path in documents() {
         let document = text(&path);
         let mut in_block = false;
-        for (at, line) in document.lines().enumerate() {
+        for (at, (line, set_in)) in document.lines().zip(set_in(&document)).enumerate() {
             let at = at + 1;
             in_block ^= line.starts_with("```");
             assert!(!line.contains(['\t', '\r']), "{path}:{at}");
             assert_eq!(line, line.trim_end(), "{path}:{at}");
-            let may_be_long = in_block || line.starts_with('|') || line.starts_with("    ");
+            let may_be_long = in_block || line.starts_with('|') || set_in;
             // This one is the same text in two repositories.
             let own = path != "docs/PROTOCOL.md";
             let length = line.chars().count();

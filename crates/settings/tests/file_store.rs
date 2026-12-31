@@ -365,7 +365,7 @@ fn damaged_files() -> Vec<(&'static str, Vec<u8>)> {
 
 /// Some editors put a mark at the start of what they save.
 #[test]
-fn a_file_with_an_editors_mark_is_read_and_written_without_it() {
+fn editors_mark_is_read_and_not_written() {
     let folder = Folder::new();
     fs::write(folder.file(), b"\xef\xbb\xbf{\"start\": \"windows\"}")
         .expect("the file can be written");

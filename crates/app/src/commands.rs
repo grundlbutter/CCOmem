@@ -175,6 +175,16 @@ pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
 /// While the gate is closed, a command either does not get past it or gets
 /// neither the reader nor the web.
 pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
+    if command.needs_notice() || command == Command::Consent {
+        // The same for one that stands in the settings: no notice can name it.
+        if site_of(&command, home).is_ok_and(|site| site.host().starts_with('[')) {
+            outside.console.say(&NoCommand::NoName.to_string());
+            outside
+                .console
+                .say("It stands in settings.json. To name another: ccomem link --site <address>");
+            return false;
+        }
+    }
     let open = if command.needs_notice() {
         let site = match site_of(&command, home) {
             Ok(site) => site,

@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_are_whole_decimal_numbers_up_to_the_largest() {
+    fn numbers_are_whole_and_decimal() {
         assert_eq!(
             dump_line(b"08ffffffffffffffffff01"),
             r#"{"ok":true,"fields":[[1,0,18446744073709551615]]}"#
@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_line_is_a_message_with_no_fields() {
+    fn empty_line_is_a_message_with_no_fields() {
         assert_eq!(dump_line(b""), r#"{"ok":true,"fields":[]}"#);
         assert_eq!(dump_line(b"  \t"), r#"{"ok":true,"fields":[]}"#);
     }
@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn spaces_and_line_endings_around_bytes_do_not_matter() {
+    fn spaces_and_line_ends_do_not_matter() {
         let expected = r#"{"ok":true,"fields":[[1,0,150]]}"#;
         assert_eq!(dump_line(b"08 96 01"), expected);
         assert_eq!(dump_line(b"  089601  "), expected);

@@ -333,9 +333,10 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     let mut all_started = true;
     if link.is_ok_and(|answer| answer.yes) {
         all_started = run_in_a_console(ports.starter, &[LINK_WORD]);
-        if all_started && chosen.home_assistant {
-            all_started = run_in_a_console(ports.starter, &HOME_ASSISTANT_WORDS);
-        }
+    }
+    // It needs no link, so it does not hang on the answer about linking.
+    if all_started && chosen.home_assistant {
+        all_started = run_in_a_console(ports.starter, &HOME_ASSISTANT_WORDS);
     }
     if with_windows {
         all_started &= ports.start_app();

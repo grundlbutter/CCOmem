@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_too_long_for_the_length_field_gives_no_frame() {
+    fn too_long_payload_gives_no_frame() {
         let longest = vec![1; 65_531];
         let built = frame_bytes(1001, &longest).expect("the longest payload there is");
         assert_eq!(built.len(), 65_535);
@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plausible_set_is_the_plausible_range() {
+    fn plausible_set_is_plausible_range() {
         let plausible = KnownNumbers::plausible();
         assert_eq!(plausible.len(), 11_000);
         for number in 0..=u16::MAX {
@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn the_number_of_fields_a_lone_frame_needs_can_be_chosen() {
+    fn fields_of_a_lone_frame_can_be_chosen() {
         let known = known();
         let three = frame(
             1002,
@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_shorter_than_asked_for_counts_only_as_one_rich_frame() {
+    fn too_short_run_counts_as_one_rich_frame() {
         let mut dice = Dice(9);
         let known = known();
         // Five frames of one field each, then one frame of six fields that
@@ -592,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_frame_of_a_run_that_was_too_short_is_looked_at_alone() {
+    fn last_frame_of_a_short_run_stands_alone() {
         let mut dice = Dice(19);
         let known = known();
         // Four frames of one field each, then a fifth with six fields.
@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_is_not_known_is_accepted_inside_a_run_only() {
+    fn unknown_number_counts_only_in_a_run() {
         let mut dice = Dice(10);
         let known = known();
         // 5000 is plausible and not known.
@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn with_every_plausible_number_known_any_of_them_starts_a_run() {
+    fn any_plausible_number_starts_a_run() {
         let mut dice = Dice(12);
         let block = [
             noise(8),
@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_that_is_not_protobuf_ends_the_run() {
+    fn a_payload_that_is_not_protobuf_ends_run() {
         let mut dice = Dice(13);
         let known = known();
         // A length-delimited field that says it is longer than what is left.
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_blocks_that_tile_like_frames_are_not_a_run() {
+    fn equal_blocks_tile_like_frames_not_run() {
         // A table of 48-byte entries that each start with "30 00 EA 03".
         // Read as frames they have length 48 and number 1002 and follow
         // each other exactly. Only the payload shows that they are no
@@ -735,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_too_short_or_too_long_are_not_believed() {
+    fn frames_of_a_wrong_length_not_believed() {
         let mut dice = Dice(14);
         let known = known();
         // Seven bytes: one under the shortest.
@@ -796,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn the_search_goes_on_inside_a_frame_that_was_not_a_run() {
+    fn search_goes_on_inside_frame_not_run() {
         let mut dice = Dice(16);
         let known = known();
         // Two frames, wrapped up as the one bytes field of an outer frame.
@@ -834,7 +834,7 @@ mod tests {
     // ---- The two steps of the search ----
 
     #[test]
-    fn candidates_are_the_places_with_a_plausible_header() {
+    fn candidates_places_with_plausible_header() {
         let known = known();
         let positions = |bytes: &[u8]| candidates(bytes, &known).collect::<Vec<usize>>();
         // Length 8, number 1001, and nothing after it: a place to look at,
@@ -869,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_follows_frames_while_they_are_well_formed() {
+    fn walk_follows_well_formed_frames() {
         let mut dice = Dice(17);
         let known = known();
         let new = frame(5000, &pb::encode(&[(1, Value::Varint(1_000_000_000))]));

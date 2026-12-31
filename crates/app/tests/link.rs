@@ -1014,6 +1014,9 @@ fn a_link_that_the_site_ended_is_made_anew() {
         std::fs::create_dir(pc.home().sent()).unwrap();
         std::fs::write(pc.home().sent().join("1.json"), "{}").unwrap();
         last_result(&pc, word);
+        if word == "not-confirmed" {
+            pc.door.lock().unwrap().linked = false;
+        }
         let old = pc.home().link().unwrap().unwrap();
         // With and without the site's address.
         let site = [None, Some(pc.site())][usize::from(word == "signature")].clone();
@@ -1027,6 +1030,9 @@ fn a_link_that_the_site_ended_is_made_anew() {
         assert_eq!(pc.home().sent().exists(), !ended, "{word}");
         assert_eq!(pc.said(CLEARED), ended, "{word}");
         assert_eq!(pc.said("Unlink it first"), !ended, "{word}");
+        // Of a link that was never finished the site may still hold the key, so it is told.
+        let undone = pc.paths().contains(&String::from("/v1/link/undo"));
+        assert_eq!(undone, word == "not-confirmed", "{word}");
         // The site is not told what it said itself.
         assert!(!pc.paths().contains(&String::from("/v1/unlink")));
     }

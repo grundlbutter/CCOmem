@@ -545,7 +545,7 @@ fn falls_back_to_the_narrower_rights() {
 }
 
 #[test]
-fn every_client_of_the_list_opens_by_its_id() {
+fn every_client_of_list_opens_by_its_id() {
     // The real game may be running too. Only the two stand-ins that this test started are
     // opened: their ids are picked out of the list before anything is opened.
     let (one, other) = (game(), game());

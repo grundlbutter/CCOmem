@@ -283,7 +283,8 @@ fn read_info(bytes: &[u8]) -> Result<Info, ReaderError> {
 /// they may be missing.
 fn read_counts(keys: &Keys) -> Option<Counts> {
     let counts = keys.get("game_clients")?.as_object()?;
-    let own = counts.get("own_message")?.as_array()?.iter();
+    // The process ids of those clients (LOCAL-API 3).
+    let own = counts.get("own_message")?.as_array()?;
     Some(Counts {
         seen: number(counts, "seen")?,
         read: number(counts, "read")?,
@@ -292,7 +293,7 @@ fn read_counts(keys: &Keys) -> Option<Counts> {
         stopped: number(counts, "stopped")?,
         refused: number(counts, "refused")?,
         elevated: number(counts, "elevated")?,
-        own_message: own.filter(|&seen| *seen == Value::Bool(true)).count() as u64,
+        own_message: own.len() as u64,
     })
 }
 
@@ -436,7 +437,7 @@ mod tests {
     #[test]
     fn the_counts_may_be_missing() {
         let counts = json!({"seen": 4, "read": 2, "unknown_build": 1, "refused": 1,
-            "elevated": 0, "own_message": [true, false], "no_character": 5, "stopped": 6});
+            "elevated": 0, "own_message": [4321], "no_character": 5, "stopped": 6});
         let read = |counts: &Value| {
             read_counts(
                 json!({"ok": true, "game_clients": counts})

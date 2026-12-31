@@ -1300,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shape_needs_a_buffer_and_room_for_the_numbers_after_it() {
+    fn shape_needs_room_for_its_numbers() {
         let shape = |size: usize, write_field: usize| RingShape {
             size,
             write_field,
@@ -1336,7 +1336,7 @@ mod tests {
     // ---- One header ----
 
     #[test]
-    fn a_header_is_believed_by_its_length_and_its_number() {
+    fn header_believed_by_length_and_number() {
         let shape = RingShape::default();
         let header = |length: u16, number: u16| {
             let mut bytes = length.to_le_bytes().to_vec();
@@ -1445,7 +1445,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chain_starts_at_the_first_whole_frame() {
+    fn chain_starts_at_first_whole_frame() {
         let shape = RingShape::default();
         let mut dice = Dice(23);
         let (linear, starts) = laid(&good_frames(&mut dice, 40));
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_made_of_what_is_left_of_an_old_frame_is_passed_over() {
+    fn leftover_of_an_old_frame_is_no_start() {
         let shape = RingShape::default();
         let mut dice = Dice(24);
         // Two real frames. The first is 14 bytes long.
@@ -1490,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn nine_in_ten_of_the_frames_must_hold_protobuf() {
+    fn nine_in_ten_frames_must_be_protobuf() {
         let shape = RingShape::default();
         let mut dice = Dice(25);
         // `count` frames of which those at `bad` do not hold protobuf.
@@ -1529,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_64_frames_of_a_chain_are_looked_into() {
+    fn only_64_frames_of_a_chain_are_opened() {
         let shape = RingShape::default();
         let mut dice = Dice(26);
         let mut frames = good_frames(&mut dice, 100);
@@ -1550,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_the_shape_does_not_believe_cuts_the_chain() {
+    fn frame_shape_does_not_believe_cuts_chain() {
         let mut dice = Dice(27);
         // A message number above the range.
         let shape = RingShape::default();
@@ -1573,7 +1573,7 @@ mod tests {
     // ---- The reader ----
 
     #[test]
-    fn the_first_poll_gives_what_is_there_as_backlog_and_later_polls_what_is_new() {
+    fn first_poll_gives_the_backlog() {
         let memory = FakeMemory::new();
         let mut dice = Dice(31);
         let mut client = Client::new(&memory, small(), 0x50_0000, 16);
@@ -1645,7 +1645,7 @@ mod tests {
     }
 
     #[test]
-    fn the_backlog_of_a_buffer_that_has_gone_round_is_what_is_still_whole() {
+    fn backlog_after_a_lap_is_what_is_whole() {
         for (shape, seed) in [(small(), 32), (RingShape::default(), 33)] {
             let memory = FakeMemory::new();
             let mut dice = Dice(seed);
@@ -1669,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn every_frame_is_given_once_and_in_order_however_the_bytes_arrive() {
+    fn frames_come_once_however_bytes_arrive() {
         for (shape, seed) in [(small(), 34), (RingShape::default(), 35)] {
             let memory = FakeMemory::new();
             let mut dice = Dice(seed);
@@ -1735,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_goes_round_the_end_of_the_buffer_is_given_whole() {
+    fn frame_round_the_end_is_given_whole() {
         let shape = small();
         let payload = pb::encode(&[
             (1, Value::Bytes(b"Alpha")),
@@ -1786,7 +1786,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_has_not_arrived_whole_is_left_for_the_next_poll() {
+    fn partial_frame_waits_for_the_next_poll() {
         let shape = small();
         let payload = pb::encode(&[
             (1, Value::Bytes(b"Alpha")),
@@ -1833,7 +1833,7 @@ mod tests {
     }
 
     #[test]
-    fn the_write_position_is_read_before_the_buffer() {
+    fn write_position_is_read_before_buffer() {
         let memory = FakeMemory::new();
         let mut client = Client::new(&memory, small(), 0x50_0000, 16);
         let mut reader = reader_for(&client, 0);
@@ -1860,7 +1860,7 @@ mod tests {
     }
 
     #[test]
-    fn bytes_that_are_no_frame_are_waited_at_for_one_poll_and_then_passed_over() {
+    fn bytes_that_are_no_frame_wait_one_poll() {
         for shape in [small(), RingShape::default()] {
             let memory = FakeMemory::new();
             let mut dice = Dice(36);
@@ -1899,7 +1899,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_starts_again_where_three_frames_follow_each_other_or_frames_reach_the_end() {
+    fn reading_starts_again_after_three_frames() {
         let shape = small();
         let one = frame(1001, &[0x08, 0x01]);
         let two = frame(1002, &[0x08, 0x02]);
@@ -1950,7 +1950,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_given_only_when_what_follows_it_can_be_a_frame() {
+    fn frame_needs_a_believable_next_one() {
         let shape = small();
         let memory = FakeMemory::new();
         let mut client = Client::new(&memory, shape, 0x50_0000, 16);
@@ -2012,7 +2012,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_position_outside_the_buffer_means_the_buffer_has_moved() {
+    fn write_position_outside_means_it_moved() {
         let shape = small();
         let memory = FakeMemory::new();
         let mut client = Client::new(&memory, shape, 0x50_0000, 16);
@@ -2045,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn when_the_client_wrote_all_the_way_round_the_loss_is_counted_and_reading_goes_on() {
+    fn overrun_is_counted_and_reading_goes_on() {
         // Once round the buffer and half of it more, and the same with
         // twice and with three times round.
         let cases = [
@@ -2111,7 +2111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_came_round_to_the_very_same_place_is_not_noticed() {
+    fn client_back_at_the_same_place() {
         let shape = small();
         let memory = FakeMemory::new();
         let mut client = Client::new(&memory, shape, 0x50_0000, 16);
@@ -2196,7 +2196,7 @@ mod tests {
     }
 
     #[test]
-    fn a_poll_reads_the_write_position_and_then_only_what_is_new() {
+    fn poll_reads_only_what_is_new() {
         let shape = RingShape::default();
         let memory = FakeMemory::new();
         let mut dice = Dice(39);
@@ -2235,7 +2235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_longer_than_one_read_gives_is_read_in_pieces() {
+    fn long_buffer_is_read_in_pieces() {
         let shape = RingShape {
             size: 0x1_8000,
             write_field: 0x1_800C,
@@ -2275,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_of_another_shape_is_read_by_its_own_numbers() {
+    fn buffer_of_another_shape_is_read() {
         let shape = RingShape {
             size: 300,
             write_field: 308,
@@ -2368,7 +2368,7 @@ mod tests {
     }
 
     #[test]
-    fn check_looks_at_the_numbers_around_the_buffer() {
+    fn check_looks_at_numbers_around_buffer() {
         let memory = FakeMemory::new();
         let mut dice = Dice(51);
         let shape = RingShape::default();
@@ -2420,7 +2420,7 @@ mod tests {
     }
 
     #[test]
-    fn confirm_counts_the_frames_that_lead_up_to_the_write_position() {
+    fn confirm_counts_frames_up_to_the_end() {
         for (shape, seed) in [(small(), 52), (RingShape::default(), 53)] {
             let memory = FakeMemory::new();
             let mut dice = Dice(seed);
@@ -2504,7 +2504,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_with_a_hint_that_holds_reads_nothing_else() {
+    fn locate_with_a_good_hint_reads_no_more() {
         let memory = FakeMemory::new();
         let mut dice = Dice(54);
         let shape = RingShape::default();
@@ -2530,7 +2530,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_finds_the_buffer_by_what_is_in_it() {
+    fn locate_finds_buffer_by_what_is_in_it() {
         let shape = RingShape::default();
         // Wherever the buffer lies in its region.
         for lead in [0x10, 0x14, 0x1000, 0x7FF4, 0xFFFC, 0x1_0024, 0x2_8000] {
@@ -2551,7 +2551,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_finds_nothing_where_there_is_no_buffer() {
+    fn locate_finds_nothing_without_a_buffer() {
         let memory = FakeMemory::new();
         let mut dice = Dice(56);
         // Nothing at all.
@@ -2571,7 +2571,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_finds_the_buffer_among_regions_that_are_not_it() {
+    fn locate_finds_the_buffer_among_others() {
         let memory = FakeMemory::new();
         let mut dice = Dice(57);
         let frames_only = dense(&mut dice, 0x2_0000);
@@ -2611,7 +2611,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_that_only_looks_like_the_buffer_is_refused() {
+    fn region_only_looks_like_buffer_refused() {
         let shape = RingShape::default();
         // A real buffer each time, with one thing wrong. With the handle
         // wrong, a hint is still believed: the handle is only looked at
@@ -2674,7 +2674,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_that_does_not_start_at_a_multiple_of_four_is_not_found() {
+    fn unaligned_buffer_is_not_found() {
         // The numbers before the buffer are eight and four bytes long, so
         // the buffer starts at a multiple of 4. Other places are not
         // tried.
@@ -2689,7 +2689,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_that_went_silent_is_passed_over_until_it_moves() {
+    fn silent_buffer_waits_until_it_moves() {
         let memory = FakeMemory::new();
         let mut dice = Dice(60);
         let shape = RingShape::default();
@@ -2719,7 +2719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_young_buffer_is_found_behind_an_old_one() {
+    fn a_young_buffer_is_found_behind_old_one() {
         let memory = FakeMemory::new();
         let mut dice = Dice(61);
         let shape = RingShape::default();
@@ -2772,7 +2772,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_twelve_longest_runs_are_looked_at() {
+    fn only_twelve_longest_runs_are_looked_at() {
         let memory = FakeMemory::new();
         let mut dice = Dice(62);
         // A buffer that is a third full: its run is a short one.
@@ -2792,7 +2792,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_is_worked_out_from_any_address_inside_the_buffer() {
+    fn start_is_found_from_any_address_inside() {
         let memory = FakeMemory::new();
         let mut dice = Dice(63);
         let shape = RingShape::default();
@@ -2824,7 +2824,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_reads_every_region_that_could_hold_the_buffer_once() {
+    fn locate_reads_each_region_once() {
         let memory = FakeMemory::new();
         let mut dice = Dice(64);
         let shape = RingShape::default();
@@ -2862,7 +2862,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_sweep_is_made_in_rounds_and_lists_the_regions_for_each() {
+    fn long_sweep_lists_regions_each_round() {
         let memory = FakeMemory::new();
         let mut dice = Dice(65);
         let shape = RingShape::default();
@@ -2938,7 +2938,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_that_cannot_be_read_is_passed_over() {
+    fn region_that_cannot_be_read_passed_over() {
         let memory = FakeMemory::new();
         let mut dice = Dice(66);
         let shape = RingShape::default();
@@ -3036,7 +3036,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_found_with_a_shape_that_is_not_usable() {
+    fn nothing_found_with_shape_not_usable() {
         let memory = FakeMemory::new();
         let mut dice = Dice(68);
         let client = busy_client(&memory, 0x200_0000, 0x14, 0, &mut dice);
@@ -3149,7 +3149,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_buffers_and_write_positions_never_panic() {
+    fn any_buffer_and_position_never_panics() {
         let mut dice = Dice(86_243);
         let known = known();
         let mut cases = 0_u32;

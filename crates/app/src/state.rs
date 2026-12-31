@@ -35,6 +35,10 @@ pub(crate) const LAST: &str = "last.json";
 /// The name of a key that was made for a link which is not finished yet.
 const NEW_KEY: &str = "new-key.json";
 
+/// The skip list of the links that were here before. The reader still keeps those
+/// characters away, and only the person's yes brings one back.
+const SKIPPED: &str = "skipped.json";
+
 /// The file that is open while a program changes `link.json`.
 const LOCK: &str = "link.lock";
 
@@ -237,10 +241,6 @@ impl Link {
             Some(Value::String(text)) => Some(text),
             _ => None,
         };
-        let whole = |value: &Value| value.as_u64().filter(|&number| number <= MAX_WHOLE);
-        let ids = |value: Option<Value>| -> Option<Vec<u64>> {
-            value?.as_array()?.iter().map(whole).collect()
-        };
         if take("format")? != json!(1) {
             return None;
         }
@@ -257,9 +257,9 @@ impl Link {
             account: proto::shown(&text(take("account"))?),
             number: whole(&take("number")?)?,
             resend: text(take("resend")).filter(|token| proto::token_fits(token))?,
-            skip: ids(take("skip"))?,
-            allowed: ids(take("allowed"))?,
-            refused: ids(take("refused"))?,
+            skip: ids(take("skip")?)?,
+            allowed: ids(take("allowed")?)?,
+            refused: ids(take("refused")?)?,
             sightings: take("sightings")?.as_bool()?,
             other: keys,
         })
@@ -319,14 +319,29 @@ impl Link {
     /// yes to such a character ends here, so one that drops off this list is
     /// not sent either before the person is asked again.
     pub fn remember_skip(&mut self, ids: &[u64]) {
-        for &id in ids {
-            self.allowed.retain(|&kept| kept != id);
-            self.skip.retain(|&kept| kept != id);
-            self.skip.push(id);
-        }
-        let over = self.skip.len().saturating_sub(SKIP_KEPT);
-        self.skip.drain(..over);
+        self.allowed.retain(|kept| !ids.contains(kept));
+        remember(&mut self.skip, ids);
     }
+}
+
+/// Puts ids on a skip list, the newest last, and keeps no more than it may hold.
+fn remember(skips: &mut Vec<u64>, ids: &[u64]) {
+    for &id in ids {
+        skips.retain(|&kept| kept != id);
+        skips.push(id);
+    }
+    let over = skips.len().saturating_sub(SKIP_KEPT);
+    skips.drain(..over);
+}
+
+/// A kept whole number.
+fn whole(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&number| number <= MAX_WHOLE)
+}
+
+/// A kept list of ids.
+fn ids(value: Value) -> Option<Vec<u64>> {
+    value.as_array()?.iter().map(whole).collect()
 }
 
 /// How the app runs.
@@ -422,6 +437,41 @@ impl Home {
             return Ok(None);
         };
         Link::read(keys).map(Some).ok_or(broken(LINK))
+    }
+
+    /// The characters that a site said to skip on a link that is gone, as far
+    /// as the person has not said yes to them since.
+    pub(crate) fn old_skips(&self) -> Result<Vec<u64>, StateError> {
+        let Some(mut keys) = self.read(SKIPPED)? else {
+            return Ok(Vec::new());
+        };
+        keys.remove("skip").and_then(ids).ok_or(broken(SKIPPED))
+    }
+
+    /// Changes that list. One that is empty then has no file.
+    fn change_old_skips(&self, change: impl FnOnce(&mut Vec<u64>)) -> Result<(), StateError> {
+        let _held = self.lock()?;
+        let mut skips = self.old_skips()?;
+        change(&mut skips);
+        if skips.is_empty() {
+            return gone(fs::remove_file(self.place(SKIPPED)))
+                .map_err(failed(SKIPPED, Trouble::Remove));
+        }
+        let keys = Keys::from_iter([(String::from("skip"), Value::from(skips))]);
+        self.write(SKIPPED, &keys)
+    }
+
+    /// Keeps the skip list of a link that is about to go.
+    pub(crate) fn keep_skips(&self, ids: &[u64]) -> Result<(), StateError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.change_old_skips(|skips| remember(skips, ids))
+    }
+
+    /// Takes a character off that list: the person said yes to it.
+    pub(crate) fn lift_old_skip(&self, uid: u64) -> Result<(), StateError> {
+        self.change_old_skips(|skips| skips.retain(|&kept| kept != uid))
     }
 
     pub fn save_link(&self, link: &Link) -> Result<(), StateError> {

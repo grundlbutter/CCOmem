@@ -72,6 +72,7 @@ Your answer is only kept. `ccomem consent` shows it again and lets you change it
 | your choices and the site's address | `%LOCALAPPDATA%\CCOmem\settings.json` |
 | the link: site, account name, the characters you allowed or refused. No secret is in it | `link.json` in the same folder |
 | what came of the last batch, and the last ten batches | `last.json` and the folder `sent` there |
+| the ids of characters that a site said to skip, once that link is gone. They stay so that only your yes brings such a character back | `skipped.json` there |
 | Home Assistant's key, protected by Windows for your account, and what came of the last message | `ha.bin` and `ha-last.json` there |
 | a log of event words and numbers, without names | `app.log` there |
 | this PC's key | Windows' own key store, for your account |

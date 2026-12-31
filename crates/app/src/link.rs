@@ -559,13 +559,14 @@ impl Attempt<'_> {
             matches!(answer, Ok((200, body)) if proto::done(&body))
         });
         if !taken {
-            self.say(
-                "The site could not be told that this link is off. If it lists this PC, \
-                 remove it there.",
-            );
+            self.say(NOT_TOLD);
         }
     }
 }
+
+/// What is said when the site did not take the end of a link.
+const NOT_TOLD: &str = "The site could not be told that this link is off. If it lists this PC, \
+                        remove it there.";
 
 /// Unlinks this PC (PROTOCOL 3.10), and says what happened and what stays.
 ///
@@ -587,7 +588,7 @@ pub fn unlink(outside: &Outside, home: &Home) -> bool {
         // An earlier unlinking may have left some behind.
         return removed(outside, home.remove_sent());
     };
-    if tell_unlinked(outside, home, &mut link) {
+    if tell_ended(outside, home, &mut link, "/v1/unlink") {
         say("The site has forgotten this PC.");
     } else {
         say("The site could not be told. If it still lists this PC, remove it there.");
@@ -605,7 +606,12 @@ pub fn unlink(outside: &Outside, home: &Home) -> bool {
 
 /// Deletes what this PC has of a link: its key, `link.json` and the bodies
 /// that were sent. `true` when nothing of it is left.
+///
+/// The skip list stays, for the reader goes on keeping those characters away.
 fn forget(outside: &Outside, home: &Home, link: &Link) -> bool {
+    if let Err(error) = home.keep_skips(&link.skip) {
+        outside.console.say(&format!("{error}."));
+    }
     let key = removed(outside, outside.keys.delete(&link.key_name));
     let file = removed(outside, home.remove_link());
     let sent = removed(outside, home.remove_sent());
@@ -628,7 +634,14 @@ pub(crate) fn stands(home: &Home) -> Result<bool, StateError> {
 /// could not be deleted.
 pub(crate) fn clear_ended(outside: &Outside, home: &Home) -> bool {
     match (stands(home), home.link()) {
-        (Ok(false), Ok(Some(link))) => {
+        (Ok(false), Ok(Some(mut link))) => {
+            // For a link that was never finished, the site may still hold the key.
+            let last = home.last(&link.key_id).ok();
+            if last.as_ref().and_then(End::kept) == Some(End::NotConfirmed)
+                && !tell_ended(outside, home, &mut link, "/v1/link/undo")
+            {
+                outside.console.say(NOT_TOLD);
+            }
             let gone = forget(outside, home, &link);
             if gone {
                 outside.console.say(
@@ -652,8 +665,8 @@ fn removed<T, E: fmt::Display>(outside: &Outside, removal: Result<T, E>) -> bool
     removal.is_ok()
 }
 
-/// Asks the site to forget this PC's key. Whether it knows the key no more.
-fn tell_unlinked(outside: &Outside, home: &Home, link: &mut Link) -> bool {
+/// Asks the site at `path` to forget this PC's key. Whether it knows the key no more.
+fn tell_ended(outside: &Outside, home: &Home, link: &mut Link, path: &str) -> bool {
     let Ok(Some(key)) = outside.keys.open(&link.key_name) else {
         return false;
     };
@@ -662,7 +675,7 @@ fn tell_unlinked(outside: &Outside, home: &Home, link: &mut Link) -> bool {
         return false;
     };
     let mut next = |clock_ms: u64| home.next_number(link, clock_ms);
-    match signed.post("/v1/unlink", b"{}", &mut next) {
+    match signed.post(path, b"{}", &mut next) {
         Ok((200, body)) => proto::done(&body),
         Ok((status, body)) => proto::refusal(status, &body) == Ok(Refusal::UnknownKey),
         Err(_) => false,

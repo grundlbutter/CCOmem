@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_given_as_arguments_are_the_only_ones_that_start_a_run() {
+    fn only_the_given_numbers_start_a_run() {
         let known = known_from(arguments(&["1002", "1003"])).expect("two numbers");
         assert_eq!(known.len(), 2);
         assert!(known.contains(1002) && known.contains(1003));
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn spaces_and_line_endings_around_bytes_do_not_matter() {
+    fn spaces_and_line_ends_do_not_matter() {
         let expected =
             r#"{"runs":[{"start":0,"frames":[[1001,"080110021803"],[1002,"080110021803"]]}]}"#;
         let lines: [&[u8]; 3] = [

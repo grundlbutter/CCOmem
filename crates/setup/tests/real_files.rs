@@ -19,10 +19,13 @@ use ccomem_win_setup::{is_elevated, Inspected, NewOwner, Root};
 /// A new folder under the system's temporary folder with a made-up install folder in it. It
 /// is removed when the test ends, also when the test fails.
 struct Pc {
-    folder: PathBuf,
     install: PathBuf,
+    // It holds folders open, so it goes before the folder does: fields go in this order.
     machine: WindowsMachine,
+    folder: TestFolder,
 }
+
+struct TestFolder(PathBuf);
 
 impl Pc {
     fn new() -> Pc {
@@ -46,9 +49,9 @@ impl Pc {
             owner: NewOwner::Caller,
         });
         Pc {
-            folder,
             install,
             machine,
+            folder: TestFolder(folder),
         }
     }
 
@@ -68,9 +71,13 @@ impl Pc {
     }
 }
 
-impl Drop for Pc {
+impl Drop for TestFolder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
+        let removed = fs::remove_dir_all(&self.0);
+        // A second panic would hide why the test failed.
+        if !std::thread::panicking() {
+            removed.expect("nothing of the test stays behind");
+        }
     }
 }
 
@@ -204,9 +211,9 @@ fn old_files_are_put_back() {
 #[test]
 fn a_planted_setup_is_not_copied() {
     let mut pc = Pc::new();
-    let own = pc.folder.join("setup.exe");
+    let own = pc.folder.0.join("setup.exe");
 
-    let _ = fs::rename(&own, pc.folder.join("moved.exe"));
+    let _ = fs::rename(&own, pc.folder.0.join("moved.exe"));
     let _ = fs::write(&own, b"MZ planted");
 
     assert_eq!(put_programs(&mut pc.machine, &carried()), Ok(53));
@@ -254,7 +261,7 @@ fn the_other_steps_on_files_work() {
     machine.remove_file("ccomem-setup.exe").expect("removed");
 
     // The data folder, here one that the test made itself.
-    let data = pc.folder.join("reader");
+    let data = pc.folder.0.join("reader");
     fs::create_dir_all(data.join("reader")).expect("folders");
     fs::write(data.join("reader").join("book"), b"x").expect("a file");
     assert_eq!(machine.remove_data(), Ok(true));
@@ -276,7 +283,7 @@ fn setup_in_the_folder_knows_where_it_is() {
     let pc = Pc::new();
     let copy = pc.install.join("ccomem-setup.exe");
     fs::write(&copy, b"MZ").expect("a file");
-    let folder = FolderPath::new(pc.folder.to_str().expect("plain text")).expect("a folder");
+    let folder = FolderPath::new(pc.folder.0.to_str().expect("plain text")).expect("a folder");
     let mut machine = WindowsMachine::new(Places {
         install_folder: folder.ccomem(),
         data_folder: folder.reader(),

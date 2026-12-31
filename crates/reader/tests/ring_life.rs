@@ -209,7 +209,7 @@ impl Slow {
 }
 
 #[test]
-fn what_a_long_search_found_is_not_retired_at_once() {
+fn found_by_a_long_search_is_kept() {
     let memory = FakeMemory::new();
     let mut ring = FakeRing::lay(&memory, BLOCK);
     let (mut life, mut slow) = (RingLife::new(), Slow::default());
@@ -233,7 +233,7 @@ fn what_a_long_search_found_is_not_retired_at_once() {
 }
 
 #[test]
-fn a_search_is_given_up_when_nobody_wants_it() {
+fn search_is_given_up_when_nobody_wants_it() {
     for leaves in [true, false] {
         let memory = FakeMemory::new();
         FakeRing::lay(&memory, BLOCK);

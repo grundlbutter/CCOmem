@@ -300,7 +300,7 @@ fn the_looks_go_on_during_a_search() {
 }
 
 #[test]
-fn messages_after_the_character_left_are_nobodys() {
+fn messages_after_character_left_nobodys() {
     let mut bench = bench();
     bench.follow(3);
     bench.world.level = 0;

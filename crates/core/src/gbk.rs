@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn three_pairs_that_gbk_tables_do_not_all_agree_on() {
+    fn three_pairs_that_tables_differ_on() {
         assert_eq!(pair(0xA1, 0xA4), Some('\u{00B7}'));
         assert_eq!(pair(0xA1, 0xAA), Some('\u{2014}'));
         assert_eq!(pair(0xA8, 0x44), Some('\u{2015}'));
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_byte_with_nothing_after_it_is_refused() {
+    fn lead_byte_with_nothing_after_it_refused() {
         assert_eq!(decode(&[0xC4]), None);
         assert_eq!(decode(&[b'A', 0xC4]), None);
         assert_eq!(decode(&[0xC4, 0xE3, 0xBA]), None);
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn table_has_21791_pairs_each_with_a_character_of_its_own() {
+    fn table_has_21791_different_pairs() {
         let mut seen = vec![false; 0x1_0000];
         let mut count = 0_u32;
         let mut sum = 0_u64;
@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn every_entry_of_the_table_is_reached_by_its_pair() {
+    fn every_entry_of_table_reached_by_pair() {
         assert_eq!(table::ROWS, 0xFE - 0x81 + 1);
         assert_eq!(table::COLUMNS, 0xFE - 0x40 + 1);
         for (row, lead) in table::TABLE.iter().zip(FIRST_LEAD..) {
@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_agrees_with_pair_on_every_two_bytes() {
+    fn decode_agrees_with_pair() {
         for lead in 0..=0xFF_u8 {
             for trail in 0..=0xFF_u8 {
                 let expected = if lead < 0x80 {

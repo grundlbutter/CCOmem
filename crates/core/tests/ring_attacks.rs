@@ -94,7 +94,7 @@ fn young_buffer() -> OneRegion {
 }
 
 #[test]
-fn a_client_that_ends_during_the_search_is_an_error_with_one_run_too() {
+fn client_end_during_a_search_is_an_error() {
     let shape = RingShape::default();
     let mut memory = young_buffer();
     let found = locate(&memory, &shape, &known(), None, &Stale::new());
@@ -113,7 +113,7 @@ fn a_client_that_ends_during_the_search_is_an_error_with_one_run_too() {
 }
 
 #[test]
-fn a_length_that_can_never_be_in_the_buffer_does_not_hold_up_the_reader() {
+fn impossible_length_does_not_block() {
     // The longest believed frame is longer than the buffer.
     let shape = RingShape {
         size: 512,
@@ -142,7 +142,7 @@ fn a_length_that_can_never_be_in_the_buffer_does_not_hold_up_the_reader() {
 }
 
 #[test]
-fn answers_of_a_wrong_length_and_addresses_at_the_ends_are_refused() {
+fn odd_answers_and_end_addresses_refused() {
     let shape = RingShape::default();
     let none = Stale::new();
     for wrong_by in [-1, 1, -70_000] {

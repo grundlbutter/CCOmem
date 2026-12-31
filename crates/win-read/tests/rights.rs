@@ -6,6 +6,33 @@ use ccomem_win_read::{ACCESS_LIMITED_QUERY_AND_READ, ACCESS_QUERY_AND_READ};
 use std::fs;
 use std::path::Path;
 
+/// Every source file of the reader and of the parts it is built from, as (path, text).
+fn sources_of_the_reader() -> Vec<(String, String)> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders = ["reader", "core", "win-read"]
+        .map(|name| crates.join(name).join("src"))
+        .to_vec();
+    let mut sources = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let text = fs::read_to_string(&path).unwrap();
+                sources.push((path.display().to_string(), text));
+            }
+        }
+    }
+    for name in ["main.rs", "ring.rs", "game.rs"] {
+        assert!(
+            sources.iter().any(|(path, _)| path.ends_with(name)),
+            "{name}"
+        );
+    }
+    sources
+}
+
 /// Every source file of the crate, as (name, text).
 fn sources() -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -86,7 +113,8 @@ fn a_process_is_opened_in_one_place() {
 #[test]
 fn nothing_can_change_another_process() {
     // The Windows calls and names with which a program writes to another process, starts
-    // a thread in it, copies a handle, debugs, or switches a privilege on.
+    // a thread in it, copies a handle, debugs, switches a privilege on, or sends keys and
+    // clicks.
     let never = [
         "WriteProcessMemory",
         "VirtualAllocEx",
@@ -107,8 +135,16 @@ fn nothing_can_change_another_process() {
         "SE_DEBUG_NAME",
         "MAXIMUM_ALLOWED",
         "GENERIC_ALL",
+        "SendInput",
+        "keybd_event",
+        "mouse_event",
+        "PostMessageA",
+        "PostMessageW",
+        "SendMessageA",
+        "SendMessageW",
+        "SetCursorPos",
     ];
-    for (name, text) in sources() {
+    for (name, text) in sources_of_the_reader() {
         for word in words(&text) {
             assert!(!never.contains(&word), "{name} names {word}");
         }

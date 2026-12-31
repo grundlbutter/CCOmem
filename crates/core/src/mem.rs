@@ -785,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_can_go_from_one_region_into_the_next() {
+    fn a_read_can_go_from_one_region_into_next() {
         let memory = FakeMemory::new();
         let first = pattern(10, PAGE_SIZE);
         let second = pattern(200, 2 * PAGE_SIZE);
@@ -856,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn regions_are_listed_in_the_order_of_their_addresses() {
+    fn regions_come_in_address_order() {
         let memory = FakeMemory::new();
         assert!(memory.map_as(0x90_0000, &[1], PAGE_READONLY, MEM_IMAGE));
         assert!(memory.map(0x40_0000, &pattern(1, 3 * PAGE_SIZE)));
@@ -928,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_that_was_unmapped_cannot_be_read() {
+    fn region_that_was_unmapped_cannot_be_read() {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &pattern(1, 2 * PAGE_SIZE)));
         assert!(memory.map(0x80_0000, &[9]));
@@ -985,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn one_read_gives_up_to_the_most_and_no_more() {
+    fn one_read_gives_up_to_most_and_no_more() {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &pattern(3, MAX_READ + PAGE_SIZE)));
         assert_eq!(
@@ -1025,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_write_happens_after_the_reads_it_waits_for() {
+    fn later_write_comes_after_its_reads() {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &[0; 16]));
         memory.write_after(2, 0x40_0000, &[7, 7]);
@@ -1052,7 +1052,7 @@ mod tests {
     // ---- The filter ----
 
     #[test]
-    fn the_filter_goes_by_kind_page_protection_and_size() {
+    fn filter_goes_by_kind_protection_size() {
         let region = Region {
             base: 0x40_0000,
             size: 0x2_0000,
@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_protection_must_be_the_same_number() {
+    fn page_protection_must_be_same_number() {
         // Read-write with one more flag set is not plain read-write.
         let with_a_flag = Region {
             base: 0x40_0000,
@@ -1124,7 +1124,7 @@ mod tests {
     // ---- Reading a range of any length ----
 
     #[test]
-    fn a_long_range_is_read_in_pieces_of_at_most_the_most() {
+    fn long_range_is_read_in_pieces() {
         let memory = FakeMemory::new();
         let bytes = pattern(5, 2 * MAX_READ + 1234);
         assert!(memory.map(0x40_0000, &bytes));
@@ -1166,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn read_whole_fails_when_a_part_cannot_be_read() {
+    fn read_whole_fails_when_part_cannot_read() {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &pattern(5, MAX_READ + PAGE_SIZE)));
         let length = MAX_READ + PAGE_SIZE;
@@ -1187,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn read_filled_gives_zeros_for_pages_that_cannot_be_read() {
+    fn read_filled_gives_zeros_for_bad_pages() {
         let memory = FakeMemory::new();
         let low = pattern(1, 2 * PAGE_SIZE);
         let high = pattern(101, PAGE_SIZE);
@@ -1222,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn read_filled_counted_says_how_many_bytes_could_not_be_read() {
+    fn read_filled_counts_unreadable_bytes() {
         let memory = FakeMemory::new();
         let low = pattern(1, 2 * PAGE_SIZE);
         let high = pattern(101, PAGE_SIZE);
@@ -1275,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn read_filled_asks_page_by_page_only_where_it_must() {
+    fn read_filled_goes_by_page_where_it_must() {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &pattern(1, 4 * PAGE_SIZE)));
         // Two pages in use, then two that are not.
@@ -1329,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_of_the_wrong_length_is_not_believed() {
+    fn answer_of_wrong_length_is_not_believed() {
         assert_eq!(
             read_whole(&ShortAnswers, 0x40_0000, 64),
             Err(MemError::Unreadable)
@@ -1388,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_memory_and_reads_agree_with_a_simple_model() {
+    fn any_memory_agrees_with_a_simple_model() {
         let mut dice = Dice(40_961);
         // Regions start in the first 24 pages above `LOW` and are at most 3
         // pages long. Reads start at most one page below `LOW` and are
@@ -1473,7 +1473,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_addresses_and_lengths_never_panic() {
+    fn any_address_and_length_never_panics() {
         let mut dice = Dice(8_191);
         let mut answered = 0_u32;
         for _ in 0..120 {
