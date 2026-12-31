@@ -93,7 +93,7 @@ impl Programs for NoPrograms {
     }
 
     fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
-        panic!("setup was started");
+        Ok(None)
     }
 }
 
@@ -102,6 +102,8 @@ impl Programs for NoPrograms {
 /// What the site knows of the one account that links a PC.
 pub struct Door {
     pub port: u16,
+    /// How many connections came.
+    pub connections: usize,
     /// What `/.well-known/ccomem.json` answers. `None`: as it should.
     pub discovery: Option<(u16, Vec<u8>)>,
     pub account: String,
@@ -129,9 +131,9 @@ pub struct Door {
 /// One request as it came.
 pub struct Got {
     method: String,
-    path: String,
+    pub path: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 impl Got {
@@ -309,6 +311,7 @@ impl Server {
         listener.set_nonblocking(true).unwrap();
         let door = Arc::new(Mutex::new(Door {
             port: listener.local_addr().unwrap().port(),
+            connections: 0,
             discovery: None,
             account: String::from("alpha"),
             instead: VecDeque::new(),
@@ -332,7 +335,10 @@ impl Server {
         let thread = std::thread::spawn(move || {
             while !its_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve(stream, &its_door),
+                    Ok((stream, _)) => {
+                        its_door.lock().unwrap().connections += 1;
+                        serve(stream, &its_door);
+                    }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(1));
                     }
@@ -359,7 +365,12 @@ impl Drop for Server {
 }
 
 /// Reads one request, and answers it as the door says.
-pub fn serve(mut stream: TcpStream, door: &Mutex<Door>) {
+pub fn serve(stream: TcpStream, door: &Mutex<Door>) {
+    serve_with(stream, |got| door.lock().unwrap().answer(got));
+}
+
+/// Reads one request, and answers it with the status and the body of `answer`.
+pub fn serve_with(mut stream: TcpStream, answer: impl FnOnce(&Got) -> (u16, Vec<u8>)) {
     stream.set_nonblocking(false).unwrap();
     let limit = Some(Duration::from_secs(5));
     stream.set_read_timeout(limit).unwrap();
@@ -374,7 +385,7 @@ pub fn serve(mut stream: TcpStream, door: &Mutex<Door>) {
             _ => return,
         }
     };
-    let (status, body) = door.lock().unwrap().answer(&got);
+    let (status, body) = answer(&got);
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n",
         body.len()

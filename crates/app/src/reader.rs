@@ -125,9 +125,29 @@ pub struct Book {
     pub characters: Vec<Character>,
 }
 
+/// How it stands with the person's game clients, as the reader counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub seen: u64,
+    pub read: u64,
+    pub unknown_build: u64,
+    /// Windows did not let the reader open them.
+    pub refused: u64,
+    /// Those of the ones it reads that run with administrator rights.
+    pub elevated: u64,
+    /// For how many of the ones it reads the server itself named the character
+    /// as the client's own.
+    pub own_message: u64,
+}
+
 /// An open connection to the reader.
 pub trait Reader {
     fn info(&mut self) -> Result<Info, ReaderError>;
+    /// What the reader counts. `None` when it does not say, or not in a way
+    /// that this program knows.
+    fn counts(&mut self) -> Result<Option<Counts>, ReaderError> {
+        Ok(None)
+    }
     fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError>;
     fn book(&mut self) -> Result<Book, ReaderError>;
     /// Has the reader drop a character and keep nothing of it from now on.
@@ -180,6 +200,10 @@ fn ask(pipe: &mut Pipe, request: &str) -> Result<Vec<u8>, ReaderError> {
 impl Reader for Pipe {
     fn info(&mut self) -> Result<Info, ReaderError> {
         read_info(&ask(self, "info")?)
+    }
+
+    fn counts(&mut self) -> Result<Option<Counts>, ReaderError> {
+        Ok(read_counts(&good(&ask(self, "info")?)?))
     }
 
     fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
@@ -248,6 +272,21 @@ fn read_info(bytes: &[u8]) -> Result<Info, ReaderError> {
             serial: serial(keys)?,
             rev: number(keys, "rev")?,
         })
+    })
+}
+
+/// The counts are for a person to see, and nothing is decided by them. So
+/// they may be missing.
+fn read_counts(keys: &Keys) -> Option<Counts> {
+    let counts = keys.get("game_clients")?.as_object()?;
+    let own = counts.get("own_message")?.as_array()?.iter();
+    Some(Counts {
+        seen: number(counts, "seen")?,
+        read: number(counts, "read")?,
+        unknown_build: number(counts, "unknown_build")?,
+        refused: number(counts, "refused")?,
+        elevated: number(counts, "elevated")?,
+        own_message: own.filter(|&seen| *seen == Value::Bool(true)).count() as u64,
     })
 }
 
@@ -386,6 +425,41 @@ mod tests {
         for odd in [&b""[..], b"[]", b"{", b"\xff", b"null"] {
             assert_eq!(read_info(odd), Err(ODD));
         }
+    }
+
+    #[test]
+    fn the_counts_may_be_missing() {
+        let counts = json!({"seen": 4, "read": 2, "unknown_build": 1, "refused": 1,
+            "elevated": 0, "own_message": [true, false], "stopped": 0});
+        let read = |counts: &Value| {
+            read_counts(
+                json!({"ok": true, "game_clients": counts})
+                    .as_object()
+                    .unwrap(),
+            )
+        };
+        let expected = Counts {
+            seen: 4,
+            read: 2,
+            unknown_build: 1,
+            refused: 1,
+            elevated: 0,
+            own_message: 1,
+        };
+        assert_eq!(read(&counts), Some(expected));
+        for key in [
+            "seen",
+            "read",
+            "unknown_build",
+            "refused",
+            "elevated",
+            "own_message",
+        ] {
+            let mut odd = counts.clone();
+            odd[key] = json!("1");
+            assert_eq!(read(&odd), None, "{key}");
+        }
+        assert_eq!(read_counts(&Keys::new()), None);
     }
 
     #[test]

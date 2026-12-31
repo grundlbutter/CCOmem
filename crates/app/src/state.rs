@@ -215,8 +215,11 @@ pub enum Choice {
 /// used to delete a key, so nothing else will do.
 fn is_key_name(name: &str) -> bool {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    name.strip_prefix(KEY_NAME_START)
-        .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(hex))
+    let own = name.strip_prefix(KEY_NAME_START);
+    // A development build may be given a key that a test made.
+    #[cfg(feature = "stand-in")]
+    let own = own.or(name.strip_prefix("ccomem-test-"));
+    own.is_some_and(|rest| rest.len() == 8 && rest.bytes().all(hex))
 }
 
 impl Link {

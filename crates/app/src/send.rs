@@ -528,7 +528,7 @@ impl<'a> Sender<'a> {
 
 /// How many seconds of the wait after the last batch are left. When the clock
 /// was set back since, nobody knows how many went by, and all of them count.
-fn left(last: &Last, now: u64) -> u64 {
+pub(crate) fn left(last: &Last, now: u64) -> u64 {
     last.wait.saturating_sub(now.saturating_sub(last.time))
 }
 

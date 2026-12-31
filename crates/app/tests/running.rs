@@ -5,10 +5,10 @@
 mod common;
 
 use ccomem_app::address::Address;
-use ccomem_app::commands::Command;
+use ccomem_app::commands::{self, Command};
 use ccomem_app::state::App;
 use ccomem_app::web::{Step, Web, WebError};
-use ccomem_win_user::ServiceState;
+use ccomem_win_user::{ServiceState, SetupStep};
 use common::pc::{hold_as_app, HaDoes, Pc, AWAY};
 use common::random_text;
 use serde_json::json;
@@ -193,7 +193,7 @@ fn a_site_that_hangs_holds_up_no_message() {
     outside.web = &site;
     pc.until.set(200);
     let home = pc.home();
-    assert!(ccomem_app::commands::run(Command::Run, &outside, &home));
+    assert!(commands::run(Command::Run, &outside, &home));
     // The site was tried at 0, and again a minute after that try was over.
     assert_eq!(*heard.borrow(), [1, 2]);
     let messages = pc.messages();
@@ -327,7 +327,7 @@ fn stop_with_nothing_running() {
     // Where there is no folder, none is made.
     let nowhere = std::env::temp_dir().join(format!("ccomem-test-{}", random_text()));
     let home = ccomem_app::state::Home::new(nowhere.clone());
-    let stopped = ccomem_app::commands::run(Command::Stop, &pc.outside(), &home);
+    let stopped = commands::run(Command::Stop, &pc.outside(), &home);
     assert!(stopped && !nowhere.exists());
 }
 
@@ -459,4 +459,86 @@ fn without_a_reader_nothing_is_started() {
         assert_eq!(pc.plays.borrow().service_starts, 0);
         assert!(pc.running.get() < Duration::from_secs(1));
     }
+}
+
+// ---- Setup, the overview and the status ----
+
+#[test]
+fn setup_does_what_setup_does() {
+    let steps = [
+        SetupStep::Install,
+        SetupStep::Uninstall,
+        SetupStep::RawOn,
+        SetupStep::RawOff,
+    ];
+    let pc = Pc::new();
+    // It is no business of the gate: the person may not have agreed yet.
+    pc.answer_notice(json!(null));
+    for (ended, status) in [(0, 0), (1, 1), (17, 17), (0xC000_0005, 1)] {
+        pc.plays.borrow_mut().setup = Some(ended);
+        for step in steps {
+            let command = Command::Setup(step);
+            assert_eq!(commands::status(command, &pc.outside(), &pc.home()), status);
+        }
+    }
+    assert_eq!(pc.plays.borrow().steps, steps.repeat(4));
+    assert!(pc.said.borrow().is_empty());
+    pc.plays.borrow_mut().setup = None;
+    assert!(!pc.command(Command::Setup(SetupStep::Install)));
+    let text = "CCOmem is not installed on this PC. Get ccomem-setup.exe from where you got \
+                this program, and start it from a new, empty folder.";
+    assert_eq!(*pc.said.borrow(), [text]);
+}
+
+#[test]
+fn the_overview_starts_nothing() {
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.plays.borrow_mut().service = ServiceState::Stopped;
+    pc.attended.set(true);
+    assert!(pc.command(Command::Overview));
+    let plays = pc.plays.borrow();
+    assert_eq!((plays.service_starts, plays.asked), (0, 0));
+    assert_eq!(pc.has.borrow().connects, 1);
+    let said = pc.said.borrow().join("\n");
+    assert!(said.contains("The reader starts when you ask."), "{said}");
+    assert!(said.contains("sent: 1, never sent: 0, waiting for your answer: not known"));
+    assert!(said.ends_with("Next: ccomem start"), "{said}");
+}
+
+#[test]
+fn status_shows_what_the_overview_shows() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    pc.at(60, |pc| {
+        assert!(pc.command(Command::Status));
+        assert_eq!(pc.said("Running: yes."), 1);
+    });
+    assert!(pc.run(100));
+    pc.said.borrow_mut().clear();
+    assert!(pc.command(Command::Status));
+    for text in [
+        "Installed: yes. The reader has no service: Windows asks each time.",
+        "Running: no.",
+        "Home Assistant: on. Last message: just now, it took the message.",
+        "Characters: sent: 1, never sent: 0, waiting for your answer: 0.",
+    ] {
+        assert_eq!(pc.said(text), 1, "{text}");
+    }
+}
+
+#[test]
+fn status_says_until_when_nothing_is_sent() {
+    let pc = Pc::new();
+    pc.door().standing["interval"] = json!(3600);
+    assert!(pc.run(10));
+    assert!(pc.command(Command::Status));
+    assert_eq!(pc.said("The site asked to wait."), 0);
+    let pc = Pc::new();
+    pc.door().standing["interval"] = json!(86_400);
+    assert!(pc.run(10));
+    assert!(pc.command(Command::Status));
+    // The batch went at 06:53 on the last day of 2026.
+    let text = "The site asked to wait. Nothing is sent before 2027-01-01 06:53 UTC.";
+    assert_eq!(pc.said(text), 1, "{:?}", pc.said.borrow());
 }

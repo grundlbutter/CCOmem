@@ -4,10 +4,12 @@
 use crate::batch::{self, BODY_MOST};
 use crate::ensure::{self, NoReader};
 use crate::gate;
+use crate::home_assistant;
 use crate::outside::{Heard, Outside};
+use crate::overview::{self, Characters, Facts};
 use crate::proto::shown;
 use crate::reader::{Book, Reader};
-use crate::send::{seconds, End};
+use crate::send::{left, seconds, End};
 use crate::state::{Choice, Home, Link, StateError};
 use ccomem_win_user::sha256;
 use std::time::Duration;
@@ -118,7 +120,7 @@ pub(crate) fn waiting_text(count: usize) -> String {
 }
 
 /// How long ago something was, in words.
-fn ago(now: u64, then: u64) -> String {
+pub(crate) fn ago(now: u64, then: u64) -> String {
     match now.saturating_sub(then) {
         0..120 => String::from("just now"),
         gone @ 120..7200 => format!("{} minutes ago", gone / 60),
@@ -126,6 +128,28 @@ fn ago(now: u64, then: u64) -> String {
         gone => format!("{} days ago", gone / 86400),
     }
 }
+
+/// A moment as a date and a time in UTC.
+fn moment(seconds: u64) -> String {
+    let (day, rest) = (seconds / 86400, seconds % 86400);
+    // The days are counted from 1 March of the year 0, so that a leap day is
+    // the last day of its year. 400 years always have 146,097 days.
+    let day = day + 719_468;
+    let (era, day) = (day / 146_097, day % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let (year, month) = match month {
+        0..10 => (era * 400 + year, month + 3),
+        _ => (era * 400 + year + 1, month - 9),
+    };
+    let (hour, minute) = (rest / 3600, rest % 3600 / 60);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// A wait of more than this many seconds is said to the person.
+const LONG_WAIT: u64 = 3600;
 
 /// What the kept word for the result of a batch means.
 fn result(word: &str) -> &'static str {
@@ -170,6 +194,16 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         }
     };
     let end = last.as_ref().and_then(End::kept);
+    let facts = Facts {
+        installed: outside.programs.reader_there(),
+        starts: overview::starts(outside),
+        agreed: gate::agreed(&store, site),
+        link: None,
+        running: home.running_app().is_some(),
+        home_assistant: home_assistant::target(home).map(|_| home.tried()),
+        now: seconds(outside),
+    };
+    say(facts.reader_line().to_owned());
     say(match &link {
         Some(link) if end.is_some() => format!(
             "Link: this PC was linked to the account {} at {} ({}).",
@@ -187,10 +221,11 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
     let mut whole = true;
     let asked = ask_reader(outside).and_then(|(mut reader, book)| {
         let clients = reader.clients().map_err(NoReader::Failed)?;
-        Ok((clients, book))
+        let counts = reader.counts().map_err(NoReader::Failed)?;
+        Ok((clients, counts, book))
     });
     let book = match asked {
-        Ok((clients, book)) => {
+        Ok((clients, counts, book)) => {
             let unknown = clients.iter().filter(|client| !client.known).count();
             let playing = clients
                 .iter()
@@ -206,6 +241,19 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
                      Nothing is read from them."
                 ));
             }
+            if let Some(counts) = counts {
+                say(format!(
+                    "The reader counts: seen: {}, read: {}, of an unknown build: {}, refused by \
+                     Windows: {}. Of those it reads: with administrator rights: {}, confirmed by \
+                     the server as your own character: {}.",
+                    counts.seen,
+                    counts.read,
+                    counts.unknown_build,
+                    counts.refused,
+                    counts.elevated,
+                    counts.own_message
+                ));
+            }
             Some(book)
         }
         Err(why) => {
@@ -217,6 +265,15 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             None
         }
     };
+    let known = book.as_ref().map(|book| {
+        let ids = book.characters.iter().map(|one| one.uid);
+        ids.collect::<Vec<u64>>()
+    });
+    say(facts.running_line().to_owned());
+    say(facts.home_assistant_line());
+    if let Some(link) = &link {
+        say(Characters::of(link, known.as_deref()).line());
+    }
     let (link, last) = match (link, last) {
         (Some(link), Some(last)) => (link, last),
         // A link whose last batch cannot be told is not in order.
@@ -230,6 +287,13 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             result(&last.result)
         ),
     });
+    let wait = left(&last, seconds(outside));
+    if end.is_none() && wait > LONG_WAIT {
+        let until = moment(seconds(outside).saturating_add(wait));
+        say(format!(
+            "The site asked to wait. Nothing is sent before {until}."
+        ));
+    }
     let Some(book) = book.filter(|_| end.is_none()) else {
         return whole;
     };
@@ -395,7 +459,24 @@ impl Asking<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::ago;
+    use super::{ago, moment};
+
+    #[test]
+    fn a_moment_is_said_as_a_date() {
+        for (seconds, text) in [
+            (0, "1970-01-01 00:00 UTC"),
+            (951_782_399, "2000-02-28 23:59 UTC"),
+            (951_782_400, "2000-02-29 00:00 UTC"),
+            (951_868_800, "2000-03-01 00:00 UTC"),
+            (1_735_689_599, "2024-12-31 23:59 UTC"),
+            (1_798_700_000, "2026-12-31 06:53 UTC"),
+            (4_107_542_400, "2100-03-01 00:00 UTC"),
+        ] {
+            assert_eq!(moment(seconds), text);
+        }
+        // The largest number that is ever kept is no trouble either.
+        assert!(moment(crate::proto::MAX_WHOLE).ends_with(" UTC"));
+    }
 
     #[test]
     fn a_time_is_said_in_words() {

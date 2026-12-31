@@ -27,6 +27,8 @@ mod programs;
 mod protect;
 mod random;
 mod service;
+#[cfg(feature = "stand-in")]
+mod stand_in;
 mod stop;
 
 pub use browser::open_browser;
@@ -41,6 +43,8 @@ pub use programs::{run_setup, start_in_background, start_reader_with_prompt, Lin
 pub use protect::{protect, unprotect};
 pub use random::random;
 pub use service::{service_state, start_service, starts_with_windows, ServiceState};
+#[cfg(feature = "stand-in")]
+pub use stand_in::StandInPipe;
 pub use stop::{listen_for_stop, stop_asked};
 
 use std::fmt;
