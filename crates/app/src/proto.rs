@@ -347,21 +347,37 @@ fn version(keys: &Keys, key: &str) -> Result<String, NotUnderstood> {
 
 /// The standing instructions of a good answer (PROTOCOL 6). Every one of
 /// them can only make the program send less.
+///
+/// The list `skip`, the token `resend` and the two versions are as long as
+/// the answer made them: the protocol names no limit for them, so this
+/// reader sets none. The code that uses an answer must limit each of them,
+/// as its field says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
     /// `false`: this PC is no longer linked, and the program stops sending.
     pub linked: bool,
     /// Seconds to wait between batches. Never below 60, whatever the answer said.
     pub interval: u64,
-    /// Ids of characters that must never be sent again.
+    /// Ids of characters that must never be sent again, as the answer gave
+    /// them: any number of ids, checked against nothing. The door may name
+    /// only characters of the batch it answers, and the program remembers a
+    /// skipped id for good. So the code that sent the batch must take only
+    /// ids that were in it, at most 64: without that, a door could make the
+    /// remembered list grow without end.
     pub skip: Vec<u64>,
     /// Whether the account allows sightings of other players at all.
     pub players: bool,
-    /// When this differs from the token seen last, the next batch is a full one.
+    /// When this differs from the token seen last, the next batch is a full
+    /// one. The token is text from outside, of any length and with any
+    /// character in it. It is there to be compared and kept, never to be
+    /// shown or logged, and the code that keeps it must limit its length.
     pub resend: String,
     /// The oldest version of the program that the service still takes.
+    /// Digits and dots only, but of any length.
     pub program_min: String,
-    /// The newest version of the program that there is.
+    /// The newest version of the program that there is. Digits and dots
+    /// only, so it is safe to show, but of any length: the code that shows
+    /// it must cut it.
     pub program_latest: String,
     /// The serial of the newest build-data file.
     pub builds_serial: u64,
@@ -696,6 +712,22 @@ mod tests {
     }
 
     #[test]
+    fn code_normal_never_skips_a_character() {
+        // Sixteen good characters and one that is not of the alphabet, at the
+        // start, in the middle and at the end. Were that one only dropped,
+        // a whole code would be left.
+        let good = "0123456789ABCDEF";
+        assert!(code_normal(good).is_some());
+        for foreign in ['U', 'u', '!', '_', '.', '+', '/', '=', '\0', '\u{e9}'] {
+            for place in [0, 8, 16] {
+                let mut text = String::from(good);
+                text.insert(place, foreign);
+                assert_eq!(code_normal(&text), None, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn signed_text_is_eight_lines() {
         let text = signed_text("GET", "h", "/p", "k", 1, 2, "b");
         assert_eq!(text, "ccomem-1\nGET\nh\n/p\nk\n1\n2\nb\n");
@@ -792,7 +824,9 @@ mod tests {
             "https://upload.example.com\\a",
             "https://upload.example.com%2e",
             "https://b\u{fc}cher.example.com",
-            "https://[::1]:8443",
+            "https://[example.com]",
+            "https://[example.com]:8443",
+            "https://[x:y]:8443",
         ];
         for address in refused {
             assert_eq!(upload_host(address), None, "{address:?}");

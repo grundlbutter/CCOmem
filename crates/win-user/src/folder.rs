@@ -54,6 +54,16 @@ mod tests {
     }
 
     #[test]
+    fn gives_the_folder_the_environment_names() {
+        // Windows fills this variable from the same folder when a person
+        // signs in, and a test run does not change it. So here the two must
+        // agree, although the program itself never trusts the variable.
+        let named = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let given = local_app_data().unwrap();
+        assert_eq!(given.canonicalize().unwrap(), named.canonicalize().unwrap());
+    }
+
+    #[test]
     fn gives_the_same_folder_every_time() {
         assert_eq!(local_app_data().unwrap(), local_app_data().unwrap());
     }
