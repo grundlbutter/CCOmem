@@ -1,8 +1,8 @@
 //! The crate as another crate uses it: through what it makes public, and nothing else.
 
 use ccomem_notice::{
-    needs_notice, notice, run_notice, stored_decision, whole_text, Answer, BadSite, ConsoleForm,
-    Decision, Notice, NoticeError, NoticeUi, Outcome, CONSENT_KEY, NOTICE_VERSION,
+    agreed_before, needs_notice, notice, run_notice, stored_decision, whole_text, Answer, BadSite,
+    ConsoleForm, Decision, Notice, NoticeError, NoticeUi, Outcome, CONSENT_KEY, NOTICE_VERSION,
 };
 use ccomem_ports::testkit::{FakeClock, FakeConsole, FakeStore};
 use ccomem_ports::Store;
@@ -108,6 +108,20 @@ fn the_console_form_can_stand_in() {
     let second = run_notice(&mut form, &mut store, &clock, "example.com");
     assert_eq!(second, Ok(Outcome::Agreed { share: false }));
     assert!(!needs_notice(stored_decision(&store).as_ref()));
+}
+
+/// A window made elsewhere can say the same two lines that the console form says first to a
+/// person who agreed before.
+#[test]
+fn a_window_can_say_what_the_form_says() {
+    let notice = notice("example.com").expect("a good name for a site");
+
+    for share_now in [false, true] {
+        let mut console = FakeConsole::new(&[]);
+        let _ = ConsoleForm::new(&mut console).show(&notice, share_now, true);
+
+        assert_eq!(console.said()[..2], agreed_before(share_now));
+    }
 }
 
 #[test]

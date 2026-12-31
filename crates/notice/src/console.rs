@@ -4,7 +4,7 @@ use ccomem_ports::Console;
 
 use crate::decision::Answer;
 use crate::run::NoticeUi;
-use crate::words::{whole_text, Notice};
+use crate::words::{agreed_before, whole_text, Notice};
 
 /// The widest line the form prints, in characters. A console is at least 80 wide.
 const WIDTH: usize = 78;
@@ -16,12 +16,6 @@ const SHARE_QUESTION: &str =
 
 /// The question in place of the two buttons. Enter cancels.
 const AGREE_QUESTION: &str = "Type agree to go on, or press Enter to cancel:";
-
-/// What the form says first to a person who agreed before.
-const AGREED_BEFORE_SHARING_ON: &str = "You agreed before. Sharing sightings is on.";
-const AGREED_BEFORE_SHARING_OFF: &str = "You agreed before. Sharing sightings is off.";
-const CANCEL_CHANGES_NOTHING: &str =
-    "Cancel changes nothing. To stop all sending, run: ccomem unlink";
 
 /// The notice at a console: the same words as in the window, then two questions in place of
 /// the box and the buttons.
@@ -45,12 +39,9 @@ impl NoticeUi for ConsoleForm<'_> {
     /// the answer is never `None`.
     fn show(&mut self, notice: &Notice, share_now: bool, again: bool) -> Option<Answer> {
         if again {
-            self.console.say(if share_now {
-                AGREED_BEFORE_SHARING_ON
-            } else {
-                AGREED_BEFORE_SHARING_OFF
-            });
-            self.console.say(CANCEL_CHANGES_NOTHING);
+            for line in agreed_before(share_now) {
+                self.console.say(line);
+            }
             self.console.say("");
         }
         self.console.say(&printed(notice));

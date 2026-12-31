@@ -1,0 +1,36 @@
+[package]
+name = "ccomem-win-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ccomem-notice = { path = "../notice" }
+
+# This brings `windows-targets` in. The lock file holds that crate at 0.53.2, because 0.53.5
+# asks for `windows-link`, which docs/DESIGN.md section 2.1 does not allow.
+# tests/lock_file.rs holds that.
+[dependencies.windows-sys]
+version = "0.60"
+features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+ccomem-ports = { path = "../ports", features = ["testkit"] }
+
+# One test makes a window station of its own. That call is in one more part of `windows-sys`.
+[dev-dependencies.windows-sys]
+version = "0.60"
+features = ["Win32_Security"]
+
+# The example has one small function of its own, and tests for it.
+[[example]]
+name = "notice"
+test = true

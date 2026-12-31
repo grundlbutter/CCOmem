@@ -21,4 +21,4 @@ mod arbitrary;
 pub use console::ConsoleForm;
 pub use decision::{needs_notice, stored_decision, Answer, Decision, CONSENT_KEY};
 pub use run::{run_notice, NoticeError, NoticeUi, Outcome};
-pub use words::{notice, whole_text, BadSite, Notice, NOTICE_VERSION};
+pub use words::{agreed_before, notice, whole_text, BadSite, Notice, NOTICE_VERSION};

@@ -1,4 +1,5 @@
-//! The words of the notice, as `docs/DESIGN.md` section 6 gives them.
+//! The words of the notice, as `docs/DESIGN.md` section 6 gives them, and the two lines for a
+//! person who looks at their choices again.
 
 use std::fmt;
 
@@ -113,9 +114,24 @@ pub fn whole_text(notice: &Notice) -> String {
     .join("\n\n")
 }
 
+/// What a person who agreed before is told first, when they look at their choices again: how
+/// their optional choice stands, and what Cancel does. Two lines, in this order.
+///
+/// `share_now` is the choice they made last.
+pub fn agreed_before(share_now: bool) -> [&'static str; 2] {
+    [
+        if share_now {
+            "You agreed before. Sharing sightings is on."
+        } else {
+            "You agreed before. Sharing sightings is off."
+        },
+        "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{notice, whole_text, BadSite, Notice, NOTICE_VERSION};
+    use super::{agreed_before, notice, whole_text, BadSite, Notice, NOTICE_VERSION};
 
     /// The whole notice for the site example.com, written out.
     ///
@@ -410,6 +426,40 @@ You can change these choices at any time with \"ccomem consent\".\n\
 
         for site in bad {
             assert_eq!(notice(site), Err(BadSite), "{site:?} was accepted");
+        }
+    }
+
+    /// A person who agreed before is told two things first: how their optional choice stands,
+    /// and what Cancel does and does not do.
+    #[test]
+    fn who_agreed_before_is_told_two_lines() {
+        assert_eq!(
+            agreed_before(true),
+            [
+                "You agreed before. Sharing sightings is on.",
+                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+            ]
+        );
+        assert_eq!(
+            agreed_before(false),
+            [
+                "You agreed before. Sharing sightings is off.",
+                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+            ]
+        );
+    }
+
+    /// Each of the two lines fits a console as it is, and neither names a site.
+    #[test]
+    fn the_two_lines_are_short_and_tidy() {
+        for share_now in [false, true] {
+            for line in agreed_before(share_now) {
+                assert!(!line.is_empty());
+                assert!(line.chars().count() <= 78, "{line:?}");
+                assert_eq!(line.trim(), line);
+                assert!(!line.contains('\n') && !line.contains("  "), "{line:?}");
+                assert!(!line.contains('{') && !line.contains('}'), "{line:?}");
+            }
         }
     }
 
