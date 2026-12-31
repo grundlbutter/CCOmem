@@ -8,12 +8,11 @@ use ccomem_win_read::{
     ACCESS_QUERY_AND_READ, GAME_CLIENT, MAX_READ,
 };
 use common::{
-    beside, debug_is_on, game, may_debug_programs, named, own_user, pattern, Protect, NO_SUCH_PID,
-    RIGHT_TO_ASK, RIGHT_TO_READ,
+    beside, debug_is_on, game, may_debug_programs, named, own_session, own_user, pattern, Protect,
+    NO_SUCH_PID, RIGHT_TO_ASK, RIGHT_TO_READ,
 };
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
 // The numbers Windows gives for a region that is in use, for a private one, for what may be
 // done with its bytes, and for "access denied".
@@ -29,15 +28,6 @@ const KIB: usize = 1024;
 
 fn listed(pid: u32) -> bool {
     clients().unwrap().iter().any(|found| found.pid == pid)
-}
-
-/// The Windows session this test runs in.
-fn own_session() -> u32 {
-    let mut session = 0;
-    // SAFETY: the call takes a number and a place for one number.
-    let asked = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
-    assert_ne!(asked, 0, "ask for the test's own session");
-    session
 }
 
 #[test]

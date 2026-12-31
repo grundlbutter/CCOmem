@@ -4,6 +4,8 @@
 // Each test file uses a part of this.
 #![allow(dead_code, unused_imports)]
 
+#[path = "../../../../tools/pipeclient/client.rs"]
+pub mod client;
 #[path = "../../../../tools/fakegame/driver.rs"]
 pub mod driver;
 
@@ -15,6 +17,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
 /// A process id that no process has: far above any that Windows gives out.
 pub const NO_SUCH_PID: u32 = 0xFFFF_FFFC;
@@ -90,6 +94,25 @@ pub fn whoami(what: &str) -> String {
         .expect("run whoami");
     assert!(output.status.success(), "whoami {what} failed");
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// How many handles this test program holds open right now.
+pub fn open_handles() -> u32 {
+    let mut count = 0;
+    // SAFETY: the first call only gives the fixed value that means "this process"; the
+    // second is given that and a place for one number.
+    let counted = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+    assert_ne!(counted, 0, "count the handles");
+    count
+}
+
+/// The Windows session this test runs in.
+pub fn own_session() -> u32 {
+    let mut session = 0;
+    // SAFETY: the call takes a number and a place for one number.
+    let asked = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    assert_ne!(asked, 0, "ask for the test's own session");
+    session
 }
 
 /// The security identifier of the user this test runs as, as `whoami` prints it.

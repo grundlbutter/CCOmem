@@ -48,9 +48,16 @@ fn no_other_right_is_named() {
             assert!(allowed.contains(&word), "{name} names {word}");
         }
         // Nor may another right be written as a number. Rights are written in base 16,
-        // and the only numbers in base 16 in the crate are the two sets themselves.
+        // and the only numbers in base 16 in the crate are the two sets themselves. The
+        // file of the pipe has one more, and that is no right on a process: it is what a
+        // signed-in user may do with a pipe, and tests/pipe.rs holds the text it stands in.
+        let numbers: &[&str] = if name == "pipe.rs" {
+            &["0x12008b"]
+        } else {
+            &["0x0410", "0x1010"]
+        };
         for word in words(&text).filter(|word| word.starts_with("0x")) {
-            assert!(["0x0410", "0x1010"].contains(&word), "{name} holds {word}");
+            assert!(numbers.contains(&word), "{name} holds {word}");
         }
     }
 }

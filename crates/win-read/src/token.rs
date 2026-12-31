@@ -1,5 +1,5 @@
-//! The access token of a process: which user it runs as, and whether with administrator
-//! rights. A token is opened with the one right to ask about it.
+//! An access token: which user a process runs as, and whether with administrator rights.
+//! A token is opened with the one right to ask about it.
 
 use crate::{last_error, Result};
 use std::mem::size_of;
@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TokenUser, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION,
     TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::Threading::OpenProcessToken;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenProcessToken, OpenThreadToken};
 
 /// An open access token. Closing happens when the value is dropped.
 pub(crate) struct Token(OwnedHandle);
@@ -33,6 +33,24 @@ impl Token {
         let opened = unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut handle) };
         if opened == 0 {
             return Err(last_error("OpenProcessToken"));
+        }
+        // SAFETY: Windows just gave out this handle and nothing else holds it, so this
+        // value alone closes it.
+        Ok(Token(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    /// Opens the token that this thread acts with at the moment. A thread has one of its
+    /// own only while it acts as somebody else, as it does for a moment to learn who is
+    /// calling on a pipe.
+    pub(crate) fn of_this_thread() -> Result<Token> {
+        let mut handle = null_mut();
+        // SAFETY: the first call takes nothing and gives a handle that always means this
+        // thread and is never closed. `handle` is a place for one handle. The 1 asks
+        // Windows to check the right to open the token against the program itself, and
+        // not against whom the thread acts as.
+        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut handle) };
+        if opened == 0 {
+            return Err(last_error("OpenThreadToken"));
         }
         // SAFETY: Windows just gave out this handle and nothing else holds it, so this
         // value alone closes it.

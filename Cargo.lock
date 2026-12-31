@@ -7,6 +7,14 @@ name = "ccomem-core"
 version = "0.1.0"
 
 [[package]]
+name = "ccomem-reader"
+version = "0.1.0"
+dependencies = [
+ "ccomem-win-read",
+ "windows-sys",
+]
+
+[[package]]
 name = "ccomem-win-read"
 version = "0.1.0"
 dependencies = [

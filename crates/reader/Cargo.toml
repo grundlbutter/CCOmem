@@ -1,0 +1,23 @@
+[package]
+name = "ccomem-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ccomem-win-read = { path = "../win-read" }
+
+# For tests only. One test counts the handles and the threads of its own process, and one
+# makes instances of a pipe. The library of this crate makes no Windows call.
+# crates/win-read says why the version is 0.60.
+[dev-dependencies.windows-sys]
+version = "0.60"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+]

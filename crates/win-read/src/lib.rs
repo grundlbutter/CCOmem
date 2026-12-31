@@ -4,6 +4,9 @@
 //! clients of the game, opens one with the two rights to ask about it and to read its
 //! memory, and reads. It has no call that writes to another process, starts a thread in
 //! one, copies a handle, or switches a privilege on.
+//!
+//! It also makes the local pipes through which other programs on the same PC ask for data,
+//! and learns from Windows who is calling on one.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
@@ -19,6 +22,7 @@
 
 mod game;
 mod own_process;
+mod pipe;
 mod token;
 
 pub use game::{
@@ -27,6 +31,10 @@ pub use game::{
 };
 pub use own_process::{
     is_elevated, is_local_system, keep_memory_out_of_reports, limit_library_search,
+};
+pub use pipe::{
+    Access, Caller, Connection, Kind, PipeError, PipeServer, StopFlag, MAX_ANSWER, MAX_CONNECTIONS,
+    MAX_REQUEST,
 };
 
 use std::fmt;

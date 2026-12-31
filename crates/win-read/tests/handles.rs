@@ -4,18 +4,7 @@
 mod common;
 
 use ccomem_win_read::{clients, GameProcess, OpenError};
-use common::{beside, game, named, StandIn, NO_SUCH_PID, RIGHT_TO_READ};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-
-/// How many handles this test program holds open right now.
-fn open_handles() -> u32 {
-    let mut count = 0;
-    // SAFETY: the first call only gives the fixed value that means "this process"; the
-    // second is given that and a place for one number.
-    let counted = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
-    assert_ne!(counted, 0, "count the handles");
-    count
-}
+use common::{beside, game, named, open_handles, StandIn, NO_SUCH_PID, RIGHT_TO_READ};
 
 /// The stand-ins of one round, and for two of them a number beside their process id.
 struct Cast {
