@@ -6,11 +6,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod builds;
 pub mod frames;
 mod gbk;
+pub mod hero;
+pub mod items;
+pub mod json;
+pub mod look;
 pub mod mem;
 pub mod pb;
 pub mod ring;
+pub mod source;
 
 /// The version of this crate, as the workspace manifest declares it.
 pub fn version() -> &'static str {
@@ -22,7 +28,7 @@ mod tests {
     use super::version;
 
     #[test]
-    fn version_is_the_one_the_workspace_declares() {
+    fn the_version_is_the_declared_one() {
         // The workspace manifest sits three folders above this file.
         let manifest = include_str!("../../../Cargo.toml");
         let declared = manifest
