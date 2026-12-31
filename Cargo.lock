@@ -7,6 +7,14 @@ name = "ccomem-core"
 version = "0.1.0"
 
 [[package]]
+name = "ccomem-ha"
+version = "0.1.0"
+dependencies = [
+ "ccomem-ports",
+ "serde_json",
+]
+
+[[package]]
 name = "ccomem-notice"
 version = "0.1.0"
 dependencies = [

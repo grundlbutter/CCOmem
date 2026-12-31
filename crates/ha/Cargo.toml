@@ -1,0 +1,12 @@
+[package]
+name = "ccomem-ha"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ccomem-ports = { path = "../ports", features = ["testkit"] }
