@@ -46,7 +46,8 @@ also in the background, your game is read whenever it runs.
   all your characters, who is online, and your totals. In your own network this may travel without
   encryption.
 - **Nowhere else.** CCOmem has no usage statistics, reports no errors to anybody, and does not look for
-  updates by itself.
+  updates by itself. If one of its programs crashes, Windows itself may send a report to Microsoft when the
+  PC's settings say so. Each program asks Windows to leave its working memory (the heap) out of such a report.
 
 ## Who can see what was sent
 

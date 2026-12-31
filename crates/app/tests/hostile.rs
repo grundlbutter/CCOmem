@@ -5,7 +5,11 @@
 mod common;
 
 use ccomem_app::state::{App, Home};
+#[cfg(not(feature = "stand-in"))]
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(not(feature = "stand-in"))]
+use std::process::Command;
 
 /// A folder of one test, removed when the test ends.
 struct Folder(PathBuf);
@@ -111,6 +115,32 @@ fn an_editors_mark_does_not_break_settings() {
     std::fs::write(folder.0.join("settings.json"), text).unwrap();
     let label = folder.home().settings().map(|kept| kept.label().to_owned());
     assert_eq!(label.as_deref(), Ok("Desk"));
+}
+
+/// Both programs, built the way a release is, ask Windows to leave their
+/// memory out of a report about a crash. A debug build would not do here: it
+/// also holds the names of calls that nothing makes.
+#[cfg(not(feature = "stand-in"))]
+#[test]
+fn both_programs_keep_memory_out_of_reports() {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-check");
+    let built = Command::new(std::env::var_os("CARGO").expect("Cargo runs the tests"))
+        .args(["build", "--release", "--locked", "--offline", "--jobs", "4"])
+        .args(["--package", "ccomem-app", "--bins", "--target-dir"])
+        .arg(&target)
+        // Not a folder for one machine kind only, whatever the outer build was asked for.
+        .env_remove("CARGO_BUILD_TARGET")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{said}");
+    for program in ["ccomem.exe", "ccomemw.exe"] {
+        let file = std::fs::read(target.join("release").join(program)).unwrap();
+        let name = b"WerSetFlags\0";
+        let found = file.windows(name.len()).any(|part| part == name);
+        assert!(found, "{program}");
+    }
 }
 
 /// The build that people get knows nothing of the other one's options.

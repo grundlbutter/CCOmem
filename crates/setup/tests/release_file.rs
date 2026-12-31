@@ -381,6 +381,17 @@ fn it_names_no_network_library() {
     assert!(file.holds("kernel32"));
 }
 
+/// The program asks Windows to leave its memory out of a report about a crash.
+#[test]
+fn it_asks_for_no_memory_in_error_reports() {
+    let libraries = release_file().libraries();
+    let asks = |taken: &Vec<String>| taken.iter().any(|name| name == "WerSetFlags");
+    assert!(
+        libraries.iter().any(|(_, taken)| asks(taken)),
+        "{libraries:?}"
+    );
+}
+
 /// The paths of the PC that this test runs on, which is the PC that built the file: the
 /// workspace, cargo's home, the home of the toolchains, and the home of the person.
 fn paths_of_this_pc() -> Vec<String> {

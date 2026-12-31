@@ -79,8 +79,9 @@ that the code does the right thing.
 with `test result: ok`. `--locked` makes Cargo use exactly the versions of the dependencies that `Cargo.lock`
 names, and stop if that file would have to change. The tests prove what they test, and they test against
 stand-ins, not against the game (section 3). Some look at the built files themselves: that the reader and
-the setup program import no network library, and hold no path of the PC they were built on. For that, the
-tests build those programs once more the way a release is built, so the first run takes some minutes longer.
+the setup program import no network library, and hold no path of the PC they were built on, and that all the
+programs ask Windows to leave their memory out of its error reports. For that, the tests build the programs
+once more the way a release is built, so the first run takes some minutes longer.
 What no test can prove: that the places in the game's memory, which are compiled in for each game build, are
 right. No test starts the game.
 

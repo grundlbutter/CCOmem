@@ -37,7 +37,7 @@ pub use folder::{local_app_data, program_files};
 pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
-pub use own_process::{is_elevated, limit_library_search};
+pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use programs::{run_setup, start_in_background, start_reader_with_prompt, Line, SetupStep};
 pub use protect::{protect, unprotect};

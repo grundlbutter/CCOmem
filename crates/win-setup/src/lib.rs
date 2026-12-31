@@ -44,7 +44,7 @@ pub use files::{
 pub use known::{
     local_app_data_folder, own_file, program_data_folder, program_folder, system_folder,
 };
-pub use own_process::{is_elevated, limit_library_search};
+pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 pub use programs::{start_program, Started, Window};
 pub use registry::{
     has_uninstall_entry, remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry,

@@ -7,12 +7,13 @@ use std::ptr::{from_mut, null_mut};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
+use windows_sys::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::{last_error, Result};
+use crate::{last_error, Result, WinError};
 
 /// Tells Windows to load libraries for this program from the system folder only, and not
 /// from the folder the program is in or the one it was started in. The setup program calls
@@ -22,6 +23,22 @@ pub fn limit_library_search() -> Result<()> {
     let set = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if set == 0 {
         return Err(last_error("SetDefaultDllDirectories"));
+    }
+    Ok(())
+}
+
+/// Asks Windows' error reporting to leave this program's heap memory out of the report it may
+/// make when the program fails. That is where the setup program holds what it read from the
+/// person's settings.
+pub fn keep_memory_out_of_reports() -> Result<()> {
+    // SAFETY: the call takes one number and no memory.
+    let result = unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) };
+    // Windows answers this call with a number that is negative when it failed.
+    if result < 0 {
+        return Err(WinError {
+            call: "WerSetFlags",
+            code: result as u32,
+        });
     }
     Ok(())
 }

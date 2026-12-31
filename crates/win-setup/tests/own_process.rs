@@ -8,9 +8,11 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use ccomem_win_setup::{is_elevated, limit_library_search};
+use ccomem_win_setup::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 use windows_sys::Win32::Foundation::FreeLibrary;
+use windows_sys::Win32::System::ErrorReporting::{WerGetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// Windows' system folder, where its own programs and libraries are.
 fn system_folder() -> PathBuf {
@@ -41,6 +43,20 @@ fn elevated_is_what_whoami_says() {
     let high = groups.contains("S-1-16-12288") || groups.contains("S-1-16-16384");
 
     assert_eq!(is_elevated(), Ok(high));
+}
+
+#[test]
+fn memory_is_kept_out_of_reports() {
+    assert_eq!(keep_memory_out_of_reports(), Ok(()));
+
+    let mut flags = 0;
+    // SAFETY: the first call only gives the fixed value that means "this process", and `flags`
+    // is a place for one number.
+    let told = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) };
+    assert_eq!(told, 0, "ask for the settings");
+    assert_ne!(flags & WER_FAULT_REPORTING_FLAG_NOHEAP, 0);
+    // Asking twice is fine.
+    assert_eq!(keep_memory_out_of_reports(), Ok(()));
 }
 
 /// Whether Windows finds and loads a library that is asked for by its bare file name.

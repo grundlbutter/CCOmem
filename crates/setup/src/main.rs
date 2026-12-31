@@ -34,7 +34,7 @@ use ccomem_setup::plan::Facts;
 use ccomem_setup::status::Status;
 use ccomem_setup::wiring;
 use ccomem_setup::words::parse_os;
-use ccomem_win_setup::{attach_parent_console, limit_library_search};
+use ccomem_win_setup::{attach_parent_console, keep_memory_out_of_reports, limit_library_search};
 
 fn main() -> ExitCode {
     // First of all, before any other call: Windows loads libraries for this program from
@@ -42,6 +42,8 @@ fn main() -> ExitCode {
     if limit_library_search().is_err() {
         return ExitCode::from(Status::Cancelled.code());
     }
+    // Before the program holds anything of a person. If Windows refuses, the program goes on.
+    let _ = keep_memory_out_of_reports();
 
     let words = parse_os(std::env::args_os().skip(1));
     let answer = answer(words, carried(), &ThisPc);

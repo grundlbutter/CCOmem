@@ -118,6 +118,9 @@ fn start(
 ) -> ExitCode {
     // Before anything else, for it decides where Windows takes libraries from.
     let limited = ccomem_win_user::limit_library_search();
+    // And before the program holds anything of a person. Without it the program does its
+    // work all the same.
+    let _a_report_may_hold_more = ccomem_win_user::keep_memory_out_of_reports();
     if let Some(what) = crate::DEVELOPMENT {
         console.say(what);
     }
