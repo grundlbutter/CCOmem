@@ -275,8 +275,8 @@ fn holds(bytes: &[u8], text: &str) -> bool {
     find(bytes, text.as_bytes()).is_some() || find(bytes, &wide).is_some()
 }
 
-/// Whether `bytes` hold this path, whichever of its slashes are written which way. One path can
-/// have both kinds: cargo takes the name of a folder as it was given and goes on with `\`.
+/// Whether `bytes` hold this path, whichever of its slashes are written which way. A folder
+/// that was named to cargo with `/` comes to this test with `/`, and into the file with `\`.
 fn holds_path(bytes: &[u8], path: &str) -> bool {
     let one_kind: Vec<u8> = bytes
         .iter()
@@ -346,7 +346,7 @@ fn the_search_finds_both_ways_of_writing() {
 
 /// A path is found whichever way each of its slashes is written, there and here.
 #[test]
-fn the_search_finds_a_path_with_either_slash() {
+fn a_path_is_found_with_either_slash() {
     let wide: Vec<u8> = r"X:/made-up\folder"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)

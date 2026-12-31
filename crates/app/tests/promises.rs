@@ -162,7 +162,7 @@ fn one_module_opens_connections() {
 /// two other places ask for less, and neither can read. The stand-in game and the tests are not
 /// looked at here.
 #[test]
-fn a_process_is_opened_to_read_in_one_place() {
+fn a_process_is_read_in_one_place() {
     let mut calls = Vec::new();
     for (path, text) in sources() {
         let lines = text.lines().map(str::trim);
@@ -209,7 +209,7 @@ fn a_process_is_opened_to_read_in_one_place() {
 
 /// docs/WHAT-IT-SENDS.md: neither name is ever sent. No program even asks for one.
 #[test]
-fn nobody_asks_for_the_name_of_the_pc_or_the_person() {
+fn nobody_asks_for_a_name() {
     let names = [
         "GetComputerNameA",
         "GetComputerNameW",

@@ -122,7 +122,7 @@ fn an_editors_mark_does_not_break_settings() {
 /// also holds the names of calls that nothing makes.
 #[cfg(not(feature = "stand-in"))]
 #[test]
-fn both_programs_keep_memory_out_of_reports() {
+fn both_keep_memory_out_of_reports() {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-check");
     let built = Command::new(std::env::var_os("CARGO").expect("Cargo runs the tests"))
         .args(["build", "--release", "--locked", "--offline", "--jobs", "4"])
