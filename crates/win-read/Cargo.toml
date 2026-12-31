@@ -1,0 +1,38 @@
+[package]
+name = "ccomem-win-read"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# This brings in `windows-targets`. The lock file holds that crate at 0.53.2: its later
+# versions ask for `windows-link`, which the project's toolchain does not build.
+# tests/lock_file.rs holds that.
+[dependencies.windows-sys]
+version = "0.60"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+]
+
+# The stand-in game that this crate's tests start instead of the real game. Its source is
+# shared: see the top of tools/fakegame/main.rs for why it is built here.
+[[bin]]
+name = "win-read-fakegame"
+path = "../../tools/fakegame/main.rs"
