@@ -11,7 +11,13 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+pub mod commands;
+pub mod door;
+pub mod link;
+pub mod listener;
+pub mod outside;
 pub mod proto;
+pub mod state;
 pub mod web;
 
 /// The version of the program, as the workspace manifest declares it.

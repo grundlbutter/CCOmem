@@ -10,12 +10,14 @@ use std::collections::HashSet;
 const GOOD: &str = r#"{"ok":true,"linked":true,"interval":60,"skip":[101,102],"players":false,
     "resend":"r-1","program":{"min":"0.1.0","latest":"0.2.0"},"builds":{"serial":3}}"#;
 
-/// The nine refusals of PROTOCOL 6, each with its status.
-const REFUSALS: [(u16, &str); 9] = [
+/// The eleven refusals of PROTOCOL 6, each with its status.
+const REFUSALS: [(u16, &str); 11] = [
     (
         400,
         r#"{"ok":false,"error":"bad-request","field":"characters"}"#,
     ),
+    (400, r#"{"ok":false,"error":"time"}"#),
+    (403, r#"{"ok":false,"error":"not-seen"}"#),
     (401, r#"{"ok":false,"error":"clock","now":1798700000}"#),
     (401, r#"{"ok":false,"error":"signature"}"#),
     (401, r#"{"ok":false,"error":"unknown-key"}"#),
@@ -217,7 +219,7 @@ fn no_body_makes_a_reader_panic() {
         let statuses = [
             own_status,
             200,
-            REFUSALS[dice.below(9)].0,
+            REFUSALS[dice.below(REFUSALS.len())].0,
             dice.roll() as u16,
         ];
         let read =
@@ -237,6 +239,8 @@ fn no_body_makes_a_reader_panic() {
                     read.skip.iter().all(|&id| id <= MAX_WHOLE),
                     "case {case}: {shown}"
                 );
+                assert!(read.skip.len() <= 64, "case {case}: {shown}");
+                assert!(read.resend.len() <= 64, "case {case}: {shown}");
                 assert!(read.builds_serial <= MAX_WHOLE, "case {case}: {shown}");
                 // No version is below 0, so this holds for dotted versions only.
                 assert!(
@@ -260,9 +264,8 @@ fn no_body_makes_a_reader_panic() {
             assert_eq!(read.status(), *status, "case {case}: {shown}");
             match read {
                 Refusal::BadRequest { field } => {
-                    let safe = |c: char| c.is_ascii_alphanumeric() || "_.:-[]?".contains(c);
-                    assert!(field.chars().count() <= 100, "case {case}: {shown}");
-                    assert!(field.chars().all(safe), "case {case}: {shown}");
+                    let known = ["characters", "(another field)"];
+                    assert!(known.contains(field), "case {case}: {shown}");
                 }
                 Refusal::Clock { now } => assert!(*now <= MAX_WHOLE, "case {case}: {shown}"),
                 Refusal::SlowDown { retry_after } => assert!(*retry_after <= MAX_WHOLE),

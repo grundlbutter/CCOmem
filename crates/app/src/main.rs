@@ -1,15 +1,48 @@
-//! `ccomem`, the program a person runs. For now it only says which version
-//! it is.
+//! `ccomem`, the program a person runs. It only puts the real things of this
+//! PC and the library together.
 
 #![forbid(unsafe_code)]
 
-use std::io::Write;
+use ccomem_app::commands::{parse, run};
+use ccomem_app::outside::{
+    Console, Outside, PcClock, Terminal, UsualBrowser, WindowsKeys, WindowsRandom,
+};
+use ccomem_app::state::Home;
+use ccomem_app::web::WinHttp;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // `println!` would end the program with a panic when nobody reads the output.
-    match writeln!(std::io::stdout(), "CCOmem {}", ccomem_app::version()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    let console = Terminal::default();
+    let words: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let command = match parse(&words) {
+        Ok(command) => command,
+        Err(error) => {
+            console.say(&error.to_string());
+            return ExitCode::from(2);
+        }
+    };
+    let home = match ccomem_win_user::local_app_data() {
+        Ok(folder) => Home::new(folder.join("CCOmem")),
+        Err(error) => {
+            console.say(&format!("Your own folder could not be found: {error}."));
+            return ExitCode::FAILURE;
+        }
+    };
+    let outside = Outside {
+        web: &WinHttp,
+        clock: &PcClock::start(),
+        console: &console,
+        keys: &WindowsKeys,
+        browser: &UsualBrowser,
+        random: &WindowsRandom,
+    };
+    if run(command, &outside, &home) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

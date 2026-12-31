@@ -17,7 +17,7 @@
 
 use crate::proto;
 use std::fmt;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// Why a text is not an address the app may talk to. It says which rule the
 /// text broke, and holds nothing of the text itself.
@@ -44,6 +44,8 @@ pub enum AddressError {
     /// A path where none is allowed, or one that is not plain parts with a
     /// slash before each.
     Path,
+    /// An upload door whose host is neither the site's host nor a name under it.
+    OtherHost,
 }
 
 impl fmt::Display for AddressError {
@@ -63,6 +65,9 @@ impl fmt::Display for AddressError {
             AddressError::Query => "an address holds no question mark and nothing after one",
             AddressError::Fragment => "an address holds no # and nothing after one",
             AddressError::Path => "the address holds a path that is not allowed there",
+            AddressError::OtherHost => {
+                "the host of the upload address is neither the site's host nor a name under it"
+            }
         })
     }
 }
@@ -82,6 +87,19 @@ impl Origin {
     /// that are taken for it.
     fn on_this_pc(&self) -> bool {
         matches!(self.host.as_str(), "127.0.0.1" | "[::1]" | "localhost")
+    }
+
+    /// Whether the host is the host of `site` or a name under it. Hosts are
+    /// kept in lower case, and one with a dot at its end is no host here. An
+    /// IP address has no names under it.
+    fn belongs_to(&self, site: &Origin) -> bool {
+        let address = site.host.starts_with('[') || site.host.parse::<Ipv4Addr>().is_ok();
+        let under = || {
+            self.host
+                .strip_suffix(site.host.as_str())
+                .is_some_and(|front| front.ends_with('.'))
+        };
+        self.host == site.host || (!address && under())
     }
 }
 
@@ -235,6 +253,30 @@ impl Site {
     pub fn at(&self, path: &str) -> Result<Address, AddressError> {
         address(&self.origin, &self.path, path)
     }
+
+    /// The page where the person approves the link of this PC
+    /// (PROTOCOL 3.2).
+    pub fn link_page(&self, key_id: &str, state: &str, port: u16, path: &str, label: &str) -> Page {
+        let site = self.to_string();
+        Page(proto::link_address(&site, key_id, state, port, path, label))
+    }
+
+    /// The page of the way back (PROTOCOL 3.8).
+    pub fn back_page(&self, key_id: &str, back: &str) -> Page {
+        Page(proto::back_address(&self.to_string(), key_id, back))
+    }
+}
+
+/// A page of a site, for the person's browser. A [`Site`] makes it and
+/// nothing else does, so no address that an answer names is ever opened.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Page(String);
+
+impl Page {
+    /// The whole address, with what stands after the `#`.
+    pub fn address(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Display for Site {
@@ -301,16 +343,16 @@ impl fmt::Display for Door {
 
 /// Reads the address of an upload door, as `site` named it.
 ///
-/// It must be `https://`, with no path, no query and no user part. A door
-/// on this PC itself may be `http://`, but only for a site that is on this
-/// PC as well: a site out on the internet cannot send uploads to a plain
-/// door.
+/// It must be `https://`, with no path, no query and no user part, and its
+/// host must be the site's host or a name under it. A door on this PC itself
+/// may be `http://`, but only for a site that is on this PC as well.
 pub fn upload_address(text: &str, site: &Site) -> Result<Door, AddressError> {
     let (origin, rest) = origin(text)?;
     if !origin.secure && !site.origin.on_this_pc() {
         return Err(AddressError::Http);
     }
     match rest.bytes().next() {
+        None if !origin.belongs_to(&site.origin) => Err(AddressError::OtherHost),
         None => Ok(Door { origin }),
         Some(b'?') => Err(AddressError::Query),
         Some(b'#') => Err(AddressError::Fragment),
@@ -326,6 +368,11 @@ mod tests {
     /// A site out on the internet, and one that is developed on this PC.
     fn a_site() -> Site {
         site_address("https://example.com").unwrap()
+    }
+
+    /// The site at the same host as a door.
+    fn site_of(door: &str) -> Site {
+        site_address(door).unwrap()
     }
 
     fn a_site_on_this_pc() -> Site {
@@ -648,14 +695,52 @@ mod tests {
             ("https://[::1]", "https://[::1]", "[::1]"),
             ("https://localhost", "https://localhost", "localhost"),
         ];
-        // An https door is taken from every site.
-        for site in [a_site(), a_site_on_this_pc()] {
-            for (named, kept, host_line) in cases {
-                let door = upload_address(named, &site).unwrap_or_else(|e| panic!("{named}: {e}"));
-                assert_eq!(door.to_string(), kept, "{named}");
-                assert_eq!(door.host_line(), host_line, "{named}");
-                assert_eq!(upload_address(kept, &site), Ok(door), "{named}");
-            }
+        for (named, kept, host_line) in cases {
+            let site = site_of(named);
+            let door = upload_address(named, &site).unwrap_or_else(|e| panic!("{named}: {e}"));
+            assert_eq!(door.to_string(), kept, "{named}");
+            assert_eq!(door.host_line(), host_line, "{named}");
+            assert_eq!(upload_address(kept, &site), Ok(door), "{named}");
+        }
+    }
+
+    #[test]
+    fn a_door_is_at_the_sites_host_or_under_it() {
+        // The site, and doors that belong to it.
+        let taken = [
+            ("https://example.com", "https://example.com"),
+            ("https://example.com", "https://example.com:8443"),
+            ("https://example.com:8443", "https://example.com"),
+            ("https://example.com/cco", "https://up.example.com"),
+            ("https://EXAMPLE.com", "https://a.b.UP.example.COM"),
+            ("https://localhost", "https://up.localhost"),
+            ("https://127.0.0.1", "https://127.0.0.1:8443"),
+        ];
+        for (site, door) in taken {
+            let read = upload_address(door, &site_address(site).unwrap());
+            assert!(read.is_ok(), "{door} for {site}: {read:?}");
+        }
+        let refused = [
+            ("https://up.example.com", "https://evilup.example.com"),
+            (
+                "https://up.example.com",
+                "https://up.example.com.example.com",
+            ),
+            ("https://up.example.com", "https://example.com"),
+            ("https://up.example.com", "https://down.example.com"),
+            ("https://example.com", "https://127.0.0.1"),
+            ("https://127.0.0.1", "https://up.127.0.0.1"),
+            ("https://127.0.0.1", "https://localhost"),
+            ("https://[::1]", "https://localhost"),
+        ];
+        for (site, door) in refused {
+            let read = upload_address(door, &site_address(site).unwrap());
+            assert_eq!(read, Err(AddressError::OtherHost), "{door} for {site}");
+        }
+        // One dot at the end would name the same host in a second writing.
+        for door in ["https://example.com.", "https://up.example.com.:8443"] {
+            let read = upload_address(door, &a_site());
+            assert_eq!(read, Err(AddressError::Host), "{door}");
         }
     }
 
@@ -689,7 +774,12 @@ mod tests {
         for site in on_this_pc {
             let site = site_address(site).unwrap();
             for (named, kept, host_line) in doors {
-                let door = upload_address(named, &site).unwrap_or_else(|e| panic!("{named}: {e}"));
+                let read = upload_address(named, &site);
+                if site_of(named).origin.host != site.origin.host {
+                    assert_eq!(read, Err(AddressError::OtherHost), "{named} for {site}");
+                    continue;
+                }
+                let door = read.unwrap_or_else(|e| panic!("{named}: {e}"));
                 assert_eq!(door.to_string(), kept, "{named} for {site}");
                 assert_eq!(door.host_line(), host_line, "{named} for {site}");
             }
@@ -762,7 +852,8 @@ mod tests {
             vectors["host_with_port"]["host"].as_str().unwrap(),
         ];
         for host in fixed {
-            let door = upload_address(&format!("https://{host}"), &a_site()).unwrap();
+            let named = format!("https://{host}");
+            let door = upload_address(&named, &site_of(&named)).unwrap();
             assert_eq!(door.host_line(), host);
         }
         // The older function reads a text and gives the same line.
@@ -777,7 +868,7 @@ mod tests {
             "https://xn--bcher-kva.example.com",
         ];
         for text in named {
-            let door = upload_address(text, &a_site()).unwrap();
+            let door = upload_address(text, &site_of(text)).unwrap();
             assert_eq!(proto::upload_host(text), Some(door.host_line()), "{text}");
             let kept = door.to_string();
             assert_eq!(proto::upload_host(&kept), Some(door.host_line()), "{text}");
@@ -918,6 +1009,10 @@ mod tests {
             (
                 AddressError::Path,
                 "the address holds a path that is not allowed there",
+            ),
+            (
+                AddressError::OtherHost,
+                "the host of the upload address is neither the site's host nor a name under it",
             ),
         ];
         for (error, text) in texts {

@@ -1,8 +1,9 @@
 //! The Windows calls of the CCOmem app, each behind a safe function: hashing,
 //! random bytes, the key of a PC, protected storage, the person's own folder
-//! for application data, and requests over HTTPS.
+//! for application data, requests over HTTPS, and opening their browser.
 //!
-//! Nothing here needs administrator rights, and nothing here opens a window.
+//! Nothing here needs administrator rights, and no window opens but
+//! the browser that [`open_browser`] is asked for.
 //! The return value of every call is checked. A call that Windows refuses
 //! becomes an [`Error`] that names the call and carries the code Windows gave.
 //! No error holds any of the data that was passed in.
@@ -10,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+mod browser;
 mod folder;
 mod hash;
 mod http;
@@ -17,6 +19,7 @@ mod key;
 mod protect;
 mod random;
 
+pub use browser::open_browser;
 pub use folder::local_app_data;
 pub use hash::sha256;
 pub use http::{request, Address, HttpError, Limits, Response, Step};

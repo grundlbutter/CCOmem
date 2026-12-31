@@ -1,0 +1,546 @@
+//! Linking this PC to an account on a site, and unlinking it (PROTOCOL 3).
+//!
+//! The order of things is what makes a link safe, so it is all in one place
+//! here: nothing is asked of the person before the browser was sent back to
+//! the site, nothing but the requests of a link is sent before their yes,
+//! and a link that is not finished leaves no key and no file behind.
+
+use crate::address::{upload_address, AddressError, Door, Site};
+use crate::door::{DoorError, NextNumber, SignedDoor};
+use crate::listener::{Answer, Limits, Listener};
+use crate::outside::{Heard, Outside, PcKey};
+use crate::proto::{self, Refusal, Standing};
+use crate::state::{Home, Link, StateError, KEY_NAME_START};
+use crate::web::WebError;
+use ccomem_win_user::{sha256, Error};
+use std::fmt;
+use std::time::Duration;
+
+/// How long the hand-over from the browser is waited for.
+const HAND_OVER: Duration = Duration::from_secs(5 * 60);
+
+/// How long nothing must reach the listener before a code may be pasted.
+const QUIET: Duration = Duration::from_secs(60);
+
+/// How long one look for the hand-over or for a typed line takes.
+const LOOK: Duration = Duration::from_millis(200);
+
+/// How long the person has to answer the question.
+const ANSWER: Duration = Duration::from_secs(10 * 60);
+
+/// How long the site is asked whether the browser came back.
+const SEEN: Duration = Duration::from_secs(2 * 60);
+
+/// The time between two such requests.
+const SEEN_AGAIN: Duration = Duration::from_secs(2);
+
+/// How long lines that were typed too early are looked for.
+const EARLY: Duration = Duration::from_millis(100);
+
+/// The most such lines that are dropped.
+const EARLY_MOST: usize = 1000;
+
+/// Why this PC was not linked. The texts are fixed words, whole numbers and
+/// nothing of what an answer said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotLinked {
+    /// This PC has a link.
+    Already,
+    /// A file of the program could not be used.
+    State(StateError),
+    /// The site did not answer.
+    NoSite(WebError),
+    /// What answered is no site that this program can link to.
+    NotASite,
+    /// The site named an upload address that is not allowed.
+    Upload(AddressError),
+    /// Windows refused something: a key, a hash or random bytes.
+    Windows(Error),
+    /// The program could not listen for the browser.
+    NoListener,
+    /// No code came within five minutes.
+    NoCode,
+    /// The code could not be redeemed, for want of an answer.
+    Door(DoorError),
+    /// The site refused a request of the link.
+    Refused(Refusal),
+    /// The site gave an answer that the protocol does not know.
+    NotUnderstood,
+    /// The browser could not be sent back to the site.
+    NoBrowser,
+    /// The person said no.
+    No,
+    /// The person gave no answer.
+    NoAnswer,
+    /// The browser did not come back signed in to the right account.
+    NotSeen,
+}
+
+impl fmt::Display for NotLinked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotLinked::Already => {
+                return f.write_str("This PC is linked already. Unlink it first: ccomem unlink")
+            }
+            NotLinked::NotSeen => {
+                return f.write_str(
+                    "This PC was NOT linked: the browser did not come back signed in to the \
+                     account that approved it.",
+                )
+            }
+            _ => f.write_str("This PC was NOT linked: ")?,
+        }
+        match self {
+            NotLinked::Already | NotLinked::NotSeen => Ok(()),
+            NotLinked::State(error) => write!(f, "{error}."),
+            NotLinked::NoSite(error) => write!(f, "the site could not be reached. {error}."),
+            NotLinked::NotASite => {
+                f.write_str("the site did not answer the way a site for this program does.")
+            }
+            NotLinked::Upload(error) => {
+                write!(
+                    f,
+                    "the site names an upload address that is not allowed: {error}."
+                )
+            }
+            NotLinked::Windows(error) => write!(f, "{error}."),
+            NotLinked::NoListener => {
+                f.write_str("the program could not listen for the browser on 127.0.0.1.")
+            }
+            NotLinked::NoCode => f.write_str("no approval came within 5 minutes."),
+            NotLinked::Door(error) => write!(f, "{error}."),
+            NotLinked::Refused(Refusal::Clock { .. }) => {
+                f.write_str("the clock of this PC and the clock of the site do not agree.")
+            }
+            NotLinked::Refused(refusal) => {
+                write!(f, "the site refused it (\"{}\").", refusal.word())
+            }
+            NotLinked::NotUnderstood => {
+                f.write_str("the site gave an answer that this program does not understand.")
+            }
+            NotLinked::NoBrowser => f.write_str("the browser could not be opened."),
+            NotLinked::No => f.write_str("you said no."),
+            NotLinked::NoAnswer => f.write_str("there was no answer to the question."),
+        }
+    }
+}
+
+impl std::error::Error for NotLinked {}
+
+impl From<StateError> for NotLinked {
+    fn from(error: StateError) -> NotLinked {
+        NotLinked::State(error)
+    }
+}
+
+impl From<Error> for NotLinked {
+    fn from(error: Error) -> NotLinked {
+        NotLinked::Windows(error)
+    }
+}
+
+impl From<DoorError> for NotLinked {
+    fn from(error: DoorError) -> NotLinked {
+        NotLinked::Door(error)
+    }
+}
+
+/// What an answer that is not the hoped-for one says.
+fn refused(status: u16, body: &[u8]) -> NotLinked {
+    proto::refusal(status, body).map_or(NotLinked::NotUnderstood, NotLinked::Refused)
+}
+
+/// Links this PC to an account at `site`, with the person at the console.
+/// Everything that happens is said there, a failure as well.
+///
+/// `label` is what the site will call this PC, as
+/// [`crate::proto::label_clean`] gives it.
+pub fn link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<(), NotLinked> {
+    let done = try_link(outside, home, site, label);
+    match &done {
+        Ok(()) => outside.console.say("This PC is linked."),
+        Err(why) => outside.console.say(&why.to_string()),
+    }
+    done
+}
+
+/// What the site said of itself.
+struct Found {
+    name: String,
+    door: Door,
+}
+
+/// Asks the site for its name and its upload door.
+fn discover(outside: &Outside, site: &Site) -> Result<Found, NotLinked> {
+    let address = site
+        .at("/.well-known/ccomem.json")
+        .map_err(|_| NotLinked::NotASite)?;
+    let headers = [("Accept", "application/json")];
+    let answer = outside.web.send("GET", &address, &headers, b"");
+    let (status, body) = match answer {
+        Err(WebError::TooLarge) => return Err(NotLinked::NotASite),
+        other => other.map_err(NotLinked::NoSite)?,
+    };
+    let said = match proto::discovery(&body) {
+        Ok(said) if status == 200 => said,
+        _ => return Err(NotLinked::NotASite),
+    };
+    Ok(Found {
+        name: proto::shown(&said.name),
+        door: upload_address(&said.upload, site).map_err(NotLinked::Upload)?,
+    })
+}
+
+/// 16 random bytes.
+fn sixteen(outside: &Outside) -> Result<[u8; 16], Error> {
+    let mut bytes = [0u8; 16];
+    outside.random.fill(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// 16 random bytes in the form that an address holds.
+fn sixteen_text(outside: &Outside) -> Result<String, Error> {
+    Ok(proto::b64u_encode(&sixteen(outside)?))
+}
+
+fn try_link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<(), NotLinked> {
+    if home.link()?.is_some() {
+        return Err(NotLinked::Already);
+    }
+    let found = discover(outside, site)?;
+    let say = |text: String| outside.console.say(&text);
+    say(format!("Site: {} ({site})", found.name));
+    say(format!("What you let this PC send goes to: {}", found.door));
+    // A name of its own for every attempt, so that two never meet in the key store.
+    let mut random = [0u8; 4];
+    outside.random.fill(&mut random)?;
+    let key_name = format!("{KEY_NAME_START}{:08x}", u32::from_be_bytes(random));
+    let key = outside.keys.create(&key_name)?;
+    let attempt = Attempt {
+        outside,
+        home,
+        site,
+        label,
+        found: &found,
+        key_name: &key_name,
+        key: &*key,
+    };
+    let done = attempt.run();
+    drop(key);
+    if done.is_err() {
+        if let Err(error) = outside.keys.delete(&key_name) {
+            say(format!(
+                "The new key {key_name} could not be deleted from Windows' key store: {error}."
+            ));
+        }
+    }
+    done
+}
+
+/// One attempt to link, from the new key on.
+struct Attempt<'a> {
+    outside: &'a Outside<'a>,
+    home: &'a Home,
+    site: &'a Site,
+    label: &'a str,
+    found: &'a Found,
+    key_name: &'a str,
+    key: &'a dyn PcKey,
+}
+
+impl Attempt<'_> {
+    fn say(&self, text: &str) {
+        self.outside.console.say(text);
+    }
+
+    fn run(&self) -> Result<(), NotLinked> {
+        let Outside { web, clock, .. } = *self.outside;
+        let signed = SignedDoor::new(web, clock, &self.found.door, self.key)?;
+        // The last number of this key. There is no file to keep it in yet,
+        // and an attempt that ends here leaves no key that would need it.
+        let mut number = 0;
+        let mut next = |clock_ms: u64| {
+            number = proto::next_number(number, clock_ms);
+            Ok(number)
+        };
+        let back = sixteen(self.outside)?;
+        let (code, listener) = self.approval(signed.key_id())?;
+        let account = match self.redeem(&signed, &code, &back, &mut next) {
+            Ok(account) => account,
+            Err(why) => {
+                if let Some(listener) = listener {
+                    listener.answer(Answer::Failed);
+                }
+                return Err(why);
+            }
+        };
+        // From here on the site knows this key, and has to be told when nothing comes of it.
+        let standing = self
+            .way_back(signed.key_id(), &back, listener)
+            .and_then(|()| self.question(&account))
+            .and_then(|()| self.confirm(&signed, &mut next));
+        let standing = match standing {
+            Ok(standing) => standing,
+            Err(why) => {
+                self.take_back(&signed, "/v1/link/undo", &mut next);
+                return Err(why);
+            }
+        };
+        let mut link = Link {
+            site: self.site.clone(),
+            site_name: self.found.name.clone(),
+            upload: self.found.door.clone(),
+            key_name: self.key_name.to_owned(),
+            key_id: signed.key_id().to_owned(),
+            account,
+            number,
+            resend: standing.resend,
+            skip: Vec::new(),
+            allowed: Vec::new(),
+            refused: Vec::new(),
+            sightings: false,
+            other: Default::default(),
+        };
+        link.remember_skip(&standing.skip);
+        if let Err(error) = self.home.save_link(&link) {
+            let mut next = |clock_ms: u64| Ok(proto::next_number(number, clock_ms));
+            self.take_back(&signed, "/v1/unlink", &mut next);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Sends the person to the site, and waits for the code of their
+    /// approval. The listener comes along when it holds the browser's
+    /// request open, and does not when the code was typed in.
+    fn approval(&self, key_id: &str) -> Result<(String, Option<Listener>), NotLinked> {
+        let (state, path) = (sixteen_text(self.outside)?, sixteen_text(self.outside)?);
+        let listener =
+            Listener::start(&path, &state, Limits::default()).map_err(|_| NotLinked::NoListener)?;
+        let check = proto::check_code(&sha256(proto::check_text(key_id, &state).as_bytes())?);
+        let port = listener.port();
+        let page = self.site.link_page(key_id, &state, port, &path, self.label);
+        self.say(&format!("Check code: {check}"));
+        self.say(
+            "Your browser shows a page of the site. Approve there only if it shows this code.",
+        );
+        if self.outside.browser.open(&page).is_err() {
+            self.say("The browser could not be opened. Open this address on this PC:");
+            self.say(page.address());
+        }
+        self.wait_for_code(listener)
+    }
+
+    fn wait_for_code(&self, listener: Listener) -> Result<(String, Option<Listener>), NotLinked> {
+        let clock = self.outside.clock;
+        let started = clock.running();
+        let (mut requests, mut quiet_since) = (0, started);
+        // Whether a code may be pasted, and whether anybody can.
+        let (mut offered, mut closed) = (false, false);
+        loop {
+            if let Some(code) = listener.code() {
+                return Ok((code.to_owned(), Some(listener)));
+            }
+            let now = clock.running();
+            if now.saturating_sub(started) >= HAND_OVER {
+                return Err(NotLinked::NoCode);
+            }
+            if listener.requests() != requests {
+                (requests, quiet_since) = (listener.requests(), now);
+            }
+            if !offered && now.saturating_sub(quiet_since) >= QUIET {
+                offered = true;
+                self.say("Approve on the page, or paste the code the page shows:");
+            }
+            if !offered || closed {
+                clock.wait(LOOK);
+                continue;
+            }
+            match self.outside.console.hear(LOOK) {
+                Heard::Line(line) if line.trim().is_empty() => {}
+                Heard::Line(line) => match proto::code_normal(&line) {
+                    Some(code) => return Ok((code, None)),
+                    None => self.say("That is not a code. It has 16 letters and digits."),
+                },
+                Heard::Nothing => {}
+                Heard::Closed => closed = true,
+            }
+        }
+    }
+
+    /// Redeems the code (PROTOCOL 3.7). Gives the account's name, fit to be
+    /// shown.
+    fn redeem(
+        &self,
+        signed: &SignedDoor,
+        code: &str,
+        back: &[u8; 16],
+        next: &mut NextNumber,
+    ) -> Result<String, NotLinked> {
+        let public = self.key.public();
+        let version = crate::version();
+        let body = proto::link_body(code, &public, self.label, version, &sha256(back)?);
+        let (status, answer) = signed.post("/v1/link", &body, next)?;
+        if status != 200 {
+            return Err(refused(status, &answer));
+        }
+        let account = proto::waiting_account(&answer).map_err(|_| NotLinked::NotUnderstood)?;
+        Ok(proto::shown(&account))
+    }
+
+    /// Sends the browser back to the site (PROTOCOL 3.8): as the answer to
+    /// the request it still waits for, or else by opening the page.
+    fn way_back(
+        &self,
+        key_id: &str,
+        back: &[u8; 16],
+        listener: Option<Listener>,
+    ) -> Result<(), NotLinked> {
+        let page = self.site.back_page(key_id, &proto::b64u_encode(back));
+        let sent = listener.is_some_and(|listener| listener.answer(Answer::GoTo(page.clone())));
+        if !sent && self.outside.browser.open(&page).is_err() {
+            // The address holds the value that nobody is to see, so it is not shown.
+            return Err(NotLinked::NoBrowser);
+        }
+        Ok(())
+    }
+
+    /// Asks the person for their yes (PROTOCOL 3.9).
+    fn question(&self, account: &str) -> Result<(), NotLinked> {
+        let Outside { console, clock, .. } = *self.outside;
+        // What was typed before the question was there is no answer to it.
+        for _ in 0..EARLY_MOST {
+            if !matches!(console.hear(EARLY), Heard::Line(_)) {
+                break;
+            }
+        }
+        self.say(&format!(
+            "This PC will send your characters to the account {account} at {}. Start? (yes/no)",
+            self.found.name
+        ));
+        let started = clock.running();
+        loop {
+            let left = ANSWER.saturating_sub(clock.running().saturating_sub(started));
+            if left.is_zero() {
+                return Err(NotLinked::NoAnswer);
+            }
+            match console.hear(left) {
+                Heard::Line(line) => match line.trim().to_ascii_lowercase().as_str() {
+                    "yes" | "y" => return Ok(()),
+                    "no" | "n" => return Err(NotLinked::No),
+                    _ => self.say("Please type yes or no."),
+                },
+                Heard::Nothing => {}
+                Heard::Closed => return Err(NotLinked::NoAnswer),
+            }
+        }
+    }
+
+    /// Tells the site the person's yes, again and again while it has not
+    /// seen the browser come back.
+    fn confirm(&self, signed: &SignedDoor, next: &mut NextNumber) -> Result<Standing, NotLinked> {
+        // Another attempt may have linked this PC while this one waited.
+        if self.home.link()?.is_some() {
+            return Err(NotLinked::Already);
+        }
+        let clock = self.outside.clock;
+        let started = clock.running();
+        let mut told = false;
+        loop {
+            let (status, answer) = signed.post("/v1/link/confirm", b"{}", next)?;
+            if status == 200 {
+                return match proto::standing(&answer) {
+                    Ok(standing) if standing.linked => Ok(standing),
+                    _ => Err(NotLinked::NotUnderstood),
+                };
+            }
+            match refused(status, &answer) {
+                NotLinked::Refused(Refusal::NotSeen) => {}
+                other => return Err(other),
+            }
+            if clock.running().saturating_sub(started) >= SEEN {
+                return Err(NotLinked::NotSeen);
+            }
+            if !told {
+                told = true;
+                self.say("Waiting for your browser. Sign in there if the page asks for it.");
+            }
+            clock.wait(SEEN_AGAIN);
+        }
+    }
+
+    /// Tells the site to forget the key, and the person when that failed.
+    fn take_back(&self, signed: &SignedDoor, path: &str, next: &mut NextNumber) {
+        let answer = signed.post(path, b"{}", next);
+        if !matches!(answer, Ok((200, body)) if proto::done(&body)) {
+            self.say(
+                "The site could not be told that this link is off. If it lists this PC,                  remove it there.",
+            );
+        }
+    }
+}
+
+/// Unlinks this PC (PROTOCOL 3.10), and says what happened and what stays.
+///
+/// The site is told first, for that takes the key. Then the key, `link.json`
+/// and the bodies that were sent are deleted, whatever the site answered and
+/// also when it cannot be reached. `true` when nothing of the link is left on
+/// this PC.
+pub fn unlink(outside: &Outside, home: &Home) -> bool {
+    let say = |text: &str| outside.console.say(text);
+    let link = match home.link() {
+        Ok(link) => link,
+        Err(error) => {
+            say(&format!("{error}. Nothing was changed."));
+            return false;
+        }
+    };
+    let Some(mut link) = link else {
+        say("This PC is not linked.");
+        // An earlier unlinking may have left some behind.
+        return removed(outside, home.remove_sent());
+    };
+    if tell_unlinked(outside, home, &mut link) {
+        say("The site has forgotten this PC.");
+    } else {
+        say("The site could not be told. If it still lists this PC, remove it there.");
+    }
+    let key = removed(outside, outside.keys.delete(&link.key_name));
+    let file = removed(outside, home.remove_link());
+    let sent = removed(outside, home.remove_sent());
+    if key && file && sent {
+        say("This PC is unlinked: its key and its copies of what it sent are deleted.");
+    }
+    say(&format!(
+        "What was sent stays in the account {} at {} until you delete it there.",
+        link.account, link.site_name
+    ));
+    key && file && sent
+}
+
+/// Whether something was removed. Says so when it was not.
+fn removed<T, E: fmt::Display>(outside: &Outside, removal: Result<T, E>) -> bool {
+    if let Err(error) = &removal {
+        outside
+            .console
+            .say(&format!("Not everything was removed: {error}."));
+    }
+    removal.is_ok()
+}
+
+/// Asks the site to forget this PC's key. Whether it knows the key no more.
+fn tell_unlinked(outside: &Outside, home: &Home, link: &mut Link) -> bool {
+    let Ok(Some(key)) = outside.keys.open(&link.key_name) else {
+        return false;
+    };
+    let door = link.upload.clone();
+    let Ok(signed) = SignedDoor::new(outside.web, outside.clock, &door, &*key) else {
+        return false;
+    };
+    let mut next = |clock_ms: u64| home.next_number(link, clock_ms);
+    match signed.post("/v1/unlink", b"{}", &mut next) {
+        Ok((200, body)) => proto::done(&body),
+        Ok((status, body)) => proto::refusal(status, &body) == Ok(Refusal::UnknownKey),
+        Err(_) => false,
+    }
+}

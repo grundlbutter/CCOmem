@@ -5,7 +5,7 @@
 //! Nothing here hashes, signs or sends. Where a rule needs a hash, the caller
 //! works it out and passes it in.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::fmt;
 
 /// The largest whole number the protocol allows: 2^53 - 1.
@@ -203,7 +203,70 @@ pub fn next_number(last: u64, clock_ms: u64) -> u64 {
     last.saturating_add(1).max(clock_ms)
 }
 
-/// A label of a PC, cut to the 40 characters the protocol allows.
+/// Whether a character may be shown as it is: no control character, no mark
+/// that is invisible or turns the direction of writing, and none that has no
+/// agreed look.
+fn printable(character: char) -> bool {
+    let hidden = matches!(
+        u32::from(character),
+        0xad | 0x34f
+            | 0x61c
+            | 0x115f..=0x1160
+            | 0x17b4..=0x17b5
+            | 0x180b..=0x180f
+            | 0x200b..=0x200f
+            | 0x202a..=0x202e
+            | 0x2060..=0x206f
+            | 0x3164
+            | 0xe000..=0xf8ff
+            | 0xfe00..=0xfe0f
+            | 0xfeff
+            | 0xffa0
+            | 0xfff0..=0xffff
+            | 0xe0000..=0x10ffff
+    );
+    !character.is_control() && !hidden
+}
+
+/// A text with only its printable characters, and one plain space wherever
+/// it had white space between two of them.
+fn clean(text: &str) -> String {
+    let mut cleaned = String::new();
+    for word in text.split_whitespace() {
+        let before = cleaned.len();
+        cleaned.extend(word.chars().filter(|&character| printable(character)));
+        if before > 0 && cleaned.len() > before {
+            cleaned.insert(before, ' ');
+        }
+    }
+    cleaned
+}
+
+/// The name of an account or of a site as it may be shown: printable
+/// characters only, at most 64 of them. No other text of an answer is ever
+/// shown.
+pub fn shown(name: &str) -> String {
+    let name: String = clean(name).chars().take(64).collect();
+    match name.trim_end() {
+        "" => String::from("(no name)"),
+        name => name.to_owned(),
+    }
+}
+
+/// The label a PC has while the person gave it none. It is never the
+/// computer's own name.
+pub const USUAL_LABEL: &str = "My PC";
+
+/// A label as the protocol takes it: 1 to 32 characters, none of them a
+/// control character.
+pub fn label_clean(label: &str) -> String {
+    match label_cut(&clean(label)).trim_end() {
+        "" => USUAL_LABEL.to_owned(),
+        label => label.to_owned(),
+    }
+}
+
+/// A label of a PC, cut to the 32 characters the protocol allows.
 ///
 /// Characters are counted the way a browser page counts them: one from
 /// outside Unicode's basic plane, as most emoji are, counts as two. A label
@@ -213,7 +276,7 @@ pub fn label_cut(label: &str) -> &str {
     let mut count = 0;
     for (start, character) in label.char_indices() {
         count += character.len_utf16();
-        if count > 40 {
+        if count > 32 {
             return label.get(..start).unwrap_or(label);
         }
     }
@@ -252,6 +315,35 @@ pub fn link_address(
     let (key_id, state, path) = (percent(key_id), percent(state), percent(path));
     let name = percent(label_cut(label));
     format!("{site}/link#v=1&key={key_id}&state={state}&port={port}&path={path}&name={name}")
+}
+
+/// The address of the way back (PROTOCOL 3.8), where the browser shows the
+/// site that it belongs to the person at this PC. `site` is written as for
+/// [`link_address`].
+pub fn back_address(site: &str, key_id: &str, back: &str) -> String {
+    let (key_id, back) = (percent(key_id), percent(back));
+    format!("{site}/link/back#v=1&key={key_id}&back={back}")
+}
+
+/// The body of `POST /v1/link` (PROTOCOL 3.7). `back_hash` is the SHA-256
+/// hash of the 16 bytes that the way back will carry.
+pub fn link_body(
+    code: &str,
+    public_key: &[u8; 65],
+    label: &str,
+    program: &str,
+    back_hash: &[u8; 32],
+) -> Vec<u8> {
+    json!({
+        "format": 1,
+        "code": code,
+        "public_key": b64u_encode(public_key),
+        "name": label,
+        "program": program,
+        "back": b64u_encode(back_hash),
+    })
+    .to_string()
+    .into_bytes()
 }
 
 /// The numbers of a dotted version such as `0.1.0`. `None` for a text that
@@ -298,8 +390,14 @@ impl std::error::Error for NotUnderstood {}
 /// What a body holds when it is one JSON object, as every answer is.
 type Keys = Map<String, Value>;
 
+/// The most bytes of an answer that are read (PROTOCOL 6).
+const ANSWER_MOST: usize = 64 * 1024;
+
 /// Reads a body as one JSON object.
 fn keys(body: &[u8]) -> Result<Keys, NotUnderstood> {
+    if body.len() > ANSWER_MOST {
+        return Err(NotUnderstood);
+    }
     match serde_json::from_slice(body) {
         Ok(Value::Object(keys)) => Ok(keys),
         _ => Err(NotUnderstood),
@@ -345,32 +443,71 @@ fn version(keys: &Keys, key: &str) -> Result<String, NotUnderstood> {
         .ok_or(NotUnderstood)
 }
 
+/// What a site says of itself (PROTOCOL 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    /// What the site calls itself. Text from outside: [`shown`] makes it fit
+    /// to be shown.
+    pub name: String,
+    /// Where uploads go. It is only a text here, and
+    /// [`crate::address::upload_address`] decides whether it is allowed.
+    pub upload: String,
+}
+
+/// Reads the body of `<site>/.well-known/ccomem.json`.
+pub fn discovery(body: &[u8]) -> Result<Discovery, NotUnderstood> {
+    let answer = keys(body)?;
+    if number(&answer, "format")? != 1 {
+        return Err(NotUnderstood);
+    }
+    Ok(Discovery {
+        name: text(&answer, "name")?.to_owned(),
+        upload: text(&answer, "upload")?.to_owned(),
+    })
+}
+
+/// Reads the body of a good answer to `POST /v1/link`: the name of the
+/// account, as text from outside.
+pub fn waiting_account(body: &[u8]) -> Result<String, NotUnderstood> {
+    let answer = keys(body)?;
+    if !flag(&answer, "ok")? || text(&answer, "state")? != "waiting" {
+        return Err(NotUnderstood);
+    }
+    Ok(text(&answer, "account")?.to_owned())
+}
+
+/// Whether a body says `"ok": true`, which is all that the answers to `undo`
+/// and `unlink` say.
+pub fn done(body: &[u8]) -> bool {
+    keys(body).and_then(|answer| flag(&answer, "ok")) == Ok(true)
+}
+
+/// The most characters that one answer may tell the program to skip.
+const SKIP_MOST: usize = 64;
+
+/// The most characters of a `resend` token.
+const RESEND_MOST: usize = 64;
+
 /// The standing instructions of a good answer (PROTOCOL 6). Every one of
 /// them can only make the program send less.
 ///
-/// The list `skip`, the token `resend` and the two versions are as long as
-/// the answer made them: the protocol names no limit for them, so this
-/// reader sets none. The code that uses an answer must limit each of them,
-/// as its field says.
+/// An answer whose `skip` or `resend` is beyond the protocol's sizes is not
+/// understood as a whole, so nothing of it is ever used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
     /// `false`: this PC is no longer linked, and the program stops sending.
     pub linked: bool,
     /// Seconds to wait between batches. Never below 60, whatever the answer said.
     pub interval: u64,
-    /// Ids of characters that must never be sent again, as the answer gave
-    /// them: any number of ids, checked against nothing. The door may name
-    /// only characters of the batch it answers, and the program remembers a
-    /// skipped id for good. So the code that sent the batch must take only
-    /// ids that were in it, at most 64: without that, a door could make the
-    /// remembered list grow without end.
+    /// Ids of characters that must not be sent again, at most 64. They are
+    /// checked against nothing else: the door may name only characters of
+    /// the batch it answers, and the code that sent the batch knows which.
     pub skip: Vec<u64>,
     /// Whether the account allows sightings of other players at all.
     pub players: bool,
     /// When this differs from the token seen last, the next batch is a full
-    /// one. The token is text from outside, of any length and with any
-    /// character in it. It is there to be compared and kept, never to be
-    /// shown or logged, and the code that keeps it must limit its length.
+    /// one. At most 64 characters of base64url. It is there to be compared
+    /// and kept, never to be shown or logged.
     pub resend: String,
     /// The oldest version of the program that the service still takes.
     /// Digits and dots only, but of any length.
@@ -383,6 +520,11 @@ pub struct Standing {
     pub builds_serial: u64,
 }
 
+/// Whether a text may be a `resend` token.
+pub(crate) fn token_fits(token: &str) -> bool {
+    token.len() <= RESEND_MOST && token.bytes().all(|byte| b64u_bits(byte).is_some())
+}
+
 /// Reads the body of a good answer to `confirm` or `batch`.
 pub fn standing(body: &[u8]) -> Result<Standing, NotUnderstood> {
     let answer = keys(body)?;
@@ -393,13 +535,17 @@ pub fn standing(body: &[u8]) -> Result<Standing, NotUnderstood> {
         .get("skip")
         .and_then(Value::as_array)
         .ok_or(NotUnderstood)?;
+    let resend = text(&answer, "resend")?;
+    if skip.len() > SKIP_MOST || !token_fits(resend) {
+        return Err(NotUnderstood);
+    }
     let program = part(&answer, "program")?;
     Ok(Standing {
         linked: flag(&answer, "linked")?,
         interval: number(&answer, "interval")?.max(60),
         skip: skip.iter().map(whole).collect::<Result<_, _>>()?,
         players: flag(&answer, "players")?,
-        resend: text(&answer, "resend")?.to_owned(),
+        resend: resend.to_owned(),
         program_min: version(program, "min")?,
         program_latest: version(program, "latest")?,
         builds_serial: number(part(&answer, "builds")?, "serial")?,
@@ -407,16 +553,19 @@ pub fn standing(body: &[u8]) -> Result<Standing, NotUnderstood> {
 }
 
 /// A refusal of the upload door: one row of the table in PROTOCOL 6.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// 400 `bad-request`: the door could not take the body, and names the key
     /// it stopped at.
     BadRequest {
-        /// The key's name. It is text from outside, so only letters, digits
-        /// and `_ . : - [ ]` are kept as they are: every other character is
-        /// a `?` here, and the name is cut at 100 characters.
-        field: String,
+        /// The key's name, when it is one that the protocol defines, and
+        /// `(another field)` for any other text. So it is always one of the
+        /// program's own words, and may go into the log.
+        field: &'static str,
     },
+    /// 400 `time`: a time in the batch is later than the door's clock allows.
+    /// This PC's clock is ahead.
+    Time,
     /// 401 `clock`: the request's time is too far from the door's clock.
     Clock {
         /// The door's clock, in Unix seconds.
@@ -428,6 +577,9 @@ pub enum Refusal {
     UnknownKey,
     /// 403 `not-confirmed`: the link was not confirmed yet.
     NotConfirmed,
+    /// 403 `not-seen`: the browser has not come back yet, signed in to the
+    /// account that approved the link.
+    NotSeen,
     /// 409 `number`: the request's number is not above the last one.
     Number,
     /// 413 `too-large`: the body is over the limit.
@@ -445,9 +597,9 @@ impl Refusal {
     /// The HTTP status this refusal comes with.
     pub fn status(&self) -> u16 {
         match self {
-            Refusal::BadRequest { .. } => 400,
+            Refusal::BadRequest { .. } | Refusal::Time => 400,
             Refusal::Clock { .. } | Refusal::Signature | Refusal::UnknownKey => 401,
-            Refusal::NotConfirmed => 403,
+            Refusal::NotConfirmed | Refusal::NotSeen => 403,
             Refusal::Number => 409,
             Refusal::TooLarge => 413,
             Refusal::SlowDown { .. } => 429,
@@ -459,10 +611,12 @@ impl Refusal {
     pub fn word(&self) -> &'static str {
         match self {
             Refusal::BadRequest { .. } => "bad-request",
+            Refusal::Time => "time",
             Refusal::Clock { .. } => "clock",
             Refusal::Signature => "signature",
             Refusal::UnknownKey => "unknown-key",
             Refusal::NotConfirmed => "not-confirmed",
+            Refusal::NotSeen => "not-seen",
             Refusal::Number => "number",
             Refusal::TooLarge => "too-large",
             Refusal::SlowDown { .. } => "slow-down",
@@ -471,13 +625,66 @@ impl Refusal {
     }
 }
 
-/// A key's name from a refusal, made safe to print or log.
-fn field_name(name: &str) -> String {
-    let safe = |character: char| character.is_ascii_alphanumeric() || "_.:-[]".contains(character);
-    name.chars()
-        .take(100)
-        .map(|character| if safe(character) { character } else { '?' })
-        .collect()
+/// Every name of a key in a body that the protocol lets the program send.
+const FIELDS: [&str; 45] = [
+    "format",
+    "code",
+    "public_key",
+    "name",
+    "program",
+    "back",
+    "made",
+    "builds",
+    "serial",
+    "full",
+    "characters",
+    "uid",
+    "level",
+    "seen",
+    "sections",
+    "worn",
+    "bag",
+    "silver",
+    "warehouse",
+    "warehouse_gold",
+    "treasure_bank",
+    "compose_bank",
+    "ts",
+    "pieces",
+    "items",
+    "slot",
+    "amount",
+    "npc",
+    "capacity",
+    "listed",
+    "meteors",
+    "meteors_ts",
+    "dragonballs",
+    "dragonballs_ts",
+    "amounts",
+    "type",
+    "plus",
+    "dura",
+    "max_dura",
+    "socket1",
+    "socket2",
+    "enchant",
+    "legendary",
+    "effect",
+    "sightings",
+];
+
+/// The name of a key from a refusal, as one of the program's own words. A
+/// warehouse's section is named without its map id.
+fn field_name(name: &str) -> &'static str {
+    let name = match name.split_once(':') {
+        Some(("warehouse", map)) if map.parse::<u32>().is_ok() => "warehouse",
+        _ => name,
+    };
+    FIELDS
+        .into_iter()
+        .find(|&field| field == name)
+        .unwrap_or("(another field)")
 }
 
 /// Reads a refusal from the status and the body of an answer. A status and
@@ -492,12 +699,14 @@ pub fn refusal(status: u16, body: &[u8]) -> Result<Refusal, NotUnderstood> {
         (400, "bad-request") => Refusal::BadRequest {
             field: field_name(text(&answer, "field")?),
         },
+        (400, "time") => Refusal::Time,
         (401, "clock") => Refusal::Clock {
             now: number(&answer, "now")?,
         },
         (401, "signature") => Refusal::Signature,
         (401, "unknown-key") => Refusal::UnknownKey,
         (403, "not-confirmed") => Refusal::NotConfirmed,
+        (403, "not-seen") => Refusal::NotSeen,
         (409, "number") => Refusal::Number,
         (413, "too-large") => Refusal::TooLarge,
         (429, "slow-down") => Refusal::SlowDown {
@@ -864,25 +1073,116 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_cut_at_40_characters() {
+    fn a_label_is_cut_at_32_characters() {
         assert_eq!(label_cut(""), "");
         assert_eq!(label_cut("Alpha's PC"), "Alpha's PC");
-        let long = "x".repeat(41);
-        assert_eq!(label_cut(&long[..40]), &long[..40]);
-        assert_eq!(label_cut(&long), &long[..40]);
+        let long = "x".repeat(33);
+        assert_eq!(label_cut(&long[..32]), &long[..32]);
+        assert_eq!(label_cut(&long), &long[..32]);
         // Letters of more than one byte are whole characters.
         let umlauts = "\u{fc}".repeat(50);
-        assert_eq!(label_cut(&umlauts), "\u{fc}".repeat(40));
+        assert_eq!(label_cut(&umlauts), "\u{fc}".repeat(32));
     }
 
     #[test]
     fn a_label_counts_as_a_browser_counts() {
-        // A browser counts this face as two characters, so 20 of them fill a label.
+        // A browser counts this face as two characters, so 16 of them fill a label.
         let faces = "\u{1f600}".repeat(30);
-        assert_eq!(label_cut(&faces), "\u{1f600}".repeat(20));
-        // No character is cut in half: 39 letters leave no room for a face.
-        let mixed = "x".repeat(39) + "\u{1f600}";
-        assert_eq!(label_cut(&mixed), "x".repeat(39));
+        assert_eq!(label_cut(&faces), "\u{1f600}".repeat(16));
+        // No character is cut in half: 31 letters leave no room for a face.
+        let mixed = "x".repeat(31) + "\u{1f600}";
+        assert_eq!(label_cut(&mixed), "x".repeat(31));
+    }
+
+    #[test]
+    fn a_text_is_shown_clean_and_short() {
+        let cases = [
+            ("alpha", "alpha"),
+            ("  alpha  bravo ", "alpha bravo"),
+            ("al\u{0}p\nh\r\ta", "alp h a"),
+            ("\u{1b}[31mred", "[31mred"),
+            // Marks that turn the direction of writing, and marks without a width.
+            ("a\u{202e}b\u{2066}c\u{200b}d\u{feff}e", "abcde"),
+            ("a\u{2028}b\u{a0}c\u{3000}d", "a b c d"),
+            ("a\u{e0041}b\u{e000}c\u{fffd}", "abc"),
+            ("B\u{fc}ro \u{1f600}", "B\u{fc}ro \u{1f600}"),
+            ("", "(no name)"),
+            ("\n\u{200b}\t", "(no name)"),
+        ];
+        for (came, clean) in cases {
+            assert_eq!(shown(came), clean, "{came:?}");
+        }
+        assert_eq!(shown(&"a".repeat(64)), "a".repeat(64));
+        assert_eq!(shown(&"a\0".repeat(500)), "a".repeat(64));
+    }
+
+    #[test]
+    fn a_label_is_clean_and_never_empty() {
+        assert_eq!(label_clean("Alpha's PC"), "Alpha's PC");
+        assert_eq!(label_clean("a\r\nb"), "a b");
+        assert_eq!(label_clean(" \u{0}"), "My PC");
+        assert_eq!(label_clean(&"x".repeat(50)), "x".repeat(32));
+        assert_eq!(label_clean(&("x".repeat(31) + " y")), "x".repeat(31));
+    }
+
+    #[test]
+    fn the_way_back_is_as_the_protocol_says() {
+        assert_eq!(
+            back_address("https://example.com", "KEY", "BACK"),
+            "https://example.com/link/back#v=1&key=KEY&back=BACK"
+        );
+    }
+
+    #[test]
+    fn the_body_of_link_has_the_protocols_keys() {
+        let body = link_body("0123456789ABCDEF", &[4; 65], "My PC", "0.1.0", &[7; 32]);
+        let expected = json!({
+            "format": 1,
+            "code": "0123456789ABCDEF",
+            "public_key": b64u_encode(&[4; 65]),
+            "name": "My PC",
+            "program": "0.1.0",
+            "back": b64u_encode(&[7; 32]),
+        });
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_discovery_answer_is_read() {
+        let named =
+            json!({"format": 1, "name": "Example", "upload": "https://up.example.com", "new": 1});
+        let read = |answer: &Value| discovery(answer.to_string().as_bytes());
+        let expected = Discovery {
+            name: String::from("Example"),
+            upload: String::from("https://up.example.com"),
+        };
+        assert_eq!(read(&named), Ok(expected));
+        for key in ["format", "name", "upload"] {
+            let mut without = named.clone();
+            without.as_object_mut().unwrap().remove(key);
+            assert_eq!(read(&without), Err(NotUnderstood), "without {key}");
+            let mut wrong = named.clone();
+            wrong[key] = json!(2);
+            assert_eq!(read(&wrong), Err(NotUnderstood), "{key} is 2");
+        }
+        assert_eq!(discovery(b"[]"), Err(NotUnderstood));
+    }
+
+    #[test]
+    fn a_waiting_link_names_the_account() {
+        let waiting = json!({"ok": true, "state": "waiting", "account": "alpha"});
+        let read = |answer: &Value| waiting_account(answer.to_string().as_bytes());
+        assert_eq!(read(&waiting), Ok(String::from("alpha")));
+        for (key, value) in [
+            ("ok", json!(false)),
+            ("state", json!("linked")),
+            ("account", json!(7)),
+        ] {
+            let mut wrong = waiting.clone();
+            wrong[key] = value;
+            assert_eq!(read(&wrong), Err(NotUnderstood), "{key}");
+        }
+        assert!(done(br#"{"ok":true}"#) && !done(br#"{"ok":false}"#) && !done(b"yes"));
     }
 
     #[test]
@@ -926,7 +1226,7 @@ mod tests {
         assert_eq!(name("B\u{fc}ro"), "B%C3%BCro");
         assert_eq!(name("\u{1f600}"), "%F0%9F%98%80");
         assert_eq!(name("a\nb\0c"), "a%0Ab%00c");
-        assert_eq!(name(&"x".repeat(50)), "x".repeat(40));
+        assert_eq!(name(&"x".repeat(50)), "x".repeat(32));
     }
 
     #[test]
@@ -1114,7 +1414,8 @@ mod tests {
             "linked" | "players" => value.is_boolean(),
             "interval" | "serial" => value == &json!(7),
             "skip" => value == &json!([]) || value == &json!([1]),
-            "resend" => value.is_string(),
+            // The other text holds dots, and base64url has none.
+            "resend" => value == &json!("text"),
             "min" | "latest" => value == &json!("0.1.0"),
             // "program" and "builds" hold more keys, and none of the values below does.
             _ => false,
@@ -1138,7 +1439,7 @@ mod tests {
         ];
         // How many of the 11 values each place takes, counted by hand, in the
         // order of PLACES. The two places that hold keys take none of them.
-        let takes = [1, 2, 1, 2, 2, 2, 0, 1, 1, 0, 1];
+        let takes = [1, 2, 1, 2, 2, 1, 0, 1, 1, 0, 1];
         for (place, takes) in PLACES.iter().zip(takes) {
             let key = place.last().unwrap();
             let mut taken = 0;
@@ -1212,8 +1513,52 @@ mod tests {
         ] {
             assert_eq!(read(&good_with(&["skip"], list)), Err(NotUnderstood));
         }
-        let many: Vec<u64> = (0..5000).collect();
-        assert_eq!(read(&good_with(&["skip"], json!(many))).unwrap().skip, many);
+    }
+
+    #[test]
+    fn skip_holds_at_most_64_ids() {
+        let most: Vec<u64> = (0..64).collect();
+        assert_eq!(read(&good_with(&["skip"], json!(most))).unwrap().skip, most);
+        for count in [65, 5000] {
+            let many: Vec<u64> = (0..count).collect();
+            let answer = read(&good_with(&["skip"], json!(many)));
+            assert_eq!(answer, Err(NotUnderstood), "{count} ids");
+        }
+    }
+
+    #[test]
+    fn resend_is_at_most_64_of_base64url() {
+        let resend = |token: &str| read(&good_with(&["resend"], json!(token)));
+        for token in ["", "a", "A-z_09", &"a".repeat(64)] {
+            assert_eq!(resend(token).unwrap().resend, token);
+        }
+        for token in [
+            &"a".repeat(65),
+            &"a".repeat(5000),
+            "a b",
+            "a=",
+            "a+b",
+            "a/b",
+            "a.b",
+            "a\n",
+            "caf\u{e9}",
+        ] {
+            assert_eq!(resend(token), Err(NotUnderstood), "{token:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_is_at_most_64_kib() {
+        let mut body = good().to_string().into_bytes();
+        body.resize(64 * 1024, b' ');
+        assert!(standing(&body).is_ok());
+        body.push(b' ');
+        assert_eq!(standing(&body), Err(NotUnderstood));
+        let mut body = br#"{"ok":false,"error":"time"}"#.to_vec();
+        body.resize(64 * 1024, b' ');
+        assert_eq!(refusal(400, &body), Ok(Refusal::Time));
+        body.push(b' ');
+        assert_eq!(refusal(400, &body), Err(NotUnderstood));
     }
 
     #[test]
@@ -1282,16 +1627,18 @@ mod tests {
         );
     }
 
-    /// The nine refusals of the protocol's table: the status, the body, and
+    /// The eleven refusals of the protocol's table: the status, the body, and
     /// what they are read as.
     fn table() -> Vec<(u16, Value, Refusal)> {
-        let field = String::from("characters");
+        let field = "characters";
         vec![
             (
                 400,
                 json!({"error": "bad-request", "field": field}),
                 Refusal::BadRequest { field },
             ),
+            (400, json!({"error": "time"}), Refusal::Time),
+            (403, json!({"error": "not-seen"}), Refusal::NotSeen),
             (
                 401,
                 json!({"error": "clock", "now": 1_798_700_000}),
@@ -1328,13 +1675,9 @@ mod tests {
     #[test]
     fn every_refusal_of_the_table_is_read() {
         let table = table();
-        assert_eq!(table.len(), 9);
+        assert_eq!(table.len(), 11);
         for (status, body, read) in table {
-            assert_eq!(
-                read_refusal(status, &body),
-                Ok(read.clone()),
-                "{status} {body}"
-            );
+            assert_eq!(read_refusal(status, &body), Ok(read), "{status} {body}");
             assert_eq!(read.status(), status);
             assert_eq!(read.word(), text(&body, "error"));
         }
@@ -1374,7 +1717,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(refused, 12 * 9 - 9);
+        assert_eq!(refused, 12 * 11 - 11);
     }
 
     #[test]
@@ -1486,27 +1829,40 @@ mod tests {
     }
 
     #[test]
-    fn a_field_name_is_made_safe_to_print() {
+    fn a_field_is_one_of_the_protocols_names() {
         let field = |name: &str| {
             let body = json!({"ok": false, "error": "bad-request", "field": name});
             match read_refusal(400, &body) {
                 Ok(Refusal::BadRequest { field }) => field,
-                other => panic!("{other:?}"),
+                other => panic!("{name:?} was read as {other:?}"),
             }
         };
-        let plain = "characters[0].sections.warehouse:7.items[3].max_dura";
-        assert_eq!(field(plain), plain);
-        assert_eq!(field("a-b_C.9"), "a-b_C.9");
-        assert_eq!(field(""), "");
-        assert_eq!(field("a b\tc\nd\re\0f"), "a?b?c?d?e?f");
-        assert_eq!(field("\u{1b}[31mred"), "?[31mred");
-        assert_eq!(field("<b>"), "?b?");
-        assert_eq!(field("{\"x\": 1}"), "??x?:?1?");
-        assert_eq!(field("50% \\n"), "50???n");
-        assert_eq!(field("b\u{fc}ro\u{202e}"), "b?ro?");
-        assert_eq!(field(&"a".repeat(100)), "a".repeat(100));
-        assert_eq!(field(&"a".repeat(101)), "a".repeat(100));
-        assert_eq!(field(&"\u{fc}".repeat(5000)), "?".repeat(100));
+        for name in [
+            "code",
+            "public_key",
+            "back",
+            "made",
+            "meteors_ts",
+            "legendary",
+        ] {
+            assert_eq!(field(name), name);
+        }
+        // The one name that ends in a number of the PC's own is cut to its fixed part.
+        assert_eq!(field("warehouse:1002"), "warehouse");
+        for name in [
+            "",
+            "Code",
+            "code ",
+            "code\n",
+            "warehouse:",
+            "warehouse:x",
+            "warehouse:1002\u{1b}[31m",
+            "Alpha",
+            "\u{1b}[31mred",
+            &"a".repeat(5000),
+        ] {
+            assert_eq!(field(name), "(another field)", "{name:?}");
+        }
     }
 
     #[test]
