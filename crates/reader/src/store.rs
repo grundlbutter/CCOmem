@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The most ids that are kept for one user.
 pub const MAX_SKIPPED: usize = 1024;
@@ -58,14 +58,25 @@ pub enum StoreError {
 #[derive(Debug)]
 pub struct Store {
     folder: PathBuf,
-    lists: Mutex<BTreeMap<Sid, BTreeSet<u64>>>,
+    lists: Mutex<BTreeMap<Sid, Arc<List>>>,
+}
+
+/// The list of one user. Each lock is held only over this user, and only the first one over
+/// a write to disk: whoever reads a list never waits for the disk.
+#[derive(Debug, Default)]
+struct List {
+    /// Held for the whole of a change, so that there is one at a time.
+    changing: Mutex<()>,
+    ids: Mutex<BTreeSet<u64>>,
 }
 
 impl Store {
     /// Reads the lists that are kept in this folder. The folder must be there.
     ///
-    /// A file that is not what this program writes is renamed, with `.broken` after its
-    /// name, and that user's list is empty. Files with other names are left alone.
+    /// A file that is not what this program writes, or that cannot be read, is renamed, with
+    /// `.broken` after its name, and that user's list is empty. If it cannot be renamed
+    /// either, it stays: nothing in the place of one user's list stops the others from being
+    /// served. Files with other names are left alone.
     pub fn open(folder: &Path) -> io::Result<Store> {
         let mut lists = BTreeMap::new();
         for entry in fs::read_dir(folder)? {
@@ -75,16 +86,18 @@ impl Store {
                 continue;
             };
             let path = entry.path();
-            let mut bytes = Vec::new();
-            // One byte more than is allowed shows that a file is too long.
-            File::open(&path)?
-                .take(MAX_FILE + 1)
-                .read_to_end(&mut bytes)?;
-            match read_list(&bytes) {
-                Some(list) => {
-                    lists.insert(sid, list);
+            match read_file(&path).ok().and_then(|bytes| read_list(&bytes)) {
+                Some(ids) => {
+                    let list = List {
+                        ids: Mutex::new(ids),
+                        ..List::default()
+                    };
+                    lists.insert(sid, Arc::new(list));
                 }
-                None => fs::rename(&path, folder.join(format!("{}.broken", file_name(&sid))))?,
+                None => {
+                    let aside = folder.join(format!("{}.broken", file_name(&sid)));
+                    let _ = fs::rename(&path, aside);
+                }
             }
         }
         Ok(Store {
@@ -95,7 +108,8 @@ impl Store {
 
     /// The ids that this user said to skip.
     pub fn skipped(&self, user: &Sid) -> BTreeSet<u64> {
-        lock(&self.lists).get(user).cloned().unwrap_or_default()
+        let list = lock(&self.lists).get(user).cloned();
+        list.map(|list| lock(&list.ids).clone()).unwrap_or_default()
     }
 
     /// Puts an id on the user's list. Says whether that changed anything.
@@ -114,17 +128,18 @@ impl Store {
         user: &Sid,
         change: impl FnOnce(&mut BTreeSet<u64>) -> bool,
     ) -> Result<bool, StoreError> {
-        let mut lists = lock(&self.lists);
-        let mut list = lists.get(user).cloned().unwrap_or_default();
-        if !change(&mut list) {
+        let list = Arc::clone(lock(&self.lists).entry(user.clone()).or_default());
+        let _one_at_a_time = lock(&list.changing);
+        let mut ids = lock(&list.ids).clone();
+        if !change(&mut ids) {
             return Ok(false);
         }
-        if list.len() > MAX_SKIPPED {
+        if ids.len() > MAX_SKIPPED {
             return Err(StoreError::Full);
         }
-        self.write(user, &list)
+        self.write(user, &ids)
             .map_err(|error| StoreError::File(error.kind()))?;
-        lists.insert(user.clone(), list);
+        *lock(&list.ids) = ids;
         Ok(true)
     }
 
@@ -152,6 +167,15 @@ fn file_name(user: &Sid) -> String {
 /// The user whose file has this name, if it is the name of such a file.
 fn user_of(name: &str) -> Option<Sid> {
     Sid::parse(name.strip_prefix("skip-")?.strip_suffix(".txt")?)
+}
+
+/// What is in a file. One byte more than is allowed shows that it is too long.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The ids in a file, or `None` when it is not what [`Store::write`] writes.

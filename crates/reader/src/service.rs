@@ -79,6 +79,9 @@ fn body(service: &Service) -> u32 {
 /// The reader's data folder, if the reader may run at all: as the system, and from the
 /// folder it is installed in. An ordinary program can change nothing there. A question that
 /// Windows does not answer counts as a no.
+///
+/// The step that installs the program makes the data folder, for administrators and the
+/// system only, and has to refuse one that is there already. This does not check it again.
 fn own_data_folder() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
     let may_run = is_local_system().ok()? && is_installed(&program, &program_files().ok()?);

@@ -7,8 +7,9 @@
 
 use crate::json::{self, ErrorWord, Json};
 use crate::request::{parse, Request};
+use crate::world::lock;
 use ccomem_win_read::{Caller, Connection, Kind, PipeError, PipeServer, StopFlag, MAX_CONNECTIONS};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -82,7 +83,8 @@ pub fn serve<H: Handler + ?Sized>(
 ///
 /// - A caller that Windows cannot name is hung up on. The handler never sees them.
 /// - Each other caller gets a thread of their own, up to [`MAX_CONNECTIONS`] at once. One
-///   more is told `busy` and hung up on.
+///   more is told `busy` and hung up on. That caller holds up nobody for whom there is a
+///   place.
 /// - A request that cannot be read gets its error answer, and then the connection ends.
 ///   So does a request longer than a request may be.
 /// - A caller that takes too long to send a request or to take an answer, or sends a part
@@ -97,8 +99,9 @@ pub fn serve_with<H: Handler + ?Sized>(
     limits: Limits,
 ) -> Result<(), PipeError> {
     let limits = &limits;
-    let taken = AtomicUsize::new(0);
+    let room = &Room::default();
     thread::scope(|scope| loop {
+        room.wait();
         let connection = match server.accept(stop) {
             Ok(Some(connection)) => connection,
             Ok(None) => return Ok(()),
@@ -113,42 +116,75 @@ pub fn serve_with<H: Handler + ?Sized>(
         let Ok(caller) = connection.caller() else {
             continue;
         };
-        let Some(place) = Place::take(&taken) else {
-            let busy = Answer::error(ErrorWord::Busy, "all 32 connections are in use");
-            last_answer(connection, busy, limits);
-            continue;
-        };
+        let place = room.enter();
         // If Windows has no thread to give, the connection is dropped with what was to
         // run on it: that caller is hung up on, and the server goes on.
         let _ = thread::Builder::new().spawn_scoped(scope, move || {
-            let _place = place;
-            converse(connection, &caller, handler, limits);
+            // The place is free only when the connection has ended.
+            let place = place;
+            if place.served {
+                converse(connection, &caller, handler, limits);
+            } else {
+                let busy = Answer::error(ErrorWord::Busy, "all 32 connections are in use");
+                last_answer(connection, busy, limits);
+            }
         });
     })
 }
 
-/// One of the places for a connection that is served. Dropping it frees the place.
-struct Place<'a>(&'a AtomicUsize);
+/// The connections that are open. Windows has room for [`MAX_CONNECTIONS`] and one more
+/// beside the one that waits for the next caller.
+#[derive(Default)]
+struct Room {
+    open: Mutex<Open>,
+    left: Condvar,
+}
 
-impl Place<'_> {
-    /// Takes a place, if one is free.
-    fn take(taken: &AtomicUsize) -> Option<Place<'_>> {
-        let mut now = taken.load(Ordering::SeqCst);
-        // The count is raised only from the value it was seen at, so two threads that ask
-        // at once cannot both take the last place.
-        while now < MAX_CONNECTIONS {
-            match taken.compare_exchange_weak(now, now + 1, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => return Some(Place(taken)),
-                Err(changed) => now = changed,
-            }
+#[derive(Default)]
+struct Open {
+    /// Those that are served: at most [`MAX_CONNECTIONS`].
+    served: usize,
+    /// Those that are told `busy`.
+    turned_away: usize,
+}
+
+impl Room {
+    /// Waits until Windows has room for a further caller, whoever leaves first.
+    fn wait(&self) {
+        let mut open = lock(&self.open);
+        while open.served + open.turned_away > MAX_CONNECTIONS {
+            open = self.left.wait(open).unwrap_or_else(PoisonError::into_inner);
         }
-        None
     }
+
+    /// Counts a new connection in. It is served if a place is free.
+    fn enter(&self) -> Place<'_> {
+        let mut open = lock(&self.open);
+        let served = open.served < MAX_CONNECTIONS;
+        if served {
+            open.served += 1;
+        } else {
+            open.turned_away += 1;
+        }
+        Place { room: self, served }
+    }
+}
+
+/// The place of an open connection. Dropping it frees the place.
+struct Place<'a> {
+    room: &'a Room,
+    served: bool,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut open = lock(&self.room.open);
+        if self.served {
+            open.served -= 1;
+        } else {
+            open.turned_away -= 1;
+        }
+        self.room.left.notify_all();
     }
 }
 
@@ -209,35 +245,42 @@ fn last_answer(mut connection: Connection, answer: Answer, limits: &Limits) {
 mod tests {
     use super::*;
 
+    fn counts(room: &Room) -> (usize, usize) {
+        let open = lock(&room.open);
+        (open.served, open.turned_away)
+    }
+
     #[test]
     fn there_are_32_places() {
-        let taken = AtomicUsize::new(0);
-        let mut places: Vec<Place<'_>> = (0..MAX_CONNECTIONS)
-            .map(|_| Place::take(&taken).unwrap())
-            .collect();
+        let room = Room::default();
+        let mut places: Vec<Place<'_>> = (0..MAX_CONNECTIONS).map(|_| room.enter()).collect();
         assert_eq!(places.len(), 32);
-        assert!(Place::take(&taken).is_none());
-        assert!(Place::take(&taken).is_none());
+        assert!(places.iter().all(|place| place.served));
+        let one_more = room.enter();
+        assert!(!one_more.served);
+        assert_eq!(counts(&room), (32, 1));
         // A place that is given back can be taken again, and only that one.
         places.pop();
-        places.push(Place::take(&taken).unwrap());
-        assert!(Place::take(&taken).is_none());
+        room.wait();
+        places.push(room.enter());
+        assert!(places.iter().all(|place| place.served));
+        drop(one_more);
+        room.wait();
+        assert!(!room.enter().served);
         drop(places);
-        assert_eq!(taken.load(Ordering::SeqCst), 0);
+        assert_eq!(counts(&room), (0, 0));
     }
 
     #[test]
     fn threads_that_ask_at_once_get_32_places() {
-        let taken = AtomicUsize::new(0);
+        let room = Room::default();
         let got: usize = thread::scope(|scope| {
             let askers: Vec<_> = (0..8)
                 .map(|_| {
                     scope.spawn(|| {
-                        let places: Vec<Place<'_>> =
-                            (0..100).filter_map(|_| Place::take(&taken)).collect();
-                        // Kept until every thread has asked, and then given back by nobody:
-                        // a place that is forgotten stays taken.
-                        let count = places.len();
+                        let places: Vec<Place<'_>> = (0..100).map(|_| room.enter()).collect();
+                        let count = places.iter().filter(|place| place.served).count();
+                        // Given back by nobody: a place that is forgotten stays taken.
                         places.into_iter().for_each(std::mem::forget);
                         count
                     })
@@ -246,6 +289,6 @@ mod tests {
             askers.into_iter().map(|asker| asker.join().unwrap()).sum()
         });
         assert_eq!(got, MAX_CONNECTIONS);
-        assert_eq!(taken.load(Ordering::SeqCst), MAX_CONNECTIONS);
+        assert_eq!(counts(&room), (MAX_CONNECTIONS, 800 - MAX_CONNECTIONS));
     }
 }

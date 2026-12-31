@@ -212,17 +212,25 @@ fn a_number_is_decimal_and_plain() {
 }
 
 #[test]
-fn a_process_id_fits_in_32_bits() {
+fn a_process_id_may_be_any_number() {
     assert_eq!(
         read("regions 4294967295"),
         Request::Regions { pid: u32::MAX }
     );
-    bad("regions 4294967296");
-    bad("regions 18446744073709551616");
-    bad("read 4294967296 7ff6a0001000 64");
-    bad("read_many 4294967296 1 7ff6a0001000 64");
-    // A number far too long to count is refused like any other that is too large.
-    bad(&format!("regions {}", "9".repeat(4000)));
+    // No process has the largest number. One that is larger still stands for the same: it is
+    // not one of the caller's own clients, and that is not a fault in the request's form.
+    let nobody = Request::Regions { pid: u32::MAX };
+    assert_eq!(read("regions 4294967296"), nobody);
+    assert_eq!(read("regions 18446744073709551616"), nobody);
+    assert_eq!(read(&format!("regions {}", "9".repeat(4000))), nobody);
+    assert_eq!(
+        read("read 4294967296 7ff6a0001000 64"),
+        read("read 4294967295 7ff6a0001000 64")
+    );
+    assert_eq!(
+        read("read_many 4294967296 1 7ff6a0001000 64"),
+        read("read_many 4294967295 1 7ff6a0001000 64")
+    );
 }
 
 #[test]

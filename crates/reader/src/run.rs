@@ -79,6 +79,7 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
         world: setup.world,
         books: Box::new(NoBooks),
         raw: setup.raw_pipe.is_some(),
+        stop: stop.clone(),
     };
     // The first callers find the table filled. If Windows gives no list now, it may give one
     // the next time.

@@ -7,6 +7,9 @@ use ccomem_reader::store::{Sid, Store, StoreError, MAX_SKIPPED};
 use game::{Folder, SOMEBODY_ELSE};
 use std::collections::BTreeSet;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 fn sid(text: &str) -> Sid {
     Sid::parse(text).unwrap()
@@ -162,4 +165,34 @@ fn a_folder_that_is_not_there_is_an_error() {
     let folder = Folder::new();
     assert!(Store::open(&folder.0.join("none")).is_err());
     assert_eq!(folder.names(), [""; 0]);
+}
+
+/// One user who changes their list without a pause keeps the disk busy, but not the others.
+#[test]
+fn nobody_waits_for_the_disk_of_another() {
+    let folder = Folder::new();
+    let store = Store::open(&folder.0).unwrap();
+    let (user, other) = (sid(SOMEBODY_ELSE), sid("S-1-5-18"));
+    assert_eq!(store.skip(&other, 7), Ok(true));
+    let done = AtomicBool::new(false);
+    let time = thread::scope(|scope| {
+        for uid in 1..=16 {
+            let (store, user, done) = (&store, &user, &done);
+            scope.spawn(move || {
+                let give_up = Instant::now() + Duration::from_secs(3);
+                while !done.load(Ordering::SeqCst) && Instant::now() < give_up {
+                    let _ = store.skip(user, uid);
+                    let _ = store.unskip(user, uid);
+                }
+            });
+        }
+        thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        for _ in 0..200 {
+            let _ = (store.skipped(&other), store.skipped(&user));
+        }
+        done.store(true, Ordering::SeqCst);
+        started.elapsed()
+    });
+    assert!(time < Duration::from_millis(500), "{time:?}");
 }

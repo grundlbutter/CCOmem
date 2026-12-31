@@ -8,7 +8,7 @@ use ccomem_reader::request::parse;
 use ccomem_reader::store::Store;
 use ccomem_reader::world::{BookSource, NoBooks, World};
 use ccomem_reader::{Answer, Handler};
-use ccomem_win_read::Caller;
+use ccomem_win_read::{Caller, StopFlag};
 use game::driver::{Protect, StandIn};
 use game::{character, game, open, owner, Folder, MadeUp, SOMEBODY_ELSE};
 use std::time::Instant;
@@ -30,6 +30,7 @@ fn bench_with(books: impl FnOnce(&Caller) -> Box<dyn BookSource>) -> Bench {
         store: Store::open(&folder.0).unwrap(),
         books: books(&me),
         raw: false,
+        stop: StopFlag::new().unwrap(),
     };
     Bench {
         reader,
@@ -183,6 +184,22 @@ fn regions_are_what_windows_says() {
     assert!(rows.iter().all(|row| row.len() == 4));
     // Its base, its size, "can be read and written" (4) and "private" (0x20000).
     assert!(rows.contains(&vec![block, 8192, 4, 0x20000]), "{text}");
+}
+
+#[test]
+fn a_walk_ends_when_the_reader_stops() {
+    let bench = bench();
+    bench.reader.stop.set().unwrap();
+    let answer = bench.raw(&format!("regions {}", bench.game.pid()));
+    assert_eq!(word(answer), "busy");
+}
+
+#[test]
+fn a_too_large_process_id_is_not_yours() {
+    let bench = bench();
+    for pid in ["4294967295", "4294967296", "18446744073709551616"] {
+        assert_eq!(word(bench.raw(&format!("regions {pid}"))), "not-allowed");
+    }
 }
 
 #[test]

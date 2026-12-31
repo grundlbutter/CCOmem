@@ -5,7 +5,9 @@ use crate::request::{Range, Request};
 use crate::store::{Sid, Store, StoreError};
 use crate::world::{BookSource, Client, World};
 use crate::{Answer, Handler};
-use ccomem_win_read::{Caller, ReadError};
+use ccomem_win_read::{Caller, ReadError, StopFlag, MAX_ANSWER};
+use std::fmt::Write;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 /// The version of the local API.
@@ -14,6 +16,13 @@ const API: u32 = 1;
 /// What stands in an answer of `read_many` in place of the length of a range that could not
 /// be read.
 const NOT_READ: u32 = u32::MAX;
+
+/// The most characters that one region takes in an answer: two numbers of up to 20 digits,
+/// two of up to 10, and what stands around them.
+const LONGEST_ROW: usize = 72;
+
+/// After how many regions a walk looks at the stop flag again.
+const LOOK_EVERY: usize = 1024;
 
 /// What the answers are made from. Both pipes share it.
 pub struct Reader {
@@ -25,6 +34,8 @@ pub struct Reader {
     pub books: Box<dyn BookSource>,
     /// Whether the raw pipe is served as well.
     pub raw: bool,
+    /// Ends an answer that takes long, when the reader stops.
+    pub stop: StopFlag,
 }
 
 /// Answers the requests of the data pipe.
@@ -64,7 +75,7 @@ impl Handler for RawPipe<'_> {
         };
         match request {
             Request::Procs => self.0.procs(caller),
-            Request::Regions { pid } => with(pid, &regions),
+            Request::Regions { pid } => with(pid, &|client| regions(client, &self.0.stop)),
             Request::Read { pid, addr, len } => with(pid, &|client| read(client, *addr, *len)),
             Request::ReadMany { pid, ranges } => with(pid, &|client| read_many(client, ranges)),
             Request::Info
@@ -164,30 +175,50 @@ impl Reader {
     }
 }
 
-fn regions(client: &Client) -> Answer {
-    let Ok(regions) = client.process().regions() else {
-        return failed(if client.process().alive() {
-            ReadError::Unreadable
-        } else {
-            ReadError::Gone
-        });
-    };
-    // A process that has ended may still answer, with no regions at all.
-    if regions.is_empty() && !client.process().alive() {
-        return failed(ReadError::Gone);
+/// The regions of a client. Its answer is written while Windows is asked, and the walk ends
+/// where the answer would become too large: a client may have any number of regions.
+fn regions(client: &Client, stop: &StopFlag) -> Answer {
+    let mut rows = String::from("[");
+    let mut seen = 0_usize;
+    let mut ended = None;
+    let walked = client.process().walk(|region| {
+        // A flag that cannot be asked counts as set.
+        if seen.is_multiple_of(LOOK_EVERY) && stop.is_set() != Ok(false) {
+            ended = Some(Answer::error(ErrorWord::Busy, "the reader is stopping"));
+            return ControlFlow::Break(());
+        }
+        seen += 1;
+        if !region.in_use() {
+            return ControlFlow::Continue(());
+        }
+        if rows.len() + LONGEST_ROW > MAX_ANSWER {
+            ended = Some(Answer::error(
+                ErrorWord::TooLarge,
+                "the answer is larger than 8 MiB",
+            ));
+            return ControlFlow::Break(());
+        }
+        let comma = if rows.len() > 1 { ", " } else { "" };
+        let (base, size) = (region.base, region.size);
+        let (protect, kind) = (region.protect, region.kind);
+        // Writing to a text in memory does not fail.
+        let _ = write!(rows, "{comma}[{base}, {size}, {protect}, {kind}]");
+        ControlFlow::Continue(())
+    });
+    if let Some(answer) = ended {
+        return answer;
     }
-    let rows = regions
-        .iter()
-        .map(|region| {
-            Json::Array(vec![
-                Json::from(region.base),
-                Json::from(region.size),
-                Json::from(region.protect),
-                Json::from(region.kind),
-            ])
-        })
-        .collect();
-    ok([("regions", Json::Array(rows))])
+    // A process that has ended may still answer, with no regions at all.
+    if walked.is_err() || rows.len() == 1 {
+        if !client.process().alive() {
+            return failed(ReadError::Gone);
+        }
+        if walked.is_err() {
+            return failed(ReadError::Unreadable);
+        }
+    }
+    rows.push(']');
+    ok([("regions", Json::Written(rows))])
 }
 
 fn read(client: &Client, addr: u64, len: u32) -> Answer {

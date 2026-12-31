@@ -197,11 +197,12 @@ fn decimal(word: &[u8]) -> Option<u64> {
     })
 }
 
-/// A process id: a decimal number that fits in 32 bits.
+/// A process id: a decimal number. One that does not fit in 32 bits is given as the largest
+/// that does. No process has either, so both get the same answer.
 fn pid_of(word: &[u8]) -> Result<u32, BadRequest> {
     decimal(word)
-        .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or(bad("a process id is a decimal number below 4294967296"))
+        .map(|pid| u32::try_from(pid).unwrap_or(u32::MAX))
+        .ok_or(bad("a process id is a decimal number"))
 }
 
 /// A character id: a decimal number from 1 to the largest that fits in 32 bits.

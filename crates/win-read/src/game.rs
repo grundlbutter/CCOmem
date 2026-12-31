@@ -5,6 +5,7 @@ use crate::{last_code, last_error, Result, WinError};
 use std::ffi::{c_void, OsString};
 use std::fmt;
 use std::mem::{size_of, size_of_val};
+use std::ops::ControlFlow;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
@@ -146,12 +147,19 @@ pub struct Region {
     pub base: u64,
     /// Its length in bytes.
     pub size: u64,
-    /// Its state. Only regions that are in use ("committed") are listed.
+    /// Its state. [`GameProcess::regions`] lists only those in use.
     pub state: u32,
     /// What may be done with its bytes.
     pub protect: u32,
     /// Its type: private, mapped from a file, or part of a program image.
     pub kind: u32,
+}
+
+impl Region {
+    /// Whether it is in use ("committed").
+    pub fn in_use(&self) -> bool {
+        self.state == MEM_COMMIT
+    }
 }
 
 /// Every running process whose image file is named like the game's client.
@@ -315,6 +323,12 @@ impl GameProcess {
     /// counts time. A process id is used again after a process has ended; a process id
     /// together with this number is not.
     pub fn created(&self) -> Result<u64> {
+        Ok(self.times()?.0)
+    }
+
+    /// When it was started and when it ended, as [`GameProcess::created`] counts time.
+    /// Windows gives 0 for the end of a process that still runs, but does not promise that.
+    fn times(&self) -> Result<(u64, u64)> {
         let mut created = FILETIME::default();
         let (mut ended, mut in_kernel, mut in_user) = (created, created, created);
         // SAFETY: the handle is open, and each of the four is a place for one time.
@@ -330,7 +344,9 @@ impl GameProcess {
         if got == 0 {
             return Err(last_error("GetProcessTimes"));
         }
-        Ok(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+        let number =
+            |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+        Ok((number(created), number(ended)))
     }
 
     /// The full path of its image file.
@@ -383,16 +399,18 @@ impl GameProcess {
     /// Whether it still runs.
     ///
     /// Windows tells this by the exit code of the process, and 259 is its code for "still
-    /// runs". A process that ended with exactly that code therefore counts as running here
-    /// for as long as it is held open: a read from it fails as [`ReadError::Unreadable`],
-    /// and opening it again as [`OpenError::Other`], neither as gone. The list of
-    /// [`clients`] has no such limit: a process that is no longer in it has ended.
+    /// runs". A process can end with exactly that code. So one with this code and a time at
+    /// which it ended has ended, if Windows' list of process ids lacks it as well.
     pub fn alive(&self) -> bool {
         let mut code = 0;
         // SAFETY: the handle is open, and `code` is a place for one number.
         let asked = unsafe { GetExitCodeProcess(self.raw(), &mut code) };
         // A process that cannot be asked is counted as ended.
-        asked != 0 && code == STILL_ACTIVE as u32
+        if asked == 0 || code != STILL_ACTIVE as u32 {
+            return false;
+        }
+        let has_an_end = self.times().is_ok_and(|(_, ended)| ended != 0);
+        !(has_an_end && no_process_has(self.pid) == Ok(true))
     }
 
     /// Reads `len` bytes at the address `addr`: all of them, or an error. Never a part.
@@ -428,6 +446,20 @@ impl GameProcess {
     /// [`ACCESS_LIMITED_QUERY_AND_READ`]. That is an error value.
     pub fn regions(&self) -> Result<Vec<Region>> {
         let mut regions = Vec::new();
+        self.walk(|region| {
+            if region.in_use() {
+                regions.push(region);
+            }
+            ControlFlow::Continue(())
+        })?;
+        Ok(regions)
+    }
+
+    /// Gives `each` the regions of its whole address space one by one, in the order of
+    /// their addresses, also those that are not in use. `each` can end the walk: a process
+    /// may have any number of regions. Windows may refuse this as it may refuse
+    /// [`GameProcess::regions`].
+    pub fn walk(&self, mut each: impl FnMut(Region) -> ControlFlow<()>) -> Result<()> {
         let mut at: usize = 0;
         loop {
             let mut info = MEMORY_BASIC_INFORMATION::default();
@@ -446,7 +478,7 @@ impl GameProcess {
                 return match last_code() {
                     // This is what Windows answers above the last address a program can
                     // use: the walk is complete.
-                    ERROR_INVALID_PARAMETER => Ok(regions),
+                    ERROR_INVALID_PARAMETER => Ok(()),
                     code => Err(WinError {
                         call: "VirtualQueryEx",
                         code,
@@ -454,20 +486,21 @@ impl GameProcess {
                 };
             }
             let base = info.BaseAddress as usize;
-            if info.State == MEM_COMMIT {
-                regions.push(Region {
-                    base: base as u64,
-                    size: info.RegionSize as u64,
-                    state: info.State,
-                    protect: info.Protect,
-                    kind: info.Type,
-                });
+            let region = Region {
+                base: base as u64,
+                size: info.RegionSize as u64,
+                state: info.State,
+                protect: info.Protect,
+                kind: info.Type,
+            };
+            if each(region).is_break() {
+                return Ok(());
             }
             // The next region starts where this one ends. An end that does not lie
             // further on would mean the walk no longer moves: it stops there.
             match base.checked_add(info.RegionSize) {
                 Some(next) if next > at => at = next,
-                _ => return Ok(regions),
+                _ => return Ok(()),
             }
         }
     }
