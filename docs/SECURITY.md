@@ -74,8 +74,8 @@ put data in, until the member unlinks it.
   way who holds the key of a revoked certificate would be believed until it runs out.
 - **A site's operator** can read everything that the site gets. So can whoever runs the machines that it is
   on or a service in front of it. Deleting is in your own hands, in your account there: My data, then
-  Options. `ccomem unlink` stops all sending to the site at once. A PC that is unlinked on the site stops at
-  its next upload, which the site refuses. Whether a site really deletes, the program cannot check.
+  Options. `ccomem unlink` stops all sending to the site at once. Unlinking on the site stops
+  it at the next upload, which the site refuses. Whether a site really deletes, the program cannot check.
 - **An upload proves nothing about the game.** A person can send made-up data into their own account. A site
   must not treat what it gets as proof.
 - **Home Assistant over `http`.** In your own network the message and the key of the integration may travel
