@@ -15,7 +15,7 @@ use ccomem_app::programs::Programs;
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::send::Sender;
-use ccomem_app::state::{Home, Link};
+use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::WinHttp;
 use ccomem_ports::{KeyFile, WebFailure};
 use ccomem_win_user::{sha256, Error, PipeError, ServiceState, SetupStep};
@@ -23,7 +23,6 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,6 +96,10 @@ pub struct Plays {
     pub service_starts: usize,
     pub asked: usize,
     pub app_starts: usize,
+    /// The status that setup ends with, where it is there, and what it was
+    /// asked to do.
+    pub setup: Option<u32>,
+    pub steps: Vec<SetupStep>,
     /// The lock of the app that was started.
     pub app: Option<File>,
 }
@@ -243,6 +246,8 @@ impl Pc {
                 service_starts: 0,
                 asked: 0,
                 app_starts: 0,
+                setup: None,
+                steps: vec![],
                 app: None,
             }),
             attended: Cell::new(false),
@@ -414,6 +419,8 @@ impl Pc {
 impl Drop for Pc {
     fn drop(&mut self) {
         self.server.take();
+        // An app that a test pretends holds a file open in the folder.
+        self.plays.get_mut().app = None;
         let _may_be_gone = WindowsKeys.delete(&test_name(&self.key_name));
         let _may_not_be_there = std::fs::remove_dir_all(&self.folder);
     }
@@ -547,14 +554,14 @@ impl Programs for Pc {
         Ok(())
     }
 
-    fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
-        Ok(None)
+    fn setup(&self, step: SetupStep) -> Result<Option<u32>, Error> {
+        let mut plays = self.plays.borrow_mut();
+        plays.steps.push(step);
+        Ok(plays.setup)
     }
 }
 
 /// Holds the lock of the running app, as one without a window does.
 pub fn hold_as_app(home: &Home) -> File {
-    let mut held = home.only_app().unwrap().unwrap();
-    held.write_all(b"b").unwrap();
-    held
+    home.run_as(App::Background).unwrap().unwrap()
 }

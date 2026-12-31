@@ -355,11 +355,32 @@ fn damaged_files() -> Vec<(&'static str, Vec<u8>)> {
         ("a number", b"1".to_vec()),
         ("null", b"null".to_vec()),
         ("true", b"true".to_vec()),
-        ("a mark before the object", b"\xef\xbb\xbf{}".to_vec()),
+        ("only a mark", b"\xef\xbb\xbf".to_vec()),
+        ("two marks", b"\xef\xbb\xbf\xef\xbb\xbf{}".to_vec()),
         ("a zero byte", b"{}\0".to_vec()),
         ("nested too deep", too_deep.into_bytes()),
         ("one byte too large", too_large),
     ]
+}
+
+/// Some editors put a mark at the start of what they save.
+#[test]
+fn a_file_with_an_editors_mark_is_read_and_written_without_it() {
+    let folder = Folder::new();
+    fs::write(folder.file(), b"\xef\xbb\xbf{\"start\": \"windows\"}")
+        .expect("the file can be written");
+
+    let mut store = FileStore::open(&folder.file()).expect("the mark is read past");
+    assert_eq!(store.get("start"), Some(json!("windows")));
+
+    store
+        .set("label", Some(json!("Desk")))
+        .expect("the change is kept");
+    let bytes = fs::read(folder.file()).expect("the file is there");
+    assert_eq!(bytes.first(), Some(&b'{'));
+    let again = FileStore::open(&folder.file()).expect("the file is whole");
+    assert_eq!(again.get("start"), Some(json!("windows")));
+    assert_eq!(again.get("label"), Some(json!("Desk")));
 }
 
 #[test]

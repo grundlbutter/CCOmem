@@ -17,7 +17,7 @@ use ccomem_ports::{Store, StoreError};
 use ccomem_settings::{FileStore, SettingsError};
 use serde_json::{json, Map, Value};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -46,6 +46,14 @@ const APP_END: &str = "run.stop";
 
 /// How many times [`APP`] is tried. Windows takes a moment to remove it.
 const APP_TRIES: u32 = 10;
+
+/// The same for [`APP_END`].
+const END_TRIES: u32 = 3;
+
+/// What others may do with an open file, as Windows numbers it.
+const SHARE_READ: u32 = 1;
+const SHARE_WRITE: u32 = 2;
+const SHARE_ALL: u32 = 7;
 
 /// Windows' error number for a file that somebody else holds.
 const HELD: i32 = 32;
@@ -215,8 +223,11 @@ pub enum Choice {
 /// used to delete a key, so nothing else will do.
 fn is_key_name(name: &str) -> bool {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    name.strip_prefix(KEY_NAME_START)
-        .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(hex))
+    let own = name.strip_prefix(KEY_NAME_START);
+    // A development build may be given a key that a test made.
+    #[cfg(feature = "stand-in")]
+    let own = own.or(name.strip_prefix("ccomem-test-"));
+    own.is_some_and(|rest| rest.len() == 8 && rest.bytes().all(hex))
 }
 
 impl Link {
@@ -444,15 +455,36 @@ impl Home {
     /// file it gives back is open. Windows removes that file when it closes,
     /// also when the program ends in the middle.
     fn lock(&self) -> Result<File, StateError> {
-        self.held(LOCK, LOCK_TRIES)
+        self.held(LOCK, LOCK_TRIES, 0)
             .map_err(failed(LINK, Trouble::Write))
     }
 
-    /// Makes this program the one running app of this Windows account, for
-    /// as long as the file it gives back is open. `None` while there is
-    /// another one.
+    /// Makes this program the one running app of this Windows account, in a
+    /// console, for as long as the file it gives back is open. `None` while
+    /// there is another one, or a command that keeps apps out.
     pub fn only_app(&self) -> Result<Option<File>, StateError> {
-        match self.held(APP, APP_TRIES) {
+        self.run_as(App::Console)
+    }
+
+    /// The same for an app of either kind.
+    ///
+    /// What the holder lets others do with the file tells its kind. So the
+    /// kind is there from the moment the file is held, and goes with it.
+    pub fn run_as(&self, how: App) -> Result<Option<File>, StateError> {
+        self.hold_app(match how {
+            App::Console => 0,
+            App::Background => SHARE_READ,
+        })
+    }
+
+    /// Keeps every app of this Windows account from starting while a command
+    /// works. The command is no running app itself.
+    pub fn keep_apps_out(&self) -> Result<Option<File>, StateError> {
+        self.hold_app(SHARE_WRITE)
+    }
+
+    fn hold_app(&self, share: u32) -> Result<Option<File>, StateError> {
+        match self.held(APP, APP_TRIES, share) {
             Ok(file) => Ok(Some(file)),
             Err(error) if error.raw_os_error() == Some(HELD) => Ok(None),
             Err(error) => Err(failed(APP, Trouble::Write)(error)),
@@ -460,39 +492,49 @@ impl Home {
     }
 
     /// Asks the running app to end, for as long as the file it gives back is
-    /// open.
-    pub fn ask_end(&self) -> Result<File, StateError> {
-        self.held(APP_END, 1)
-            .map_err(failed(APP_END, Trouble::Write))
-    }
-
-    /// Notes in the lock of the running app that it has no console window.
-    pub(crate) fn mark_background(&self, mut held: &File) -> Result<(), StateError> {
-        held.write_all(b"b").map_err(failed(APP, Trouble::Write))
+    /// open. `None` while another command asks for the same.
+    pub fn ask_end(&self) -> Result<Option<File>, StateError> {
+        match self.held(APP_END, END_TRIES, 0) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(HELD) => Ok(None),
+            Err(error) => Err(failed(APP_END, Trouble::Write)(error)),
+        }
     }
 
     /// The app of this Windows account that runs now, if there is one.
     /// Asking leaves no trace.
     pub fn running_app(&self) -> Option<App> {
-        const ALL: u32 = 7;
         let place = self.place(APP);
-        let opened = File::options().read(true).share_mode(ALL).open(&place);
+        let kept_out = |options: &mut OpenOptions| {
+            let opened = options.share_mode(SHARE_ALL).open(&place);
+            opened.is_err_and(|error| error.raw_os_error() == Some(HELD))
+        };
         // Only a program that runs keeps others out. What a power cut left does not.
-        if opened.err()?.raw_os_error() != Some(HELD) {
-            return None;
-        }
-        match fs::metadata(&place).map_or(0, |about| about.len()) {
-            0 => Some(App::Console),
-            _ => Some(App::Background),
+        if !kept_out(File::options().write(true)) {
+            None
+        } else if kept_out(File::options().read(true)) {
+            Some(App::Console)
+        } else if place.exists() {
+            Some(App::Background)
+        } else {
+            // It ended between the two looks.
+            None
         }
     }
 
     /// Removes a [`APP_END`] that nobody holds open, as a power cut leaves it.
     /// The one that starts to run does this, so that it does not end at once.
-    pub fn forget_end(&self) {
+    /// It is an error when something of that name stays.
+    pub fn forget_end(&self) -> Result<(), StateError> {
+        if !self.end_asked() {
+            return Ok(());
+        }
         // Windows removes the file when it closes. A command that waits for the end keeps it.
-        if self.end_asked() {
-            let _a_command_may_wait = self.held(APP_END, 1);
+        match self.held(APP_END, END_TRIES, 0) {
+            Err(error) if error.raw_os_error() != Some(HELD) => {
+                Err(failed(APP_END, Trouble::Remove)(error))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -501,9 +543,9 @@ impl Home {
         self.place(APP_END).exists()
     }
 
-    /// Opens a file that nobody else can open meanwhile, and that Windows
-    /// removes when it closes.
-    fn held(&self, name: &str, most: u32) -> std::io::Result<File> {
+    /// Opens a file that nobody else can hold meanwhile, and that Windows
+    /// removes when it closes. `share` is what others may open it for.
+    fn held(&self, name: &str, most: u32, share: u32) -> std::io::Result<File> {
         const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
         const DELETE_ON_CLOSE: u32 = 0x0400_0000;
         fs::create_dir_all(&self.folder)?;
@@ -514,7 +556,7 @@ impl Home {
                 .create(true)
                 .truncate(false)
                 .access_mode(WRITE_AND_DELETE)
-                .share_mode(0)
+                .share_mode(share)
                 .custom_flags(DELETE_ON_CLOSE)
                 .open(self.folder.join(name));
             match opened {

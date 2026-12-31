@@ -445,6 +445,20 @@ fn a_yes_for_another_site_does_not_count() {
 }
 
 #[test]
+fn a_no_for_another_site_changes_nothing() {
+    let pc = Pc::new(true, &[Some(YES), Some(Answer::CANCELLED)]);
+    assert!(pc.command(&["consent"]));
+    let before = pc.settings();
+    assert!(!pc.command(&["link", "--site", SITE]));
+    assert_eq!(pc.shown.borrow().len(), 2);
+    assert_eq!(pc.settings()["site"], before["site"]);
+    let site = pc.home().site_in_use().unwrap();
+    assert_eq!(site.host(), "cco.ccoverwatch.com");
+    assert_eq!(pc.home().link(), Ok(None));
+    assert_eq!(pc.used(), (0, 0, 0));
+}
+
+#[test]
 fn a_linked_pc_keeps_its_answer() {
     let pc = Pc::linked(true, &[]);
     set(&pc.home(), "consent", agreed_to("example.com"));

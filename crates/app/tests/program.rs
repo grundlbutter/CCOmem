@@ -70,6 +70,77 @@ fn the_one_without_a_window_takes_one_word() {
     }
 }
 
+/// Every library of Windows that the two programs name in their files. A new
+/// one is added here by a person who has seen why it is needed.
+const LIBRARIES: [&str; 15] = [
+    "advapi32.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "crypt32.dll",
+    "kernel32.dll",
+    "msvcrt.dll",
+    "ncrypt.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "shell32.dll",
+    "user32.dll",
+    "userenv.dll",
+    "winhttp.dll",
+    "ws2_32.dll",
+];
+
+/// The names of the libraries in the import table of a program's file.
+fn imports(program: &str) -> Vec<String> {
+    let file = std::fs::read(program).unwrap();
+    let two = |at: usize| u16::from_le_bytes(file[at..at + 2].try_into().unwrap()) as usize;
+    let four = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    let start = four(0x3c);
+    let (sections, length) = (two(start + 6), two(start + 20));
+    let header = start + 24;
+    // 0x20b marks a program of 64 bits, whose list of tables begins at 112.
+    assert_eq!(two(header), 0x20b);
+    let table = four(header + 112 + 8);
+    // Libraries that are loaded only when they are used stand in another table.
+    assert_eq!(four(header + 112 + 13 * 8), 0);
+    // Where something is in the file, from where it is in memory.
+    let place = |memory: usize| {
+        let found = (0..sections).find_map(|number| {
+            let section = header + length + number * 40;
+            let (at, size) = (four(section + 12), four(section + 16));
+            let inside = (at..at + size).contains(&memory);
+            inside.then(|| memory - at + four(section + 20))
+        });
+        found.unwrap()
+    };
+    let mut names = Vec::new();
+    for entry in (place(table)..).step_by(20) {
+        let name = four(entry + 12);
+        if name == 0 {
+            break;
+        }
+        let text = &file[place(name)..];
+        let end = text.iter().position(|&byte| byte == 0).unwrap();
+        names.push(String::from_utf8_lossy(&text[..end]).to_ascii_lowercase());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn only_known_libraries_are_named() {
+    for program in [env!("CARGO_BIN_EXE_ccomem"), WINDOWLESS] {
+        let names = imports(program);
+        assert!(names.len() > 5, "{names:?}");
+        let new: Vec<&String> = names
+            .iter()
+            .filter(|name| !LIBRARIES.contains(&name.as_str()))
+            .collect();
+        assert!(new.is_empty(), "{new:?} of {names:?}");
+    }
+}
+
 /// The normal build. Only commands that touch no file and no key are run,
 /// for it knows no folder but the person's own.
 #[cfg(not(feature = "stand-in"))]
@@ -79,24 +150,35 @@ mod release {
     #[test]
     fn ccomem_says_its_version() {
         let expected = format!("CCOmem {}\n", ccomem_app::version());
-        for words in [&[][..], &["version"]] {
-            assert_eq!(run(words), (Some(0), expected.clone()));
-        }
+        assert_eq!(run(&["version"]), (Some(0), expected));
     }
 
     #[test]
     fn help_names_the_commands() {
-        let (code, text) = run(&["help"]);
-        assert_eq!(code, Some(0));
-        assert!(text.starts_with("  ccomem link [--site <address>] "));
-        assert!(!text.contains("--stand-in"));
-    }
-
-    #[test]
-    fn a_command_of_a_later_build_says_so() {
-        let text = String::from("This command is not in this build yet.\n");
-        for words in [&["install"][..], &["uninstall"], &["raw", "on"]] {
-            assert_eq!(run(words), (Some(1), text.clone()));
+        for words in [["help"], ["--help"]] {
+            let (code, text) = run(&words);
+            assert_eq!(code, Some(0));
+            for command in [
+                "consent",
+                "link",
+                "unlink",
+                "characters",
+                "run",
+                "status",
+                "preview",
+                "sent",
+                "ha setup",
+                "ha test",
+                "start",
+                "install",
+                "raw on",
+            ] {
+                assert!(
+                    text.contains(&format!("\n  ccomem {command} ")),
+                    "{command}"
+                );
+            }
+            assert!(!text.contains("--stand-in"));
         }
     }
 

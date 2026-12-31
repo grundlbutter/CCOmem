@@ -19,6 +19,9 @@ const IN_BACKGROUND: &str = "CCOmem is running in the background. ccomem status 
 pub(crate) const RUNS_ALREADY: &str = "CCOmem is already running for this Windows account. \
                                        ccomem status shows what it does; ccomem stop ends it.";
 
+/// What an app says that a command such as `ccomem link` keeps out.
+pub(crate) const BUSY: &str = "Another ccomem command is at work. Try again when it has ended.";
+
 const DID_NOT_START: &str = "CCOmem did not start in the background, or it ended at once. \
                              To see why, run it here: ccomem run";
 
@@ -37,12 +40,16 @@ const LOOK: Duration = Duration::from_millis(200);
 /// Asks the running app to end and waits for that. `None` when it did not in
 /// time. No other one can start while the file it gives back is open.
 fn end(outside: &Outside, home: &Home, most: Duration) -> Result<Option<File>, StateError> {
-    let _asked = home.ask_end()?;
+    let mut asked = home.ask_end()?;
     let started = outside.clock.running();
     while outside.clock.running().saturating_sub(started) < most {
         outside.clock.wait(LOOK);
-        if let Ok(Some(held)) = home.only_app() {
+        if let Ok(Some(held)) = home.keep_apps_out() {
             return Ok(Some(held));
+        }
+        // Another command that asked for the same may have stopped waiting.
+        if asked.is_none() {
+            asked = home.ask_end()?;
         }
     }
     Ok(None)
@@ -52,7 +59,7 @@ fn end(outside: &Outside, home: &Home, most: Duration) -> Result<Option<File>, S
 pub(crate) fn stop(outside: &Outside, home: &Home) -> bool {
     let say = |text: &str| outside.console.say(text);
     if home.running_app().is_none() {
-        home.forget_end();
+        let _the_next_run_says_what_is_wrong = home.forget_end();
         say("CCOmem is not running for this Windows account.");
         return true;
     }
@@ -103,8 +110,12 @@ impl Ended {
 pub(crate) fn end_running(outside: &Outside, home: &Home) -> Option<Ended> {
     let say = |text: &str| outside.console.say(text);
     let was = home.running_app();
-    let ended = match home.only_app() {
+    let ended = match home.keep_apps_out() {
         Ok(Some(held)) => return Some(Ended { held, was: None }),
+        Ok(None) if home.running_app().is_none() => {
+            say(BUSY);
+            return None;
+        }
         Ok(None) => {
             say("CCOmem is running for this Windows account. It is ended first.");
             end(outside, home, ENDING)

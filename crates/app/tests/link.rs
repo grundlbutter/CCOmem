@@ -15,7 +15,7 @@ use ccomem_app::outside::{
 };
 use ccomem_app::programs::Programs;
 use ccomem_app::proto::{check_code, check_text, Refusal};
-use ccomem_app::state::{Home, Trouble};
+use ccomem_app::state::{App, Home, Trouble};
 use ccomem_app::web::{Step, Web, WebError, WinHttp};
 use ccomem_win_user::{sha256, Error, ServiceState, SetupStep};
 use common::{agreed_to, random_text, set, Door, NoHa, NoPrograms, NoWindow, Server, CODE, NOW};
@@ -896,10 +896,12 @@ impl Programs for Restarts {
 
 /// An app that runs until it is asked to end.
 fn runs_until_asked(home: Home, background: bool) -> JoinHandle<()> {
-    let mut held = home.only_app().unwrap().unwrap();
-    if background {
-        held.write_all(b"b").unwrap();
-    }
+    let how = if background {
+        App::Background
+    } else {
+        App::Console
+    };
+    let held = home.run_as(how).unwrap().unwrap();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         while !home.end_asked() && started.elapsed() < Duration::from_secs(20) {

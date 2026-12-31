@@ -168,9 +168,5 @@ fn start(
             console.say(&format!("Ctrl+C will end the program at once: {error}."));
         }
     }
-    if commands::run(command, &outside, &home) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::from(commands::status(command, &outside, &home))
 }

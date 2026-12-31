@@ -5,6 +5,7 @@ use crate::address::{site_address, AddressError, Site};
 use crate::gate::{self, Shut};
 use crate::link;
 use crate::outside::Outside;
+use crate::overview;
 use crate::ports::{Asking, HaKeyFile};
 use crate::send::seconds;
 use crate::show;
@@ -12,13 +13,16 @@ use crate::startstop::{self, end_running};
 use crate::state::{App, Home, StateError};
 use ccomem_ha::{ha_off, ha_setup, ha_test, OffOutcome, SetupOutcome, TestOutcome, Verdict};
 use ccomem_ports::{Store, StoreError};
+use ccomem_win_user::SetupStep;
 use serde_json::Value;
 use std::fmt;
 
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Nothing in particular: the program says which version it is.
+    /// Nothing in particular: where things stand, and what to do next.
+    Overview,
+    /// Which version of the program this is.
     Version,
     /// Which commands there are.
     Help,
@@ -51,8 +55,8 @@ pub enum Command {
     HaTest,
     /// Forget it.
     HaOff,
-    /// A command that has its place and is not built yet.
-    NotYet,
+    /// Start the installed setup program, which does this.
+    Setup(SetupStep),
 }
 
 impl Command {
@@ -67,7 +71,8 @@ impl Command {
             | Command::Preview
             | Command::HaSetup
             | Command::HaTest => true,
-            Command::Version
+            Command::Overview
+            | Command::Version
             | Command::Help
             | Command::Consent
             | Command::Unlink
@@ -76,28 +81,31 @@ impl Command {
             | Command::HaOff
             | Command::RunInBackground
             | Command::Stop
-            | Command::NotYet => false,
+            | Command::Setup(_) => false,
         }
     }
 }
 
-/// The commands that are not in this build yet.
-const NOT_YET: [&str; 3] = ["install", "raw", "uninstall"];
+/// The commands that there are, for a person (DESIGN 4.1).
+const COMMANDS: &str = "  ccomem                          where things stand and what to do next
+  ccomem consent                  the notice and the choices again
+  ccomem link [--site <address>]  link this PC to your account
+  ccomem unlink                   end the link and delete the key
+  ccomem characters               which characters are sent
+  ccomem run                      read and send until closed
+  ccomem start | stop             read and send in the background | end that
+  ccomem status                   one screen of facts
+  ccomem preview                  the next batch, exactly, without sending it
+  ccomem sent [<number>]          the last ten bodies that were sent
+  ccomem ha setup                 connect your Home Assistant
+  ccomem ha test | ha off         send it a test message | forget it
+  ccomem install | uninstall      start the installed setup program
+  ccomem raw on | raw off         have setup switch raw access
+  ccomem help | version           this list | the version of the program";
 
-/// The commands that there are, for a person.
-const COMMANDS: &str = "  ccomem link [--site <address>]   link this PC to your account
-  ccomem unlink                    end the link and delete the key
-  ccomem consent                   the notice and your choices again
-  ccomem characters                choose which characters are sent
-  ccomem run                       read and send until you press Ctrl+C
-  ccomem start                     the same in the background
-  ccomem stop                      end it
-  ccomem status                    where things stand
-  ccomem preview                   the next batch, without sending it
-  ccomem sent [<number>]           what was sent last
-  ccomem ha setup                  connect your own Home Assistant
-  ccomem ha test                   send it a test message
-  ccomem ha off                    forget it";
+/// What is said where there is no installed setup program.
+const NO_SETUP: &str = "CCOmem is not installed on this PC. Get ccomem-setup.exe from where you \
+                        got this program, and start it from a new, empty folder.";
 
 /// Why the words after the program's name are no command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,8 +130,9 @@ impl std::error::Error for NoCommand {}
 /// Reads the words that stand after the program's name.
 pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
     match words {
-        [] | ["version"] => Ok(Command::Version),
-        ["help"] => Ok(Command::Help),
+        [] => Ok(Command::Overview),
+        ["version"] => Ok(Command::Version),
+        ["help" | "--help"] => Ok(Command::Help),
         ["consent"] => Ok(Command::Consent),
         ["link"] => Ok(Command::Link { site: None }),
         ["link", "--site", address] => match site_address(address) {
@@ -145,7 +154,10 @@ pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
         ["ha", "setup"] => Ok(Command::HaSetup),
         ["ha", "test"] => Ok(Command::HaTest),
         ["ha", "off"] => Ok(Command::HaOff),
-        [word, ..] if NOT_YET.contains(word) => Ok(Command::NotYet),
+        ["install"] => Ok(Command::Setup(SetupStep::Install)),
+        ["uninstall"] => Ok(Command::Setup(SetupStep::Uninstall)),
+        ["raw", "on"] => Ok(Command::Setup(SetupStep::RawOn)),
+        ["raw", "off"] => Ok(Command::Setup(SetupStep::RawOff)),
         _ => Err(NoCommand::Unknown),
     }
 }
@@ -168,7 +180,7 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
     } else {
         let nothing_to_reach = matches!(
             command,
-            Command::Version | Command::Help | Command::Consent | Command::NotYet
+            Command::Version | Command::Help | Command::Consent | Command::Setup(_)
         );
         !nothing_to_reach && gate::is_open(home)
     };
@@ -190,6 +202,7 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         }
     }
     match command {
+        Command::Overview => overview::overview(outside, home),
         Command::Version => {
             let version = crate::version();
             outside.console.say(&format!("CCOmem {version}"));
@@ -214,20 +227,39 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         Command::HaSetup | Command::HaTest | Command::HaOff => ha_command(&command, outside, home),
         Command::Start => startstop::start(outside, home),
         Command::Stop => startstop::stop(outside, home),
-        Command::NotYet => {
-            outside
-                .console
-                .say("This command is not in this build yet.");
-            false
-        }
+        Command::Setup(step) => hand_over(outside, step) == 0,
     }
+}
+
+/// The same, as the status that the program ends with: 0 for done and 1 for
+/// not done. Setup has more of them, and those are passed on.
+pub fn status(command: Command, outside: &Outside, home: &Home) -> u8 {
+    match command {
+        Command::Setup(step) => hand_over(outside, step),
+        command => u8::from(!run(command, outside, home)),
+    }
+}
+
+/// Has the installed setup program do one of its steps, and gives the status
+/// it ended with. Setup asks Windows for rights itself, where it needs them.
+fn hand_over(outside: &Outside, step: SetupStep) -> u8 {
+    let text = match outside.programs.setup(step) {
+        // No status of setup is that large. One that is means a crash.
+        Ok(Some(status)) => return u8::try_from(status).unwrap_or(1),
+        Ok(None) => NO_SETUP.to_owned(),
+        Err(error) => format!("The setup program could not be started: {error}."),
+    };
+    outside.console.say(&text);
+    1
 }
 
 /// `ccomemw run`: the same without a console window. It asks nobody, so
 /// before the person agreed to the notice it ends at once.
 fn run_in_background(outside: &Outside, home: &Home, open: bool) -> bool {
     if !open {
-        home.note(seconds(outside), "not-started", "not-agreed", 0);
+        let broken = home.site_in_use().and(home.store()).err();
+        let word = broken.map_or("not-agreed", |error| error.name);
+        home.note(seconds(outside), "not-started", word, 0);
         return false;
     }
     tidy(outside, home);
@@ -302,7 +334,7 @@ fn tidy(outside: &Outside, home: &Home) {
     if home.new_key() == Ok(None) {
         return;
     }
-    if let Ok(Some(_held)) = home.only_app() {
+    if let Ok(Some(_held)) = home.keep_apps_out() {
         link::delete_unfinished(outside, home);
     }
 }
@@ -364,7 +396,7 @@ mod tests {
     #[test]
     fn commands_are_read() {
         let site = site_address("https://example.com").unwrap();
-        assert_eq!(parse(&[]), Ok(Command::Version));
+        assert_eq!(parse(&[]), Ok(Command::Overview));
         assert_eq!(parse(&["link"]), Ok(Command::Link { site: None }));
         assert_eq!(
             parse(&["link", "--site", "https://example.com/"]),
@@ -380,6 +412,7 @@ mod tests {
         for (words, command) in [
             (&["version"][..], Command::Version),
             (&["help"], Command::Help),
+            (&["--help"], Command::Help),
             (&["consent"], Command::Consent),
             (&["start"], Command::Start),
             (&["stop"], Command::Stop),
@@ -389,8 +422,13 @@ mod tests {
         ] {
             assert_eq!(parse(words), Ok(command));
         }
-        for words in [vec!["install"], vec!["uninstall"], vec!["raw", "on"]] {
-            assert_eq!(parse(&words), Ok(Command::NotYet), "{words:?}");
+        for (words, step) in [
+            (&["install"][..], SetupStep::Install),
+            (&["uninstall"], SetupStep::Uninstall),
+            (&["raw", "on"], SetupStep::RawOn),
+            (&["raw", "off"], SetupStep::RawOff),
+        ] {
+            assert_eq!(parse(words), Ok(Command::Setup(step)));
         }
     }
 
@@ -408,6 +446,10 @@ mod tests {
             vec!["sent", "-1"],
             vec!["--version"],
             vec!["ha"],
+            vec!["raw"],
+            vec!["raw", "on", "off"],
+            vec!["install", "--no-service"],
+            vec!["help", "link"],
             vec!["ha", "setup", "now"],
             vec!["consent", "yes"],
             // The options of a development build are not known here.

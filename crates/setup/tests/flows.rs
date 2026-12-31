@@ -1367,5 +1367,9 @@ fn only_the_wiring_asks_windows() {
     );
     // Once where it is made, and once where it is called.
     assert_eq!(called, ["setup/src/wiring.rs", "win-setup/src/rights.rs"]);
-    assert_eq!(verbs, ["win-setup/src/rights.rs"]);
+    // The other one is the app, which starts the installed reader in that way.
+    assert_eq!(
+        verbs,
+        ["win-setup/src/rights.rs", "win-user/src/programs.rs"]
+    );
 }
