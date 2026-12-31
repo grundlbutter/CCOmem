@@ -234,3 +234,19 @@ fn one_in_two_clients_is_online_once() {
     books.gone(&me, 2);
     assert_eq!(books.online(me.as_str()), []);
 }
+
+#[test]
+fn an_unfinished_file_is_removed() {
+    let folder = Folder::new();
+    let me = user(1);
+    let new = folder.0.join("S-1-5-21-1-2-3-1.book.new");
+    // At the start, whoever's it is.
+    fs::write(&new, "Alpha").unwrap();
+    let books = books(&folder);
+    assert_eq!(folder.names(), [""; 0]);
+    // One that was left later goes with the skip, and so does the one put aside.
+    fs::write(&new, "Alpha").unwrap();
+    fs::write(folder.0.join("S-1-5-21-1-2-3-1.book.bad"), "Alpha").unwrap();
+    assert!(books.set_skip(me.as_str(), ALPHA, true));
+    assert!(folder.names().iter().all(|name| name.ends_with(".book")));
+}

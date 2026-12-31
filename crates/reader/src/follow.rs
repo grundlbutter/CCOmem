@@ -6,7 +6,7 @@
 
 use crate::books::Books;
 use crate::client::{ClientLooks, State};
-use crate::ring_life::RingLife;
+use crate::ring_life::{Here, RingLife, Searcher};
 use crate::store::Sid;
 use ccomem_core::builds::Way;
 use ccomem_core::kinds::{event, own_only};
@@ -68,18 +68,38 @@ impl Follower {
         }
     }
 
-    /// Reads what is due, and says whether the user's book, or which of their characters are
-    /// online, changed. Call it ten times a second. `now` counts milliseconds and never goes
-    /// back. `time` is the time of day in seconds since 1970, for the book.
-    ///
-    /// The memory of the record is read first and the messages after it, but the messages go
-    /// into the book first. So a message that came before a look is in the book before it.
+    /// [`Follower::step_with`], where a search for the receive buffer is over before this comes
+    /// back.
     pub fn step(
         &mut self,
         now: u64,
         time: u64,
         source: &dyn Source,
         memory: &dyn Memory,
+        books: &Books,
+    ) -> bool {
+        self.step_with(now, time, source, memory, &mut Here::new(memory), books)
+    }
+
+    /// Reads what is due, and says whether the user's book, or which of their characters are
+    /// online, changed. Call it ten times a second. `now` counts milliseconds and never goes
+    /// back. `time` is the time of day in seconds since 1970, for the book.
+    ///
+    /// The memory of the record is read first and the messages after it, but the messages go
+    /// into the book first. So a message that came before a look is in the book before it.
+    ///
+    /// The record is read once a second, and another character may come in between. So when
+    /// there are messages, it is read again after them: they count only when the character
+    /// that the last look showed is still there. Otherwise nobody can say whose they are.
+    ///
+    /// `searcher` makes the searches for the receive buffer. They may take long.
+    pub fn step_with(
+        &mut self,
+        now: u64,
+        time: u64,
+        source: &dyn Source,
+        memory: &dyn Memory,
+        searcher: &mut dyn Searcher,
         books: &Books,
     ) -> bool {
         let learned = self.looks.step(now, source);
@@ -95,10 +115,17 @@ impl Follower {
             return changed;
         }
         let in_world = self.looks.state() == State::Reading;
-        let heard = self.ring.step(now, in_world, memory);
+        let heard = self.ring.step_with(now, in_world, memory, searcher);
         if let Some(uid) = self.uid {
             if heard.missed {
                 books.missed(&self.user, uid);
+            }
+            let any = same && heard.frames.iter().any(|frame| !frame.backlog);
+            if any && !self.looks.still_there(source) {
+                // The next step looks at once.
+                self.looks.rest();
+                self.leave(books);
+                return true;
             }
             // Whose the messages around a change of characters are, nobody can say.
             let live = heard.frames.iter().filter(|frame| same && !frame.backlog);

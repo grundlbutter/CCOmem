@@ -17,7 +17,7 @@
 use ccomem_core::book::{Seen, MAX_BAG, WORN_PLACES};
 use ccomem_core::builds::{image_header, Way, IMAGE_HEADER_MOST};
 use ccomem_core::hero::{find, read_hero, read_id, read_level, same_hero, Hero, Located, Place};
-use ccomem_core::hero::{ID_LEAST, LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST};
+use ccomem_core::hero::{FIND_MOST, ID_LEAST, READ_HERO_MOST, SAME_HERO_MOST};
 use ccomem_core::items::{bag_head, read_bag, read_worn, worn_heads, Bag, Item, Worn};
 use ccomem_core::items::{HEADS_MOST, READ_BAG_MOST, READ_WORN_MOST};
 use ccomem_core::kinds::ItemRec;
@@ -34,7 +34,7 @@ pub const WORN_EVERY: u64 = 10_000;
 
 /// The most one [`ClientLooks::step`] asks of a source, whatever the memory holds.
 pub const STEP_MOST: Cost = IMAGE_HEADER_MOST
-    .plus(LOCATE_MOST)
+    .plus(FIND_MOST)
     .plus(READ_HERO_MOST)
     .plus(HEADS_MOST)
     .plus(READ_BAG_MOST)
@@ -166,6 +166,19 @@ impl ClientLooks {
             self.stopped = Some(uid);
             self.state = State::Stopped;
         }
+    }
+
+    /// Whether the character of the last look is still in the game world, by a new read of the
+    /// record. What came before this read, and after that look, was this character's then.
+    ///
+    /// The way to the record is followed anew: the game may have given the old one up.
+    pub fn still_there(&self, source: &dyn Source) -> bool {
+        let Place::Record(located) = find(source, self.header, self.way) else {
+            return false;
+        };
+        self.uid.is_some()
+            && read_id(source, &located) == self.uid
+            && read_level(source, &located).is_some_and(|level| level != 0)
     }
 
     /// Forgets what the last look showed. The next step makes a look at once, with everything

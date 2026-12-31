@@ -367,10 +367,10 @@ fn a_stopped_client_is_asked_its_id_only() {
     let source = world.source();
     let learned = step(&mut looks, 1_000, &source);
     assert_eq!((learned.state, learned.seen), (State::Stopped, None));
-    // The way to the record, its check, and the id.
+    // The way to the record, its check, the map object's, and the id.
     let uid = world.record + u64::from(world.build.character.uid.offset);
     assert_eq!(source.asked().last(), Some(&(uid, 4)));
-    assert_eq!(source.cost().reads, 2 + 3 + 1);
+    assert_eq!(source.cost().reads, 2 + 3 + 1 + 1);
     // An id that cannot be one does not end it.
     world.uid = 5;
     assert_eq!(

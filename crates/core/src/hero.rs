@@ -103,6 +103,10 @@ pub const LOCATE_MOST: Cost = Cost {
     bytes: 400,
 };
 
+/// The most [`find`] asks of a source: what [`locate`] asks, and the first
+/// eight bytes of the map object.
+pub const FIND_MOST: Cost = LOCATE_MOST.plus(Cost { reads: 1, bytes: 8 });
+
 /// The most [`read_hero`] asks of a source on a build of the table: the id,
 /// the name, the level and the silver, 4 + 32 + 4 + 4 bytes, and for the map
 /// 8 + 4 bytes.
@@ -182,7 +186,11 @@ pub enum Place {
 /// table is tried. Here too a way that leads to a record with other first
 /// bytes makes the build unknown, unless another build's record is found.
 ///
-/// It asks no more than [`locate`].
+/// In both ways the build is known only when its map object, too, lies where
+/// the table says. That is read last. While its first bytes are 0 or cannot
+/// be read, there is nothing to say yet.
+///
+/// It asks no more than [`FIND_MOST`].
 pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place {
     let build = match way {
         Way::StandIn => return find_in_stand_in(source),
@@ -196,7 +204,7 @@ pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place 
         Try::Record(base) => {
             let located = Located { build, base };
             match builds::known(&located, header, way) {
-                true => Place::Record(located),
+                true => with_map(source, located),
                 false => Place::Unknown,
             }
         }
@@ -205,12 +213,25 @@ pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place 
     }
 }
 
+/// What [`find`] says of a client whose record was found: that depends on the
+/// first bytes of its map object.
+fn with_map(source: &dyn Source, located: Located) -> Place {
+    let build = located.build;
+    let at = |offset: u32| source.image_base().checked_add(u64::from(offset));
+    let told = at(build.map.object).and_then(|object| address_at(source, object));
+    match told {
+        None | Some(0) => Place::NotYet(Some(build)),
+        _ if told == at(build.map.tell) => Place::Record(located),
+        _ => Place::Unknown,
+    }
+}
+
 /// [`find`] for a stand-in.
 fn find_in_stand_in(source: &dyn Source) -> Place {
     let (mut open, mut other) = (false, false);
     for build in builds::all() {
         match try_build(source, build) {
-            Try::Record(base) => return Place::Record(Located { build, base }),
+            Try::Record(base) => return with_map(source, Located { build, base }),
             Try::Open => open = true,
             Try::OtherRecord => other = true,
             Try::RuledOut => {}
@@ -476,7 +497,7 @@ fn text(source: &dyn Source, base: u64, field: &Field) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{find, locate, read_hero, same_hero, still_there, Hero, Located, Place};
-    use super::{LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST, STILL_THERE_MOST};
+    use super::{FIND_MOST, LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST, STILL_THERE_MOST};
     use crate::builds::{self, Build, Field, Grade, MapFields, Way, IMAGE_BASE};
     use crate::source::testkit::{FakeSource, World, WorldItem};
     use crate::source::{Cost, Source};
@@ -2389,6 +2410,36 @@ mod tests {
         assert_eq!(found(&source, Way::StandIn).0, Place::Unknown);
         source.put(base, &[0; 8]);
         assert_eq!(found(&source, Way::StandIn).0, Place::NotYet(None));
+    }
+
+    #[test]
+    fn the_map_object_must_match_too() {
+        for build in table() {
+            let world = alpha(build);
+            let object = IMAGE_BASE + u64::from(build.map.object);
+            let ways = [Way::Ordinary, Way::StandIn];
+            for way in ways
+                .into_iter()
+                .filter(|way| build.image.is_some() || *way == Way::StandIn)
+            {
+                let place = |change: &dyn Fn(&mut FakeSource)| {
+                    let mut source = world.source();
+                    change(&mut source);
+                    let (place, asked) = found(&source, way);
+                    assert_eq!(asked.last(), Some(&(object, 8)));
+                    assert!(source
+                        .cost()
+                        .within(FIND_MOST.plus(builds::IMAGE_HEADER_MOST)));
+                    place
+                };
+                let other = place(&|source| source.put(object, &[0x11; 8]));
+                assert_eq!(other, Place::Unknown, "build {}", build.name);
+                // Not set up yet, or not to be read: nothing speaks against the build.
+                let not_yet = Place::NotYet(Some(build));
+                assert_eq!(place(&|source| source.put(object, &[0; 8])), not_yet);
+                assert_eq!(place(&|source| source.cut(object, 1)), not_yet);
+            }
+        }
     }
 
     #[test]

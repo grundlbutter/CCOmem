@@ -93,8 +93,8 @@ mod carried;
 pub use carried::Seen;
 use carried::{LastLook, Notes};
 
-/// The most characters that one book holds. When one more comes, one without
-/// a warehouse or a bank leaves, or the new one stays out.
+/// The most characters that one book holds. When one more comes, the one that
+/// was not seen for the longest time leaves.
 pub const MAX_CHARACTERS: usize = 64;
 
 /// The longest name that a character can have, counted in `char`s.
@@ -696,8 +696,7 @@ impl Book {
 
     /// Puts down who a believed look showed: the id, the name and the level,
     /// at the time `now`. A character that is not in the book yet is let in,
-    /// and when the book is full another one leaves, or the new one stays
-    /// out.
+    /// and when the book is full another one leaves.
     ///
     /// Gives `true` when the content of the book changed. A look that shows
     /// what the book holds moves only the time [`Character::seen`]. An id or
@@ -715,8 +714,8 @@ impl Book {
             character.name = name.to_owned();
             character.level = level;
         } else {
-            if self.characters.len() >= MAX_CHARACTERS && !self.make_room() {
-                return false;
+            if self.characters.len() >= MAX_CHARACTERS {
+                self.make_room();
             }
             self.characters
                 .insert(uid, Character::new(uid, name, level, now));
@@ -725,19 +724,13 @@ impl Book {
         true
     }
 
-    /// Lets one character leave. What a look shows comes back with the next
-    /// look. A warehouse or a bank comes back only when the person opens it
-    /// again. So only a character without one leaves: the one that was not
-    /// seen for the longest time. Gives `false` when there is none.
-    fn make_room(&mut self) -> bool {
-        let bare = |character: &&Character| {
-            character.warehouses.is_empty()
-                && character.treasure_bank.is_none()
-                && character.compose_bank.is_none()
-        };
-        let bare = self.characters.values().filter(bare);
-        let leaves = bare.min_by_key(|kept| kept.seen).map(Character::uid);
-        leaves.is_some_and(|uid| self.characters.remove(&uid).is_some())
+    /// Lets the character leave that was not seen for the longest time, with
+    /// all that is kept of it. So a new one never stays out.
+    fn make_room(&mut self) {
+        let oldest = self.characters.values().min_by_key(|kept| kept.seen);
+        if let Some(uid) = oldest.map(Character::uid) {
+            self.characters.remove(&uid);
+        }
     }
 
     /// How many items the warehouses of all characters hold together.

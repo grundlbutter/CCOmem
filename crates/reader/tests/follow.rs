@@ -12,6 +12,7 @@ use ccomem_core::source::testkit::{World, WorldItem};
 use ccomem_reader::books::Books;
 use ccomem_reader::client::State;
 use ccomem_reader::follow::Follower;
+use ccomem_reader::ring_life::{Search, Searcher};
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::BookSource;
 use game::Folder;
@@ -266,4 +267,51 @@ fn arbitrary_messages_do_no_harm() {
     }
     assert!(read > 2_500, "{read}");
     assert!(bench.json().contains("Alpha"));
+}
+
+/// A search that never ends.
+struct Endless;
+
+impl Searcher for Endless {
+    fn begin(&mut self, _search: Search) {}
+
+    fn outcome(&mut self) -> Option<Option<u64>> {
+        None
+    }
+}
+
+#[test]
+fn the_looks_go_on_during_a_search() {
+    let mut bench = bench();
+    for second in 0..30 {
+        bench.world.silver = 600_000 + second;
+        let source = bench.world.source();
+        for _ in 0..10 {
+            let (now, time) = (bench.now, T + second);
+            let (memory, books) = (&bench.memory, &bench.books);
+            let follower = &mut bench.follower;
+            follower.step_with(now, time, &source, memory, &mut Endless, books);
+            bench.now += 100;
+        }
+        let told = second == 0 || bench.json().contains(&bench.world.silver.to_string());
+        assert!(told, "{second}: {}", bench.json());
+    }
+    assert_eq!(bench.follower.shown().ring, None);
+}
+
+#[test]
+fn messages_after_the_character_left_are_nobodys() {
+    let mut bench = bench();
+    bench.follow(3);
+    bench.world.level = 0;
+    bench.say(gold(777_001));
+    bench.follow(2);
+    assert_eq!(bench.follower.shown().state, State::NoCharacter);
+    assert!(!bench.json().contains("777001"), "{}", bench.json());
+    // They come back, and their messages count again.
+    bench.world.level = 70;
+    bench.follow(2);
+    bench.say(gold(777_002));
+    bench.follow(1);
+    assert!(bench.json().contains("777002"));
 }

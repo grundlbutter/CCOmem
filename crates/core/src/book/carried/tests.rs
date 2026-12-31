@@ -271,8 +271,7 @@ fn who_leaves_for_the_65th_character() {
     comes(&mut book);
     assert_eq!(left(&book), [700_000]);
 
-    // Those with a warehouse or a bank stay longer.
-    let mut book = full();
+    // Whatever is kept of it: a warehouse and a bank leave with it, also when all have one.
     let list = Event::WarehouseListed {
         capacity: Some(40),
         items: Vec::new(),
@@ -281,29 +280,15 @@ fn who_leaves_for_the_65th_character() {
         which: Treasure::Meteors,
         total: 5,
     };
-    let compose = Event::ComposeBank {
-        amounts: Vec::new(),
-    };
-    for (number, event) in [list.clone(), said, compose].into_iter().enumerate() {
-        assert!(book.feed(700_000 + number as u64, &[event], T + 70, Some(1002), false));
+    for having in [1, 64] {
+        let mut book = full();
+        for uid in 700_000..700_000 + having {
+            let events = [list.clone(), said.clone()];
+            assert!(book.feed(uid, &events, T + 70, Some(1002), false));
+        }
+        comes(&mut book);
+        assert_eq!(left(&book), [700_000]);
     }
-    comes(&mut book);
-    assert_eq!(left(&book), [700_003]);
-
-    // When all have one, nobody leaves and the new one stays out.
-    let mut book = full();
-    for uid in 700_000..700_064 {
-        book.feed(uid, std::slice::from_ref(&list), T + 70, Some(1002), false);
-    }
-    let rev = book.rev();
-    for now in [T + 900, T + 902, T + 904] {
-        assert!(!book.look(&who(ALPHA, "Alpha", 70), now));
-    }
-    assert_eq!((left(&book), book.rev()), (vec![], rev));
-    // Once the person skips one of them, there is room.
-    assert!(book.skip(700_005));
-    let new = who(ALPHA, "Alpha", 70);
-    assert!((906..912).any(|step| book.look(&new, T + step)));
 }
 
 /// Two clients show Alpha. The one that came later is believed, until

@@ -58,7 +58,16 @@ struct Open {
 
 impl Books {
     /// The books that are kept in this folder. `store` says which characters to leave out.
+    ///
+    /// A new file that never took the place of the old one, because the reader failed in
+    /// between, is removed. Only one reader at a time has the folder.
     pub fn new(folder: &Path, store: Store) -> Books {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".book.new") {
+                // What stays is written over, or removed by a skip.
+                let _ = fs::remove_file(entry.path());
+            }
+        }
         Books {
             folder: folder.to_path_buf(),
             store,
@@ -123,7 +132,8 @@ impl Books {
     }
 
     /// Drops all that is kept of a character, in memory and on disk, and takes nothing more of
-    /// it. A file that was put aside may hold it too, so that is removed as well.
+    /// it. A file that was put aside may hold it too, and so may one that was not finished.
+    /// Both are removed.
     ///
     /// After an error the file may still have it. The same call tries again.
     pub fn skip(&self, user: &Sid, uid: u64) -> io::Result<()> {
@@ -139,10 +149,12 @@ impl Books {
         if unsaved {
             self.write(user, &shelf, &mut file, 0)?;
         }
-        match fs::remove_file(self.path(user, ".bad")) {
+        let remove = |more| match fs::remove_file(self.path(user, more)) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
             _ => Ok(()),
-        }
+        };
+        // One that stays does not keep the other.
+        remove(".bad").and(remove(".new"))
     }
 
     /// Takes the character again, from the next looks on.
@@ -237,7 +249,7 @@ impl Books {
     }
 
     /// Reads the file of an account. A book without a character when there is none, or when it
-    /// is no book: then it is put aside. `None` when it can neither be read nor be put aside.
+    /// is no book: then it is put aside. `None` when it cannot be read, or not be put aside.
     /// Then nothing is kept, because writing would destroy it, and the next call tries again.
     fn read(&self, user: &Sid) -> Option<Book> {
         let path = self.path(user, "");
@@ -250,7 +262,10 @@ impl Books {
         let book = match bytes {
             Ok(bytes) => from_bytes(&bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => return Some(Book::new()),
-            Err(_) => None,
+            Err(_) => {
+                note(Word::BookRefused, &[]);
+                return None;
+            }
         };
         if book.is_some() {
             return book;

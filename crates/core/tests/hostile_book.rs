@@ -212,10 +212,10 @@ fn an_old_word_and_a_clock_set_back() {
     assert_eq!(kept.map(|kept| kept.amount), Some(500));
 }
 
-/// 64 characters with a warehouse each, and a new one without. By the stated
-/// order the one without a warehouse goes first.
+/// 64 characters with a warehouse each, and a new one without. The one that was
+/// not seen for the longest time leaves, and no other one loses anything.
 #[test]
-fn a_newcomer_costs_nobody_a_warehouse() {
+fn a_newcomer_costs_only_the_oldest_a_warehouse() {
     let mut book = Book::new();
     for uid in 1..=MAX_CHARACTERS as u64 {
         enter(&mut book, &who(uid, "Charlie"), T + 10 * uid);
@@ -225,7 +225,8 @@ fn a_newcomer_costs_nobody_a_warehouse() {
     book.look(&new, T + 1_000);
     book.look(&new, T + 1_002);
     let kept = book.characters().filter(|c| c.warehouse(31).is_some());
-    assert_eq!(kept.count(), MAX_CHARACTERS);
+    assert_eq!(kept.count(), MAX_CHARACTERS - 1);
+    assert!(book.character(1).is_none() && book.character(ALPHA).is_some());
 }
 
 // ---- A client that lies ----

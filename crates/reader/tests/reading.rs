@@ -58,7 +58,7 @@ fn reading(world: World, folder: &Folder, test: impl FnOnce(&str)) -> Duration {
         world,
         folder: folder.0.clone(),
         data_pipe: data.clone(),
-        raw_pipe: None,
+        raw_pipe: Some(raw_name(&data)),
         owner: Owner::ThisAccount,
         ends: None,
     };
@@ -81,6 +81,26 @@ fn reading(world: World, folder: &Folder, test: impl FnOnce(&str)) -> Duration {
         running.join().unwrap().unwrap();
         started.elapsed()
     })
+}
+
+/// The name of the raw pipe of the reader with this data pipe.
+fn raw_name(data: &str) -> String {
+    format!("{data}-raw")
+}
+
+/// Waits until the client's receive buffer is found. What came into it before is history.
+fn wait_for_ring(data: &str, pid: u32) {
+    let mut caller = Client::open(&raw_name(data));
+    let started = Instant::now();
+    loop {
+        let place = caller.ask_json(&format!("where {pid}"));
+        if !place.contains("\"ring\": null") {
+            assert!(place.contains("\"ring\": \""), "{place}");
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{place}");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Asks for the book until it holds all of this.
@@ -120,7 +140,8 @@ fn the_book_shows_a_running_client() {
         );
         assert!(rev.contains("\"own_message\": []"));
 
-        // They open a warehouse. The last search for the buffer may be a while ago.
+        // They open a warehouse.
+        wait_for_ring(data, game.pid());
         for (number, payload) in [
             ring::attribute(world.uid, 5, world.silver),
             ring::list(&[7_300_001]),
@@ -198,6 +219,7 @@ fn a_bad_client_never_holds_up_another() {
     let time = reading(both, &folder, |data| {
         let mut caller = Client::open(data);
         wait_for(&mut caller, &["\"Alpha\"", "7100001"]);
+        wait_for_ring(data, good.pid());
         for round in 0..4 {
             // The other one becomes garbage meanwhile.
             if round == 2 {

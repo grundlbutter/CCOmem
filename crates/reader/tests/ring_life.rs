@@ -4,7 +4,8 @@
 mod ring;
 
 use ccomem_core::mem::testkit::FakeMemory;
-use ccomem_reader::ring_life::{Heard, RingLife, AFTER_LEAVING, MOST_RETIRED, WAITS};
+use ccomem_reader::ring_life::{Heard, RingLife, Search, Searcher};
+use ccomem_reader::ring_life::{AFTER_LEAVING, MOST_RETIRED, WAITS};
 use ring::{gold, FakeRing, HISTORY};
 
 const BLOCK: u64 = 0x2000_0000;
@@ -179,4 +180,81 @@ fn a_client_that_is_gone_ends_nothing() {
     memory.set_gone(false);
     say(&mut ring, &memory, 5);
     assert_eq!(life.step(200, true, &memory).frames.len(), 1);
+}
+
+/// A search that is over when the test says so.
+#[derive(Default)]
+struct Slow {
+    search: Option<Search>,
+    found: Option<Option<u64>>,
+    begun: u32,
+}
+
+impl Searcher for Slow {
+    fn begin(&mut self, search: Search) {
+        assert!(self.search.is_none(), "one at a time");
+        self.search = Some(search);
+        self.begun += 1;
+    }
+
+    fn outcome(&mut self) -> Option<Option<u64>> {
+        self.found.take()
+    }
+}
+
+impl Slow {
+    fn finish(&mut self, memory: &FakeMemory) {
+        self.found = Some(self.search.take().unwrap().run(memory));
+    }
+}
+
+#[test]
+fn what_a_long_search_found_is_not_retired_at_once() {
+    let memory = FakeMemory::new();
+    let mut ring = FakeRing::lay(&memory, BLOCK);
+    let (mut life, mut slow) = (RingLife::new(), Slow::default());
+    for now in (0..40_000).step_by(100) {
+        assert_eq!(
+            life.step_with(now, true, &memory, &mut slow),
+            Heard::default()
+        );
+    }
+    assert_eq!((slow.begun, memory.reads().len()), (1, 0));
+    slow.finish(&memory);
+    let first = life.step_with(40_000, true, &memory, &mut slow);
+    assert!(first.missed && first.frames.len() == HISTORY);
+    for now in (40_100..64_900).step_by(100) {
+        life.step_with(now, true, &memory, &mut slow);
+        assert!(life.found(), "{now}");
+    }
+    say(&mut ring, &memory, 5);
+    let heard = life.step_with(64_900, true, &memory, &mut slow);
+    assert_eq!((heard.frames.len(), slow.begun), (1, 1));
+}
+
+#[test]
+fn a_search_is_given_up_when_nobody_wants_it() {
+    for leaves in [true, false] {
+        let memory = FakeMemory::new();
+        FakeRing::lay(&memory, BLOCK);
+        let (mut life, mut slow) = (RingLife::new(), Slow::default());
+        life.step_with(0, true, &memory, &mut slow);
+        if leaves {
+            life.step_with(100, false, &memory, &mut slow);
+        } else {
+            life.let_go();
+        }
+        // It reads nothing more, and no second one begins before it is over.
+        life.step_with(200, true, &memory, &mut slow);
+        assert_eq!(slow.begun, 1);
+        slow.finish(&memory);
+        assert_eq!((memory.reads().len(), memory.listings()), (0, 0));
+        for now in (300..6_000).step_by(100) {
+            life.step_with(now, true, &memory, &mut slow);
+        }
+        assert_eq!(slow.begun, 2);
+        slow.finish(&memory);
+        life.step_with(6_000, true, &memory, &mut slow);
+        assert!(life.found());
+    }
 }

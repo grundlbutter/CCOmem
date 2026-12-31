@@ -497,6 +497,10 @@ const HEADER_PLACE: u64 = 0x3C;
 /// The header proper starts below this. Every program's does.
 const HEADER_BELOW: u32 = 0x1000;
 
+/// What [`image_header`] gives for an image that has no header proper. No
+/// build of the table has these numbers.
+pub const NO_HEADER: (u32, u32) = (0, 0);
+
 /// The four bytes that the header proper starts with.
 const SIGNATURE: u32 = u32::from_le_bytes(*b"PE\0\0");
 
@@ -504,16 +508,21 @@ const SIGNATURE: u32 = u32::from_le_bytes(*b"PE\0\0");
 /// its header. The two together tell one build of the game from another.
 ///
 /// Each number is read alone: where the header proper starts, its signature,
-/// then the two. `None` when one could not be read, when the header would
-/// start at 0x1000 or later, or when it has another signature.
+/// then the two. `None` when one could not be read. [`NO_HEADER`] when the
+/// header would start at 0x1000 or later, or when it has another signature:
+/// then it was read, and it is no game's.
 pub fn image_header(source: &dyn Source) -> Option<(u32, u32)> {
     let number = |at: u64| {
         let bytes = source.read(source.image_base().checked_add(at)?, 4)?;
         u32::try_from(number_at(&bytes, 0, 4)?).ok()
     };
-    let start = u64::from(number(HEADER_PLACE).filter(|start| *start < HEADER_BELOW)?);
+    let start = number(HEADER_PLACE)?;
+    if start >= HEADER_BELOW {
+        return Some(NO_HEADER);
+    }
+    let start = u64::from(start);
     if number(start)? != SIGNATURE {
-        return None;
+        return Some(NO_HEADER);
     }
     Some((number(start + 0x08)?, number(start + 0x50)?))
 }
@@ -725,8 +734,9 @@ mod tests {
             (image_header(&source), source.cost().reads)
         };
         // The header proper starts below 0x1000.
-        assert_eq!(changed(at(0x3C), &0x1000_u32.to_le_bytes()), (None, 1));
-        assert_eq!(changed(at(0x3C), &[0xFF; 4]), (None, 1));
+        let none = Some(NO_HEADER);
+        assert_eq!(changed(at(0x3C), &0x1000_u32.to_le_bytes()), (none, 1));
+        assert_eq!(changed(at(0x3C), &[0xFF; 4]), (none, 1));
         let mut source = world.source();
         source.put(at(0x3C), &0xFFF_u32.to_le_bytes());
         source.put(at(0xFFF), b"PE\0\0");
@@ -734,7 +744,7 @@ mod tests {
         source.put(at(0xFFF + 0x50), &9_u32.to_le_bytes());
         assert_eq!(image_header(&source), Some((7, 9)));
         // Another signature.
-        assert_eq!(changed(at(0x81), b"X"), (None, 2));
+        assert_eq!(changed(at(0x81), b"X"), (none, 2));
         // A part that cannot be read, and an image at the last address.
         for part in [0x3C, 0x80, 0x88, 0xD0] {
             let mut source = world.source();
@@ -749,7 +759,7 @@ mod tests {
         let measured: Vec<_> = table().iter().filter_map(|build| build.image).collect();
         assert_eq!(measured, [(0x6B28_BC6D, 0x28C_C000)]);
         assert_eq!(by_image(measured[0]).map(|build| build.name), Some("1108"));
-        for other in [(0, 0), (measured[0].0, 0), (0, measured[0].1)] {
+        for other in [NO_HEADER, (measured[0].0, 0), (0, measured[0].1)] {
             assert_eq!(by_image(other), None);
         }
     }

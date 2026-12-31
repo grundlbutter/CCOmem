@@ -3,6 +3,7 @@
 use crate::books::Books;
 use crate::follow::Follower;
 use crate::ops::{DataPipe, RawPipe, Reader};
+use crate::ring_life::{Search, Searcher};
 use crate::source::{ProcessMemory, ProcessSource};
 use crate::store::{Sid, Store};
 use crate::world::{Client, Visits, World};
@@ -12,7 +13,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::{Builder, Scope};
+use std::thread::{Builder, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the table of game clients is brought up to date.
@@ -195,14 +196,68 @@ fn millis(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Makes the searches for one client's receive buffer, each on a thread of its own, so that the
+/// looks at the client go on.
+struct Apart<'scope, 'env> {
+    scope: &'scope Scope<'scope, 'env>,
+    client: &'scope Client,
+    stop: &'scope StopFlag,
+    running: Option<ScopedJoinHandle<'scope, Option<u64>>>,
+}
+
+impl Searcher for Apart<'_, '_> {
+    fn begin(&mut self, search: Search) {
+        let (client, stop) = (self.client, self.stop);
+        let run = move || {
+            let ends = || ended(client, stop);
+            search.run(&ProcessMemory::new(client.process(), &ends))
+        };
+        self.running = Builder::new().spawn_scoped(self.scope, run).ok();
+        if self.running.is_none() {
+            note(Word::NoThread, &[client.pid().into()]);
+        }
+    }
+
+    fn outcome(&mut self) -> Option<Option<u64>> {
+        if self.running.as_ref().is_some_and(|one| !one.is_finished()) {
+            return None;
+        }
+        // Without a thread nothing was found, and the next search is a while off.
+        let found = self.running.take().and_then(|one| one.join().ok());
+        Some(found.flatten())
+    }
+}
+
+/// Whether nothing more may be read of a client. A flag that cannot be asked counts as set.
+fn ended(client: &Client, stop: &StopFlag) -> bool {
+    client.closed() || stop.is_set() != Ok(false)
+}
+
 /// Follows one game client until it is closed or the flag is set. Each client has a thread of
 /// its own, so whatever one of them does, the others are read as before.
 fn follow(client: &Client, world: &World, books: &Books, stop: &StopFlag) {
+    std::thread::scope(|scope| {
+        let mut searcher = Apart {
+            scope,
+            client,
+            stop,
+            running: None,
+        };
+        follow_with(client, world, books, stop, &mut searcher);
+    });
+}
+
+fn follow_with(
+    client: &Client,
+    world: &World,
+    books: &Books,
+    stop: &StopFlag,
+    searcher: &mut dyn Searcher,
+) {
     let Some(user) = Sid::parse(client.user()) else {
         return;
     };
-    // A flag that cannot be asked counts as set.
-    let ends = || client.closed() || stop.is_set() != Ok(false);
+    let ends = || ended(client, stop);
     let memory = ProcessMemory::new(client.process(), &ends);
     let mut follower = Follower::new(world.way(), client.number(), user);
     let started = Instant::now();
@@ -214,7 +269,7 @@ fn follow(client: &Client, world: &World, books: &Books, stop: &StopFlag) {
             source.as_ref().is_some_and(|source| {
                 let time = SystemTime::now().duration_since(UNIX_EPOCH);
                 let time = time.map_or(0, |time| time.as_secs());
-                follower.step(millis(started), time, source, &memory, books)
+                follower.step_with(millis(started), time, source, &memory, searcher, books)
             })
         } else {
             follower.end(books)

@@ -6,7 +6,7 @@ mod game;
 
 use ccomem_core::builds::Way;
 use ccomem_reader::world::{World, KEPT, MAX_CLIENTS, TRY_AGAIN};
-use ccomem_win_read::{Caller, Found, GameProcess, OpenError, WinError};
+use ccomem_win_read::{clients, Caller, Found, GameProcess, OpenError, WinError};
 use game::{game, open, owner, SOMEBODY_ELSE};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -119,11 +119,17 @@ fn clients_come_and_go() {
 fn the_real_list_finds_a_client() {
     let game = game();
     let me = owner(&game);
-    let world = World::new();
+    // Others may run on this PC. A test opens none but its own.
+    let pid = game.pid();
+    let list = move || {
+        let mut found = clients()?;
+        found.retain(|client| client.pid == pid);
+        Ok(found)
+    };
+    let world = World::with(Way::Ordinary, list, GameProcess::open);
     world.came(&me);
     world.tick(Instant::now()).unwrap();
-    // Others may run on this PC, so only this one is looked for.
-    assert!(pids(&world, &me).contains(&game.pid()));
+    assert_eq!(pids(&world, &me), [pid]);
 }
 
 #[test]
