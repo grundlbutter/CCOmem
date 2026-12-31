@@ -158,8 +158,10 @@ nowhere else. \"ccomem ha off\" stops that.\n\
 \n\
 YOUR DATA STAYS YOURS, AND DELETING IT IS IN YOUR HANDS.\n\
 You can delete one character or everything at any time, yourself, in your\n\
-account: sign in at example.com, open My data, then Options. Unlinking this PC\n\
-there, or with \"ccomem unlink\", stops all sending to example.com.\n\
+account: sign in at example.com, open My data, then Options. Deleting\n\
+everything also unlinks your PCs. \"ccomem unlink\" stops all sending to\n\
+example.com at once. A PC that is unlinked there stops at its next upload,\n\
+which the site refuses.\n\
 \n\
 You can see exactly what would be sent to your account with \"ccomem preview\".\n\
 \n\

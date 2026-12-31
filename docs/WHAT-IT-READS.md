@@ -119,17 +119,21 @@ When one more comes, the one that was seen longest ago leaves.
 
 When a character is to be skipped, because you deleted it on the site for example, the reader deletes at
 once what it keeps of that character. It takes nothing more of it until you say yes to it again. A list of
-the skipped ids lies in the same folder. Removing CCOmem removes the folder (`docs/DESIGN.md`, section 9).
+the skipped ids lies in the same folder. The reader makes each of these files itself. One that is a link, or
+that belongs to somebody else, is not read: it gets `.broken` after its name, and the reader starts afresh.
+Removing CCOmem removes the folder (`docs/DESIGN.md`, section 9).
 
 What a site holds is another matter. Deleting that is in your own hands, in your account there: My data,
-then Options. Unlinking the PC stops all sending to the site. See [PRIVACY.md](PRIVACY.md).
+then Options. `ccomem unlink` stops all sending to the site at once. Unlinking on the site stops it at the
+next upload, which the site refuses. See [PRIVACY.md](PRIVACY.md).
 
 **The log.** The reader notes seven kinds of event, such as "a client was opened". A line holds the number
 and the word of the event and whole numbers such as a process id. The code that writes it takes no text, so
 no name and no chat can get into it. The lines go to the program's error output. A Windows service has none,
 so an installed reader leaves no log file.
 
-If the reader fails, Windows is asked not to keep a copy of its memory in an error report.
+If the reader crashes, Windows may make an error report. The reader asks Windows at its start to leave its
+working memory (the heap) out of it, and does not run when Windows refuses that.
 
 ## 7. Raw access
 

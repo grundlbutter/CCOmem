@@ -103,6 +103,22 @@ itself when the code changes.)
   its own on a loopback address of the PC (`127.0.0.1`): an address that only programs on the same PC can
   reach. No test talks to a site, to a Home Assistant or to another machine.
 
+The repository also holds small programs for tests, and for trying a part by hand. **None of them reads a
+running game**, and none is part of what gets installed:
+
+| Program | What it does |
+|---|---|
+| `crates/core/examples/bookdump.rs` | makes a book from lines of text and prints it |
+| `crates/core/examples/buildsdump.rs` | prints the table of numbers per game build |
+| `crates/core/examples/clientdump.rs` | makes one look at a game client whose memory is typed in or piped in |
+| `crates/core/examples/framedump.rs` | shows the runs of messages that the search finds in bytes given as text |
+| `crates/core/examples/kindsdump.rs` | shows what the reader makes of messages given as text |
+| `crates/core/examples/pbdump.rs` | shows how one message given as text is taken apart |
+| `crates/reader/examples/standin.rs` | starts a stand-in game with made-up data, to try the reader with |
+| `crates/win-ui/examples/notice.rs` | shows the notice in a window; it keeps nothing and sends nothing |
+| `tools/fakegame` | the stand-in game, and the part of a test that steers it |
+| `tools/pipeclient` | the part of a test that asks a pipe |
+
 Two things that the tests do, and that you may want to know before you run them:
 
 - **If the real game is running at the same time.** Tests ask Windows for the list of processes with the

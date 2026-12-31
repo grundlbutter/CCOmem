@@ -90,8 +90,9 @@ pub fn notice(site: &str) -> Result<Notice, BadSite> {
         yours: "Your data stays yours, and deleting it is in your hands.".to_string(),
         deleting: format!(
             "You can delete one character or everything at any time, yourself, in your \
-             account: sign in at {site}, open My data, then Options. Unlinking this PC there, \
-             or with \"ccomem unlink\", stops all sending to {site}."
+             account: sign in at {site}, open My data, then Options. Deleting everything also \
+             unlinks your PCs. \"ccomem unlink\" stops all sending to {site} at once. A PC that \
+             is unlinked there stops at its next upload, which the site refuses."
         ),
         preview: "You can see exactly what would be sent to your account with \"ccomem preview\"."
             .to_string(),
@@ -165,7 +166,9 @@ your totals to the address you give, and nowhere else. \"ccomem ha off\" stops t
 \n\
 Your data stays yours, and deleting it is in your hands. You can delete one character or \
 everything at any time, yourself, in your account: sign in at example.com, open My data, then \
-Options. Unlinking this PC there, or with \"ccomem unlink\", stops all sending to example.com.\n\
+Options. Deleting everything also unlinks your PCs. \"ccomem unlink\" stops all sending to \
+example.com at once. A PC that is unlinked there stops at its next upload, which the site \
+refuses.\n\
 \n\
 You can see exactly what would be sent to your account with \"ccomem preview\".\n\
 \n\
@@ -296,7 +299,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
         assert!(notice.deleting.starts_with("You can delete one character"));
         assert!(notice
             .deleting
-            .ends_with("or with \"ccomem unlink\", stops all sending to example.com."));
+            .ends_with("stops at its next upload, which the site refuses."));
         assert_eq!(
             notice.preview,
             "You can see exactly what would be sent to your account with \"ccomem preview\"."
@@ -327,6 +330,22 @@ You can change these choices at any time with \"ccomem consent\".\n\
             assert!(!text.contains('\n'), "{name} has a line break");
             assert!(!text.contains("  "), "{name} has two spaces in a row");
         }
+    }
+
+    /// What a person has to know about deleting and unlinking, in four short sentences.
+    #[test]
+    fn deleting_and_unlinking_are_told() {
+        let deleting = for_example_com().deleting;
+
+        for told in [
+            "delete one character or everything at any time, yourself, in your account",
+            "Deleting everything also unlinks your PCs.",
+            "\"ccomem unlink\" stops all sending to example.com at once.",
+            "A PC that is unlinked there stops at its next upload, which the site refuses.",
+        ] {
+            assert!(deleting.contains(told), "{told}");
+        }
+        assert_eq!(deleting.matches(". ").count() + 1, 4);
     }
 
     #[test]

@@ -14,8 +14,8 @@ bag, silver, warehouses, bank counts), and does two things with it:
 2. **Their account on a site.** After the person links the PC to their account, it sends the lists to that
    site about once a minute while something changed, so they can see their own characters in a browser.
    Their data stays theirs, and deleting it is in their own hands: one character or everything, at any time,
-   in their account on the site (My data, then Options). Unlinking the PC stops all sending to the site.
-   The summary for the person's own Home Assistant is separate: it needs no link, and `ccomem ha off`
+   in their account on the site (My data, then Options). `ccomem unlink` stops all sending to the site at
+   once. The summary for the person's own Home Assistant is separate: it needs no link, and `ccomem ha off`
    switches it off (section 7).
 
 It reads. It never writes to the game, never sends input, never injects code, never hides itself, and does not
@@ -62,7 +62,8 @@ stopped service, and where there is no service they have Windows ask. The progra
 sign-in never causes a Windows prompt: it starts a stopped service, else it waits. `ccomem status`, `preview`
 and `characters` start a stopped service too, and never cause a prompt.
 
-There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence.
+There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence. So does the
+first one when another program has taken the name of a pipe before it (`SECURITY.md`, section 3).
 
 For tests and for development the reader has a third way, `console --stand-in <process id> --data <folder>`
 (`LOCAL-API.md`, section 6). It needs no administrator rights and refuses to start with them. It reads only
@@ -188,7 +189,7 @@ built on.
 9. One client's failure drops that client only. The reader's log takes an event number and whole numbers; no
    text from the game can be passed to it. It goes to the error output only. A Windows service has none, so
    an installed reader leaves no log. The text of a panic (what a program leaves when it stops on an error
-   of its own) is fixed. The reader asks Windows not to keep a copy of its memory when it fails.
+   of its own) is fixed. The reader asks Windows to leave its heap memory out of error reports.
 10. **Only while somebody asks.** The reader opens the game clients of a Windows user only while a program of
     that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its
     handles and goes on reading for 60 s (so that a restarted app costs no new search); then it closes them
@@ -244,11 +245,16 @@ built on.
      paste or to answer. So a PC cannot be linked from a browser on another device.
    - `ccomem unlink` ends the link: the site forgets the key, and all sending to the site stops. What was
      sent stays in the account until the person deletes it there (My data, then Options); the app says so.
+     A PC that is unlinked on the site, alone or because the person deleted everything there, is not told. It
+     learns it from the answer to its next upload, which the site refuses without storing anything of it. The
+     app then sends nothing more there. It keeps the key and the copies of what was sent until `ccomem unlink`
+     or `ccomem link`, for no answer deletes a key (point 6).
      Unlinking does not switch off sending to the person's own Home Assistant: where they set that up, the
      app goes on sending there whenever it runs (point 9), until they switch it off with `ccomem ha off`.
 4. **Characters.** For each character the reader knows, the person says once: send, or never. Only "send"
    ones are ever in a batch. A character the site told the app to skip is never sent again until the person
-   says so here. The reader looks at the game only while a program is connected, so its first answer may hold
+   says so here. (If they deleted it on the site, the site takes it again only after "Take again" there.) The
+   reader looks at the game only while a program is connected, so its first answer may hold
    nobody. `ccomem characters`, and `ccomem link` at its end, then ask again every half second for at most 8
    seconds. If still no character is there, they say why, as far as the reader knows it. `status`, `preview`
    and the overview do not wait.
@@ -332,8 +338,9 @@ A window (in a console session without a desktop: the same text as a form), with
 > you give, and nowhere else. "ccomem ha off" stops that.
 >
 > **Your data stays yours, and deleting it is in your hands.** You can delete one character or everything at
-> any time, yourself, in your account: sign in at {site}, open My data, then Options. Unlinking this PC there,
-> or with "ccomem unlink", stops all sending to {site}.
+> any time, yourself, in your account: sign in at {site}, open My data, then Options. Deleting everything also
+> unlinks your PCs. "ccomem unlink" stops all sending to {site} at once. A PC that is unlinked there stops at
+> its next upload, which the site refuses.
 >
 > You can see exactly what would be sent to your account with "ccomem preview".
 >
@@ -353,10 +360,10 @@ that the notice named; a later version of the notice is shown again.
 value of the `"site"` setting: section 5), the notice is shown again with that site's name. An answer given
 for one site never counts for another.
 
-Where the notice says "nothing, until you link this PC", "to {site} only" and "stops all sending", it speaks
-of what goes to the site that it names. A person who sets up their own Home Assistant has the app send a
-summary there as well (section 7). That needs no link: the app sends it with or without one. Unlinking does
-not switch it off: `ccomem ha off` does.
+Where the notice says "nothing, until you link this PC", "to {site} only" and "stops all sending to {site}",
+it speaks of what goes to the site that it names. A person who sets up their own Home Assistant has the app
+send a summary there as well (section 7). That needs no link: the app sends it with or without one. Unlinking
+does not switch it off: `ccomem ha off` does.
 
 ## 7. Home Assistant
 
@@ -386,8 +393,8 @@ Then the message and the key travel over that network without encryption. Every 
 
 - **The site** gets what the person lets this PC send, and nothing else. It cannot make the PC send more.
 - **A person who links at a site trusts that site's operator with what they send.** Deleting it is in the
-  person's own hands, in their account on the site (My data, then Options), and unlinking stops all sending
-  to that site.
+  person's own hands, in their account on the site (My data, then Options), and `ccomem unlink` stops all
+  sending to that site at once.
 - **Whoever runs the server a site is hosted on, or a proxy in front of it,** can see what the site sees.
 - **Other programs run by the same Windows user** can ask the reader for the same decoded data the app gets.
   That is what a local API is. They can also use the PC's key while the person is signed in to Windows. With
@@ -462,7 +469,9 @@ Then, in this order:
    person's sign-in programs;
 2. after the Windows prompt: it stops and removes the service, the switch for raw access, the entry under
    installed programs, `%ProgramData%\CCOmem\` with the books of all Windows users, and the install folder.
-   Its own file, and any program that still runs, is marked to be removed at the next restart;
+   Its own file, and any program that still runs, is marked to be removed at the next restart. If
+   `%ProgramData%\CCOmem\` could not be removed, setup says that not everything was. The entry is gone then,
+   so a later install refuses to go on until an administrator has removed that folder;
 3. as the person again: it removes their folder `%LOCALAPPDATA%\CCOmem\`, only if the box was ticked and the
    unlinking worked.
 
@@ -479,7 +488,9 @@ Either way (service or prompt, section 2) the reader only ever runs with its hig
 download folder" mode, because every program of the person could then swap the file before they approve the
 prompt.
 
-Every program first limits where Windows may load libraries from to the system folder. No elevated step
+Every program first limits where Windows may load libraries from to the system folder. Then it asks Windows to
+leave its heap memory out of error reports; when Windows refuses that, the reader does not start, and the
+other programs go on. No elevated step
 works in a temporary folder or follows a link when it creates or deletes a folder. Even so, one point is
 open: started from a download folder, setup may load a library that somebody planted beside it. Until that
 is closed, the instructions say to start setup from a new, empty folder (section 10).

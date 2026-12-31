@@ -63,9 +63,19 @@ put data in, until the member unlinks it.
   that no such bytes can stop it or lead it astray, and tests try. That is no proof.
 - **The connections are shared.** Each pipe has 32 places for all Windows accounts of the PC together. One
   account can use them all up, and then another gets the answer `busy`.
+- **The name of the reader's pipe can be taken.** Any Windows account of the PC can make a pipe of that name
+  before the reader starts. Then the reader ends with status 4, and nobody on that PC gets data from it until
+  the other program ends. Nobody's data is given away: the app accepts only a pipe that belongs to Windows
+  itself or to the administrators. In `ccomem status` a person then usually reads "The reader could not be
+  asked: another program answered in the reader's place." An administrator can find the program, with a tool
+  that shows which program has a pipe named `ccomem-data` or `ccomem-raw` open, and end it.
+- **Nobody asks whether a certificate was revoked.** A site's certificate can be taken back before it runs
+  out, for example when its key was stolen. The program does not have Windows ask for that. Somebody on the
+  way who holds the key of a revoked certificate would be believed until it runs out.
 - **A site's operator** can read everything that the site gets. So can whoever runs the machines that it is
   on or a service in front of it. Deleting is in your own hands, in your account there: My data, then
-  Options. Unlinking stops all sending to the site. Whether a site really deletes, the program cannot check.
+  Options. `ccomem unlink` stops all sending to the site at once. A PC that is unlinked on the site stops at
+  its next upload, which the site refuses. Whether a site really deletes, the program cannot check.
 - **An upload proves nothing about the game.** A person can send made-up data into their own account. A site
   must not treat what it gets as proof.
 - **Home Assistant over `http`.** In your own network the message and the key of the integration may travel

@@ -22,9 +22,10 @@ Linking itself sends a few things to the site, and none of them is about your ch
 the public half of a new key, a label for the PC ("My PC" unless you changed it, never the computer's name),
 the program's version, and a check value for the way back. Your own Home Assistant is separate: section 7.
 
-**You can stop it, and delete what was sent, yourself.** `ccomem unlink`, or unlinking in your account,
-stops all sending to the site. Deleting is in your own hands, in your account there: My data, then Options.
-More in [PRIVACY.md](PRIVACY.md).
+**You can stop it, and delete what was sent, yourself.** `ccomem unlink` stops all sending to the site at
+once. Unlinking in your account on the site works from the next upload on: that one still leaves the PC, the
+site refuses it without storing anything of it, and the program then stops. Deleting is in your own hands, in
+your account there: My data, then Options. More in [PRIVACY.md](PRIVACY.md).
 
 ## 2. Where to, and how often
 

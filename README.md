@@ -45,10 +45,12 @@ account there, and you said yes for the character in question. `ccomem preview` 
 sent. A site can tell the program to send less. Only you, at this PC, can make it send more.
 
 **Your data stays yours, and deleting it is in your hands.** You can delete one character or everything, at
-any time, yourself, in your account on the site: My data, then Options. Unlinking this PC, there or with
-`ccomem unlink`, stops all sending to the site (not the summary for your own Home Assistant: section 7). What
-was sent stays in your account until you delete it there, also after you remove the program. When you link at
-a site, you trust its operator with what you send. More: [docs/PRIVACY.md](docs/PRIVACY.md).
+any time, yourself, in your account on the site: My data, then Options. Deleting everything there also unlinks
+your PCs. `ccomem unlink`, at this PC, stops all sending to the site at once (not the summary for your own
+Home Assistant: section 7). A PC that is unlinked on the site learns it from the answer to its next upload,
+which the site refuses, and then sends no more. What was sent stays in your account until you delete it there,
+also after you remove the program. When you link at a site, you trust its operator with what you send. More:
+[docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## 5. The state of the project
 
@@ -121,10 +123,11 @@ or `ccomem link --site <address>`. The program then talks to that site and to no
 again with its name. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the contract. A site can make the program send
 less, never more, and must not treat what a PC sends as proof.
 
-The notice tells each person, in fixed words and with your site's name, that they can delete one character
-or everything at your site themselves, under My data, then Options. The contract has no rule about that, and
-the program cannot check it. If your site does not offer it, the notice says something untrue about your
-site, so please build it.
+The notice tells each person, in fixed words and with your site's name, that they can delete one character or
+everything at your site themselves, under My data, then Options, that deleting everything also unlinks their
+PCs, and that your site refuses the uploads of a PC that was unlinked there. The contract has no rule about
+deleting, and the program cannot check it. If your site does not offer it, the notice says something untrue
+about your site, so please build it.
 
 ## 9. Building it yourself
 

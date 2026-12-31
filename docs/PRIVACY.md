@@ -11,12 +11,18 @@ game's own protection, and nothing ever will. You use it at your own risk. Versi
 
 Your data stays yours. You need nobody's help for any of this, and you can do it at any time.
 
-- **On the site:** sign in to your account there, open My data, then Options. You can delete one character
-  or everything. The site tells the program not to send a deleted character again. Only your yes at this PC
-  changes that (`ccomem characters`, with a link or without one).
-- **Stop the sending:** unlink the PC, in your account or with `ccomem unlink`. That stops all sending to
-  the site. `ccomem unlink` also deletes this PC's key and its copies of what it sent. What the site already
-  has stays there until you delete it there.
+- **On the site:** sign in to your account there, open My data, then Options.
+  - *One character:* the site deletes it and stores nothing more of it. When this PC next sends something of
+    that character, the site's answer tells the program to leave it out. It is sent and stored again only
+    after two things: you choose "Take again" on the site, and you say yes at this PC (`ccomem characters`).
+  - *Everything:* the site deletes all that it holds about your characters, forgets your choices there, and
+    unlinks all PCs of your account. To use the site again, you link the PC anew.
+- **Stop the sending at once:** `ccomem unlink`, at the PC. It also deletes this PC's key and its copies of
+  what it sent. What the site already has stays there until you delete it there.
+- **Unlink on the site:** the PC is not told. It learns it from the answer to its next upload, so one more
+  upload can leave the PC. The site refuses it without storing anything of it, and the program then sends
+  nothing more there. The key, of no use at that site any more, and the copies of what was sent stay on the PC
+  until you run `ccomem unlink` there or link it again.
 - **Home Assistant** goes on after unlinking. `ccomem ha off` stops it. What your Home Assistant has kept,
   you delete there.
 - **Removing CCOmem** (`ccomem uninstall`) removes the programs, the reader's service and the reader's own

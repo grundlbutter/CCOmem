@@ -494,7 +494,8 @@ impl Asking<'_> {
         let skipped = skipped_now || self.old_skips.contains(&uid);
         if skipped {
             self.say(&format!(
-                "The site said to skip {name}, usually because you deleted it there."
+                "The site said to skip {name}, usually because you deleted it there. Then the \
+                 site takes it again only after you chose Take again there too."
             ));
         }
         let again = if skipped { " again" } else { "" };

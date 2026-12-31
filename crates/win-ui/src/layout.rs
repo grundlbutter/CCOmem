@@ -174,8 +174,9 @@ setup\", this PC sends the names, levels and silver of all your characters, who 
 your totals to the address you give, and nowhere else. \"ccomem ha off\" stops that.\n\
 \n\
 You can delete one character or everything at any time, yourself, in your account: sign in at \
-example.com, open My data, then Options. Unlinking this PC there, or with \"ccomem unlink\", \
-stops all sending to example.com.\n\
+example.com, open My data, then Options. Deleting everything also unlinks your PCs. \"ccomem \
+unlink\" stops all sending to example.com at once. A PC that is unlinked there stops at its next \
+upload, which the site refuses.\n\
 \n\
 You can see exactly what would be sent to your account with \"ccomem preview\".";
 

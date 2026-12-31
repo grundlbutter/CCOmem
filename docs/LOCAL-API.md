@@ -162,6 +162,6 @@ section 1 fails there: a test compares the program file of the process that serv
 | 1 | it failed, or it was started with words that it does not know |
 | 2 | it was told to run as a service, and Windows did not start it as one |
 | 3 | it refused: its rights, its folder or its data folder are not as they must be |
-| 4 | another reader has the pipes already |
+| 4 | the name of a pipe is taken: by another reader, or by any other program that made a pipe of that name first |
 
 `console --stand-in` ends with 0 or 1 only: every failure is 1, a refusal because of administrator rights too.

@@ -194,8 +194,8 @@ pub const REMOVED: &str = "CCOmem is removed from this PC.";
 
 /// What the last window of a removal says is still there.
 pub const WHAT_STAYS: &str =
-    "What stays: the CCOmem settings of other Windows accounts on this PC, and what a site \
-     holds.";
+    "What stays: the CCOmem settings and keys of other Windows accounts on this PC, and what a \
+     site holds.";
 
 /// Added to it when the box was not ticked.
 pub const OWN_FILES_STAY: &str =
@@ -647,8 +647,8 @@ mod tests {
         (REMOVED, "CCOmem is removed from this PC."),
         (
             WHAT_STAYS,
-            "What stays: the CCOmem settings of other Windows accounts on this PC, and what a \
-             site holds.",
+            "What stays: the CCOmem settings and keys of other Windows accounts on this PC, and \
+             what a site holds.",
         ),
         (
             OWN_FILES_STAY,
