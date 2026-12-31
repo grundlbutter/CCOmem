@@ -57,3 +57,61 @@ pub fn keep_memory_out_of_reports() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LOCAL_SYSTEM;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, WinLocalServiceSid, WinLocalSystemSid, SECURITY_MAX_SID_SIZE,
+        WELL_KNOWN_SID_TYPE,
+    };
+
+    /// The security identifier that Windows itself makes for one of its own accounts, as
+    /// the text that Windows itself writes for it.
+    fn identifier_of(account: WELL_KNOWN_SID_TYPE) -> String {
+        let mut identifier = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+        let mut size = SECURITY_MAX_SID_SIZE;
+        // SAFETY: `identifier` may be written, is as large as any security identifier and
+        // aligned for one, and `size` says how many bytes it has.
+        let made = unsafe {
+            CreateWellKnownSid(
+                account,
+                null_mut(),
+                identifier.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        assert_ne!(made, 0, "make the identifier");
+
+        let mut text = null_mut();
+        // SAFETY: Windows just wrote a whole security identifier into `identifier`, and
+        // `text` is a place for one pointer.
+        let converted =
+            unsafe { ConvertSidToStringSidW(identifier.as_mut_ptr().cast(), &mut text) };
+        assert_ne!(converted, 0, "write the identifier as text");
+        // SAFETY: Windows put a UTF-16 string that ends with a zero at `text`, so every
+        // unit up to that zero may be read.
+        let written = unsafe {
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        };
+        // SAFETY: Windows gave this pointer out to be freed with this call, and it is
+        // freed once: nothing uses it after this line.
+        let freed = unsafe { LocalFree(text.cast()) }.is_null();
+        assert!(freed, "free the text");
+        written
+    }
+
+    #[test]
+    fn local_system_is_what_windows_calls_it() {
+        assert_eq!(LOCAL_SYSTEM, identifier_of(WinLocalSystemSid));
+        // And not the one of an account with a name much like it.
+        assert_ne!(LOCAL_SYSTEM, identifier_of(WinLocalServiceSid));
+    }
+}

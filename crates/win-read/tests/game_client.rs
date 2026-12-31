@@ -8,8 +8,10 @@ use ccomem_win_read::{
     ACCESS_QUERY_AND_READ, GAME_CLIENT, MAX_READ,
 };
 use common::{
-    debug_is_on, game, may_debug_programs, named, own_user, pattern, Protect, NO_SUCH_PID,
+    beside, debug_is_on, game, may_debug_programs, named, own_user, pattern, Protect, NO_SUCH_PID,
+    RIGHT_TO_ASK, RIGHT_TO_READ,
 };
+use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
@@ -22,10 +24,6 @@ const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_READONLY: u32 = 0x02;
 const PAGE_READWRITE: u32 = 0x04;
 const ERROR_ACCESS_DENIED: u32 = 5;
-
-// The two rights that the stand-in can be told to refuse.
-const RIGHT_TO_READ: u32 = 0x0010;
-const RIGHT_TO_ASK: u32 = 0x0400;
 
 const KIB: usize = 1024;
 
@@ -220,6 +218,8 @@ fn too_large_a_read_is_refused() {
         process.read_into(block, &mut buf).unwrap_err(),
         ReadError::TooLarge
     );
+    // After this error too the buffer holds zeros, and not what it held before.
+    assert!(buf.iter().all(|&byte| byte == 0), "the buffer was kept");
     // Too large also where nothing could be read anyway.
     assert_eq!(
         process.read(u64::MAX, MAX_READ + 1).unwrap_err(),
@@ -439,7 +439,34 @@ fn a_killed_stand_in_is_gone() {
 #[test]
 fn a_process_id_nobody_has_is_gone() {
     assert_eq!(GameProcess::open(NO_SUCH_PID).unwrap_err(), OpenError::Gone);
-    assert_eq!(GameProcess::open(0).unwrap_err(), OpenError::Gone);
+    for number in 0..4 {
+        assert_eq!(
+            GameProcess::open(number).unwrap_err(),
+            OpenError::Gone,
+            "{number}"
+        );
+    }
+}
+
+#[test]
+fn a_number_beside_a_process_id_is_gone() {
+    let game = game();
+    let other = named("NotImConquer.exe");
+    // Windows opens the stand-in for each of these numbers too, and none of them is the
+    // id of a process. So each is gone, whatever Windows found for it.
+    for pid in [game.pid(), other.pid()] {
+        for number in beside(pid) {
+            assert_eq!(
+                GameProcess::open(number).unwrap_err(),
+                OpenError::Gone,
+                "{number}, beside {pid}"
+            );
+        }
+    }
+    // The stand-in itself is opened as before, and under the id that the list gives it.
+    let process = GameProcess::open(game.pid()).unwrap();
+    assert_eq!(process.pid(), game.pid());
+    assert!(listed(process.pid()));
 }
 
 #[test]
@@ -475,6 +502,16 @@ fn a_client_that_refuses_reading_is_denied() {
         assert_eq!(opened.unwrap().access(), ACCESS_QUERY_AND_READ);
     } else {
         assert_eq!(opened.unwrap_err(), OpenError::AccessDenied);
+    }
+    // Windows answers the same for the numbers after the stand-in's id as for the id. No
+    // process has those numbers: they are gone, and not a client that refuses.
+    for number in beside(game.pid()) {
+        assert_eq!(
+            GameProcess::open(number).unwrap_err(),
+            OpenError::Gone,
+            "{number}, beside {}",
+            game.pid()
+        );
     }
 }
 
@@ -518,6 +555,18 @@ fn falls_back_to_the_narrower_rights() {
     assert_eq!(process.read(block, 4).unwrap_err(), ReadError::Gone);
 }
 
+/// Waits up to a few seconds for a process id to leave the list of game clients. Only the
+/// list is read meanwhile: nothing is asked of the process.
+fn leaves_the_list(pid: u32) -> bool {
+    for _ in 0..100 {
+        if !listed(pid) {
+            return true;
+        }
+        sleep(Duration::from_millis(30));
+    }
+    false
+}
+
 #[test]
 fn other_clients_are_opened_or_skipped() {
     // The real game may be running, with more rights than this test has. Windows then
@@ -530,10 +579,28 @@ fn other_clients_are_opened_or_skipped() {
         match GameProcess::open(found.pid) {
             // A stand-in of another test, or a client this test may open.
             Ok(process) => assert_eq!(process.pid(), found.pid),
-            // A client with more rights; one that ended since it was listed; a process id
-            // that went to another program since then.
-            Err(OpenError::AccessDenied | OpenError::Gone | OpenError::NotAGameClient) => {}
+            // A client with more rights.
+            Err(OpenError::AccessDenied) => {}
             Err(OpenError::Other(error)) => panic!("a client could not be opened: {error}"),
+            // Left are "gone" and "not a game client". They are right for a client that
+            // ended since it was listed, and for a process id that went to another program
+            // since then. Such a client leaves the list. For one that still runs, only the
+            // answers above are right.
+            Err(error) => {
+                if leaves_the_list(found.pid) {
+                    continue;
+                }
+                // Still listed: then a new client was given the old process id meanwhile,
+                // and it is opened or refused like any other.
+                match GameProcess::open(found.pid) {
+                    Ok(process) => assert_eq!(process.pid(), found.pid),
+                    Err(OpenError::AccessDenied) => {}
+                    Err(again) => panic!(
+                        "client {} still runs, and opening it gave {error:?}, then {again:?}",
+                        found.pid
+                    ),
+                }
+            }
         }
     }
 }

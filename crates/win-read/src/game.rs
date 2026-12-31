@@ -4,7 +4,7 @@ use crate::token::Token;
 use crate::{last_code, last_error, Result, WinError};
 use std::ffi::{c_void, OsString};
 use std::fmt;
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
@@ -19,11 +19,12 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
 use windows_sys::Win32::System::ProcessStatus::{
-    K32EnumProcessModulesEx, K32GetModuleInformation, LIST_MODULES_ALL, MODULEINFO,
+    K32EnumProcessModulesEx, K32EnumProcesses, K32GetModuleInformation, LIST_MODULES_ALL,
+    MODULEINFO,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_VM_READ,
 };
@@ -45,6 +46,9 @@ pub const MAX_READ: usize = 1 << 20;
 
 /// No path in Windows is longer than this many UTF-16 units.
 const LONGEST_PATH: u32 = 32768;
+
+/// How many process ids Windows is asked for at once. A PC runs far fewer processes.
+const MOST_PROCESS_IDS: usize = 65536;
 
 /// The two sets of rights. The one call that opens a process takes this type and nothing
 /// else, so no game client is ever opened with any other right.
@@ -75,8 +79,8 @@ pub struct Found {
 pub enum OpenError {
     /// No process has this id, or the process has ended.
     Gone,
-    /// Windows refused. This is what to expect of a client that runs with more rights than
-    /// the program that asks.
+    /// A process has this id, and Windows refused to open it. This is what to expect of a
+    /// client that runs with more rights than the program that asks.
     AccessDenied,
     /// The process is another program: its image file is not named like the game's client.
     NotAGameClient,
@@ -188,6 +192,36 @@ pub fn clients() -> Result<Vec<Found>> {
     }
 }
 
+/// Whether it is certain that no running process has this id.
+///
+/// This asks Windows for the ids of all processes and opens none of them. It takes far
+/// less time than reading the list that [`clients`] reads.
+fn no_process_has(pid: u32) -> Result<bool> {
+    let mut ids = vec![0u32; MOST_PROCESS_IDS];
+    let mut filled = 0;
+    // SAFETY: `ids` may be written and is as long, in bytes, as the length given, and
+    // `filled` is a place for one number.
+    let listed = unsafe {
+        K32EnumProcesses(
+            ids.as_mut_ptr(),
+            size_of_val(ids.as_slice()) as u32,
+            &mut filled,
+        )
+    };
+    if listed == 0 {
+        return Err(last_error("K32EnumProcesses"));
+    }
+    Ok(is_missing(&ids, filled as usize / size_of::<u32>(), pid))
+}
+
+/// Whether `pid` is certainly none of the first `count` ids of a list that Windows filled.
+///
+/// Windows does not say when it had more ids than the list has room for. So a list that
+/// came back full may lack some, and then nothing is certain about an id that is not in it.
+fn is_missing(ids: &[u32], count: usize, pid: u32) -> bool {
+    count < ids.len() && !ids.iter().take(count).any(|&id| id == pid)
+}
+
 /// An open game client. It is closed when the value is dropped.
 ///
 /// The handle inside has the rights to ask Windows about the process and to read its
@@ -204,17 +238,38 @@ impl GameProcess {
     ///
     /// It is opened with [`ACCESS_QUERY_AND_READ`]. Only where Windows refuses that with
     /// "access denied" is [`ACCESS_LIMITED_QUERY_AND_READ`] asked for instead.
+    ///
+    /// The number must be the id of a process, exactly. Windows itself is less strict about
+    /// it and finds a process for some numbers that are no process id. Here such a number
+    /// is [`OpenError::Gone`], like every other number that no process has.
     pub fn open(pid: u32) -> std::result::Result<GameProcess, OpenError> {
-        let (handle, access) =
-            with_fallback(|access| open_process(pid, access)).map_err(OpenError::from_code)?;
+        // Windows has been seen to leave the two lowest bits of the number out of account:
+        // it finds the same process for four numbers, of which one is that process's id.
+        // So that Windows opens a process for `pid`, or refuses to, does not say that a
+        // process has this id. That is checked in both cases.
+        let answer = with_fallback(|access| open_process(pid, access));
+        let (handle, access) = match answer.map_err(OpenError::from_code) {
+            Ok(opened) => opened,
+            // Nothing was opened, so there is no handle to ask. Windows' list of process
+            // ids says whether a process has this one.
+            Err(OpenError::AccessDenied) if no_process_has(pid).map_err(OpenError::Other)? => {
+                return Err(OpenError::Gone);
+            }
+            Err(error) => return Err(error),
+        };
+        // A handle cannot change what it stands for, so the handle is asked which process
+        // it is.
+        let id = process_id(&handle).map_err(OpenError::Other)?;
+        if id != pid {
+            return Err(OpenError::Gone);
+        }
         let process = GameProcess {
-            pid,
+            pid: id,
             handle,
             access,
         };
         // Windows may have given the process id to another program since the list of
-        // processes was read. A handle cannot change what it stands for, so the handle is
-        // asked which program it is.
+        // processes was read. So the handle is also asked which program it is.
         let image = process.image_wide();
         // A program that has ended can still be opened while another program holds it, and
         // one that runs can end at any moment. Then it is gone, whatever was answered.
@@ -326,6 +381,12 @@ impl GameProcess {
     }
 
     /// Whether it still runs.
+    ///
+    /// Windows tells this by the exit code of the process, and 259 is its code for "still
+    /// runs". A process that ended with exactly that code therefore counts as running here
+    /// for as long as it is held open: a read from it fails as [`ReadError::Unreadable`],
+    /// and opening it again as [`OpenError::Other`], neither as gone. The list of
+    /// [`clients`] has no such limit: a process that is no longer in it has ended.
     pub fn alive(&self) -> bool {
         let mut code = 0;
         // SAFETY: the handle is open, and `code` is a place for one number.
@@ -344,21 +405,21 @@ impl GameProcess {
         Ok(bytes)
     }
 
-    /// Fills `buf` with the bytes at the address `addr`: all of it, or an error. After an
-    /// error `buf` holds zeros, never a part of the range.
+    /// Fills `buf` with the bytes at the address `addr`: all of it, or an error. A `buf`
+    /// longer than [`MAX_READ`] is an error. After every error `buf` holds zeros: never a
+    /// part of the range, and never what it held before.
     pub fn read_into(&self, addr: u64, buf: &mut [u8]) -> std::result::Result<(), ReadError> {
-        if buf.len() > MAX_READ {
-            return Err(ReadError::TooLarge);
-        }
-        if self.copy(addr, buf) {
+        let error = if buf.len() > MAX_READ {
+            ReadError::TooLarge
+        } else if self.copy(addr, buf) {
             return Ok(());
-        }
-        buf.fill(0);
-        if self.alive() {
-            Err(ReadError::Unreadable)
+        } else if self.alive() {
+            ReadError::Unreadable
         } else {
-            Err(ReadError::Gone)
-        }
+            ReadError::Gone
+        };
+        buf.fill(0);
+        Err(error)
     }
 
     /// Its regions of memory that are in use, in the order of their addresses.
@@ -471,6 +532,18 @@ fn open_process(pid: u32, access: Access) -> std::result::Result<OwnedHandle, u3
     // SAFETY: Windows just gave out this handle and nothing else holds it, so this value
     // alone closes it.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// The id of the process that an open handle stands for.
+fn process_id(process: &OwnedHandle) -> Result<u32> {
+    // SAFETY: the handle is open for as long as it is borrowed, and the call takes
+    // nothing else.
+    let id = unsafe { GetProcessId(process.as_raw_handle()) };
+    // The call answers 0 when it failed. No process that can be opened has that id.
+    if id == 0 {
+        return Err(last_error("GetProcessId"));
+    }
+    Ok(id)
 }
 
 /// Asks for the first set of rights and, only where Windows answers that with "access
@@ -587,6 +660,43 @@ mod tests {
                 code: 6
             })
         );
+    }
+
+    #[test]
+    fn a_handle_says_which_process_it_is() {
+        // This test's own process, opened with each of the two sets of rights.
+        let own = std::process::id();
+        for access in [Access::QueryAndRead, Access::LimitedQueryAndRead] {
+            let handle = open_process(own, access).unwrap();
+            assert_eq!(process_id(&handle), Ok(own), "{access:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_running_process_is_in_the_list() {
+        assert_eq!(no_process_has(std::process::id()), Ok(false));
+        assert_eq!(no_process_has(u32::MAX - 3), Ok(true));
+    }
+
+    #[test]
+    fn only_a_whole_list_lacks_an_id() {
+        // Windows filled three of the four places, so it had no more ids than these.
+        assert!(is_missing(&[4, 8, 12, 16], 3, 20));
+        assert!(!is_missing(&[4, 8, 12, 16], 3, 4));
+        assert!(!is_missing(&[4, 8, 12, 16], 3, 12));
+        // What lies after the places that Windows filled is not an id.
+        assert!(is_missing(&[4, 8, 12, 16], 3, 16));
+        assert!(is_missing(&[4, 8, 12, 0], 3, 0));
+        // A list that came back full may lack ids. Nothing is certain then, except about
+        // an id that is in it.
+        assert!(!is_missing(&[4, 8, 12, 16], 4, 20));
+        assert!(!is_missing(&[4, 8, 12, 16], 4, 8));
+        // Windows never says it filled more places than there are. If it did, nothing
+        // would be certain either.
+        assert!(!is_missing(&[4, 8], 3, 20));
+        assert!(!is_missing(&[], 0, 4));
+        // A list with nothing in it and room to spare lacks every id.
+        assert!(is_missing(&[0, 0], 0, 4));
     }
 
     #[test]

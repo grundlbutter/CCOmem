@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+# This brings in `windows-targets`. The lock file holds that crate at 0.53.2: its later
+# versions ask for `windows-link`, which the project's toolchain does not build.
+# tests/lock_file.rs holds that.
 [dependencies.windows-sys]
 version = "0.60"
 features = [

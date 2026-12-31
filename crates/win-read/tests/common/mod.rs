@@ -10,12 +10,20 @@ pub mod driver;
 pub use driver::{Protect, StandIn, CREATE_NO_WINDOW};
 
 use ccomem_win_read::GAME_CLIENT;
+use std::mem::size_of_val;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 
 /// A process id that no process has: far above any that Windows gives out.
 pub const NO_SUCH_PID: u32 = 0xFFFF_FFFC;
+
+/// The right to read a process's memory. The stand-in can be told to refuse it.
+pub const RIGHT_TO_READ: u32 = 0x0010;
+
+/// The right to ask Windows about a process. The stand-in can be told to refuse it too.
+pub const RIGHT_TO_ASK: u32 = 0x0400;
 
 /// Starts a stand-in under the game's file name.
 pub fn game() -> StandIn {
@@ -25,6 +33,39 @@ pub fn game() -> StandIn {
 /// Starts a stand-in under any file name.
 pub fn named(name: &str) -> StandIn {
     StandIn::start(Path::new(env!("CARGO_BIN_EXE_win-read-fakegame")), name)
+}
+
+/// The id of every process that runs right now, as Windows lists them.
+pub fn process_ids() -> Vec<u32> {
+    let mut ids = vec![0u32; 65536];
+    let mut filled = 0;
+    // SAFETY: `ids` may be written and is as long, in bytes, as the length given, and
+    // `filled` is a place for one number.
+    let listed =
+        unsafe { K32EnumProcesses(ids.as_mut_ptr(), size_of_val(&ids[..]) as u32, &mut filled) };
+    assert_ne!(listed, 0, "list the process ids");
+    let count = filled as usize / size_of_val(&ids[0]);
+    assert!(
+        count < ids.len(),
+        "more processes than this list has room for"
+    );
+    ids.truncate(count);
+    ids
+}
+
+/// The three numbers after a process id that are not process ids themselves. Windows has
+/// been seen to open the process for each of them all the same: it leaves the two lowest
+/// bits of the number out of account.
+pub fn beside(pid: u32) -> Vec<u32> {
+    let ids = process_ids();
+    let beside: Vec<u32> = (pid + 1..=pid + 3)
+        .filter(|number| !ids.contains(number))
+        .collect();
+    assert!(
+        !beside.is_empty(),
+        "every number after {pid} is a process id"
+    );
+    beside
 }
 
 /// `len` bytes that differ from place to place and from seed to seed.
