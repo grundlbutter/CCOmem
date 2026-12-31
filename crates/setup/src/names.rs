@@ -139,6 +139,12 @@ pub fn uninstall_command(install_folder: &FolderPath) -> String {
     command(install_folder.as_str(), SETUP_FILE, UNINSTALL_WORD)
 }
 
+/// The install folder between double quotes, as the entry of Windows' list of installed
+/// programs names it.
+pub fn quoted_folder(install_folder: &FolderPath) -> String {
+    format!("\"{}\"", install_folder.as_str())
+}
+
 /// The command that starts the app when a person signs in to Windows.
 pub fn sign_in_command(install_folder: &FolderPath) -> String {
     command(install_folder.as_str(), QUIET_APP_FILE, RUN_WORD)

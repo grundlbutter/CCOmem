@@ -26,18 +26,23 @@ pub fn limit_library_search() -> Result<()> {
     Ok(())
 }
 
-/// Whether this program runs with administrator rights.
-pub fn is_elevated() -> Result<bool> {
+/// The token of this process: Windows' record of who runs it, and with which rights.
+pub(crate) fn own_token(access: u32) -> Result<OwnedHandle> {
     let mut handle = null_mut();
     // SAFETY: the first call takes nothing and gives the fixed value that always means "this
     // process", which is never closed. `handle` is a place for one handle.
-    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) };
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut handle) };
     if opened == 0 {
         return Err(last_error("OpenProcessToken"));
     }
     // SAFETY: Windows just gave out this handle and nothing else holds it, so this value
     // alone closes it.
-    let token = unsafe { OwnedHandle::from_raw_handle(handle) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Whether this program runs with administrator rights.
+pub fn is_elevated() -> Result<bool> {
+    let token = own_token(TOKEN_QUERY)?;
 
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut filled = 0;

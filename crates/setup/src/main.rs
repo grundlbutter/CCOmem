@@ -8,8 +8,8 @@
 //! double-clicks it. The words that print still do so: into a pipe or a file when that is
 //! where the output goes, and into the console window that the program was started from.
 //!
-//! So far the program answers the words that only print: `version`, `payload` and `plan`.
-//! Everything else ends with status 2.
+//! So far the program answers the words that only print, and takes the steps that need
+//! administrator rights when it has them. The words that open windows end with status 2.
 
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
@@ -26,8 +26,10 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use ccomem_setup::answer::{answer, Answer};
-use ccomem_setup::carried::carried;
+use ccomem_setup::answer::{answer, Answer, Pc};
+use ccomem_setup::carried::{carried, Carried};
+use ccomem_setup::elevated::{self, Step};
+use ccomem_setup::machine::{facts_of_this_pc, Places, WindowsMachine};
 use ccomem_setup::plan::Facts;
 use ccomem_setup::status::Status;
 use ccomem_setup::words::parse_os;
@@ -41,13 +43,32 @@ fn main() -> ExitCode {
     }
 
     let words = parse_os(std::env::args_os().skip(1));
-    // If Windows does not say whether this process has administrator rights, it counts as
-    // having none: the steps that need them are then refused.
-    let has_rights = || is_elevated().unwrap_or(false);
-    let answer = answer(words, has_rights, carried(), &Facts::not_looked_at());
+    let answer = answer(words, carried(), &ThisPc);
 
     print(&answer);
     ExitCode::from(answer.status.code())
+}
+
+/// The PC that this program runs on.
+struct ThisPc;
+
+impl Pc for ThisPc {
+    /// If Windows does not say whether this process has administrator rights, it counts as
+    /// having none: the steps that need them are then refused.
+    fn has_rights(&self) -> bool {
+        is_elevated().unwrap_or(false)
+    }
+
+    fn facts(&self) -> Facts {
+        facts_of_this_pc()
+    }
+
+    fn take(&self, step: Step, carried: &[Carried]) -> Status {
+        match Places::of_this_pc() {
+            Some(places) => elevated::take(&mut WindowsMachine::new(places), carried, step),
+            None => step.without_places(),
+        }
+    }
 }
 
 /// Prints the answer: the lines that were asked for on the standard output, or the one

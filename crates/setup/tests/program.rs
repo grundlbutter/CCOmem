@@ -15,10 +15,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ccomem_setup::carried::carried;
-use ccomem_setup::plan::{plan, Facts};
+use ccomem_setup::machine::facts_of_this_pc;
+use ccomem_setup::plan::plan;
 use ccomem_setup::sentences::carried_line;
 use ccomem_setup::status::Status;
 use ccomem_setup::words::Choice;
+use ccomem_win_setup as win;
 use ccomem_win_setup::is_elevated;
 
 /// The program that cargo built for these tests.
@@ -238,10 +240,39 @@ fn payload_says_what_this_build_carries() {
     }
 }
 
-/// The plan is printed as numbered lines, and the program ends. Until setup looks at the
-/// PC, the lines say what was not looked at.
+/// Everything in one of the folders that an install would use, with the size of each file.
+/// A folder that is missing, or that this test may not open, has nothing in it here.
+fn listing(folder: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let size = entry.metadata().map_or(0, |about| about.len());
+        found.push((entry.path(), size));
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            found.extend(listing(&entry.path()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The plan is printed as numbered lines, with the real folders of this PC. Nothing in those
+/// folders is another after it.
 #[test]
 fn plan_prints_numbered_lines() {
+    let folders = [
+        win::program_folder(),
+        win::program_data_folder(),
+        win::local_app_data_folder(),
+    ]
+    .map(|folder| folder.expect("Windows names it").join("CCOmem"));
+    let look = || {
+        folders
+            .clone()
+            .map(|folder| (win::exists(&folder), listing(&folder)))
+    };
+    let service = || win::service_start("CCOmemReader");
+    let (before, service_before) = (look(), service());
+
     for (words, choice) in [
         (["plan", "start=windows"], Choice::StartWithWindows),
         (["plan", "start=ask"], Choice::StartWhenAsked),
@@ -249,12 +280,20 @@ fn plan_prints_numbered_lines() {
     ] {
         let ended = run(&words);
 
-        assert_eq!(ended, printed(&plan(&Facts::not_looked_at(), choice)));
+        assert_eq!(ended, printed(&plan(&facts_of_this_pc(), choice)));
         for (at, line) in ended.output.lines().enumerate() {
             assert!(line.starts_with(&format!("{}. ", at + 1)), "{line:?}");
         }
-        assert!(ended.output.lines().count() >= 12);
+        assert!(ended.output.lines().count() >= 11);
+        for folder in &folders {
+            let folder = folder.to_str().expect("plain text");
+            assert!(ended.output.contains(folder), "{}", ended.output);
+        }
+        assert!(!ended.output.contains('<'), "a folder was not asked for");
     }
+
+    assert_eq!(look(), before);
+    assert_eq!(service(), service_before);
 }
 
 /// Twenty and more kinds of wrong words: each ends with 2 and prints nothing but the one
@@ -439,6 +478,11 @@ fn the_environment_changes_nothing() {
                 "LOCALAPPDATA",
                 "APPDATA",
                 "USERPROFILE",
+                "HOMEDRIVE",
+                "SystemDrive",
+                "SystemRoot",
+                "windir",
+                "PUBLIC",
                 "TEMP",
                 "TMP",
                 "PATH",

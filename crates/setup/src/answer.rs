@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use crate::carried::Carried;
+use crate::elevated::Step;
 use crate::plan::{plan, Facts};
 use crate::sentences::{carried_line, version_line};
 use crate::status::Status;
@@ -38,17 +39,22 @@ impl Answer {
     }
 }
 
+/// What the words can ask of the PC that setup runs on.
+pub trait Pc {
+    /// Whether this process has administrator rights.
+    fn has_rights(&self) -> bool;
+    /// What is known about this PC. It is only looked at.
+    fn facts(&self) -> Facts;
+    /// Takes one of the steps that need administrator rights.
+    fn take(&self, step: Step, carried: &[Carried]) -> Status;
+}
+
 /// The answer to the words that were given.
 ///
-/// `has_rights` says whether this process has administrator rights. It is asked only when
-/// the words are ones that setup starts itself with. `carried` and `facts` are what the
-/// program carries and what it knows about this PC.
-pub fn answer(
-    words: Result<Command, BadWords>,
-    has_rights: impl FnOnce() -> bool,
-    carried: &[Carried],
-    facts: &Facts,
-) -> Answer {
+/// `carried` is what the program carries. The PC is asked only what the words need: about
+/// its rights only for the words that setup starts itself with, and a step is taken only
+/// when it has them.
+pub fn answer(words: Result<Command, BadWords>, carried: &[Carried], pc: &dyn Pc) -> Answer {
     let lines = match words {
         Ok(Command::Version) => vec![version_line(env!("CARGO_PKG_VERSION"))],
         Ok(Command::Payload) if carried.is_empty() => return Status::NoFiles.into(),
@@ -56,24 +62,29 @@ pub fn answer(
             .iter()
             .map(|file| carried_line(file.name, file.bytes.len(), &file.sha256))
             .collect(),
-        Ok(Command::Plan(choice)) => plan(facts, choice),
-        Ok(Command::ElevatedInstall(_) | Command::ElevatedUninstall | Command::ElevatedRaw(_)) => {
-            // The steps themselves are not built yet. With rights they are answered like
-            // words that are not in the list.
-            let status = if has_rights() {
-                Status::BadWords
-            } else {
-                Status::NotByItself
-            };
-            return status.into();
+        Ok(Command::Plan(choice)) => plan(&pc.facts(), choice),
+        Ok(Command::ElevatedInstall(service)) => {
+            return with_rights(pc, Step::Install(service), carried)
         }
-        // The flows with windows are not built yet either.
+        Ok(Command::ElevatedUninstall) => return with_rights(pc, Step::Uninstall, carried),
+        Ok(Command::ElevatedRaw(switch)) => return with_rights(pc, Step::Raw(switch), carried),
+        // The flows with windows are not built yet.
         Ok(Command::Install | Command::InstallNoService | Command::Uninstall | Command::Raw(_))
         | Err(BadWords) => return Status::BadWords.into(),
     };
     Answer {
         status: Status::Done,
         lines,
+    }
+}
+
+/// Takes a step when this process has administrator rights, and else says that nobody but
+/// setup starts it.
+fn with_rights(pc: &dyn Pc, step: Step, carried: &[Carried]) -> Answer {
+    if pc.has_rights() {
+        pc.take(step, carried).into()
+    } else {
+        Status::NotByItself.into()
     }
 }
 
@@ -89,15 +100,72 @@ impl From<Status> for Answer {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer, Answer};
+    use std::cell::RefCell;
+
+    use super::{answer, Answer, Pc};
     use crate::carried::Carried;
+    use crate::elevated::Step;
     use crate::plan::{plan, Facts};
     use crate::status::Status;
     use crate::words::{parse, BadWords, Choice, Command, Service, Switch};
 
-    /// Whether the process has rights must not be asked for these words.
-    fn not_asked() -> bool {
-        panic!("these words do not need to know about administrator rights")
+    /// A PC that must be asked nothing.
+    struct NotAsked;
+
+    impl Pc for NotAsked {
+        fn has_rights(&self) -> bool {
+            panic!("these words do not need to know about administrator rights")
+        }
+        fn facts(&self) -> Facts {
+            panic!("these words do not need to know anything about the PC")
+        }
+        fn take(&self, step: Step, _: &[Carried]) -> Status {
+            panic!("these words must not take the step {step:?}")
+        }
+    }
+
+    /// A PC that only has facts.
+    struct WithFacts(Facts);
+
+    impl Pc for WithFacts {
+        fn has_rights(&self) -> bool {
+            NotAsked.has_rights()
+        }
+        fn facts(&self) -> Facts {
+            self.0.clone()
+        }
+        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+            NotAsked.take(step, carried)
+        }
+    }
+
+    /// A PC with or without administrator rights that notes the steps it is asked to take.
+    struct WithSteps {
+        rights: bool,
+        ends_with: Status,
+        steps: RefCell<Vec<(Step, usize)>>,
+    }
+
+    impl Pc for WithSteps {
+        fn has_rights(&self) -> bool {
+            self.rights
+        }
+        fn facts(&self) -> Facts {
+            NotAsked.facts()
+        }
+        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+            self.steps.borrow_mut().push((step, carried.len()));
+            self.ends_with
+        }
+    }
+
+    fn with_steps(rights: bool, ends_with: Status) -> WithSteps {
+        let steps = RefCell::new(Vec::new());
+        WithSteps {
+            rights,
+            ends_with,
+            steps,
+        }
     }
 
     fn ends_with(status: Status) -> Answer {
@@ -108,12 +176,12 @@ mod tests {
     }
 
     fn for_words(words: &[&str]) -> Answer {
-        answer(parse(words), not_asked, &[], &Facts::not_looked_at())
+        answer(parse(words), &[], &NotAsked)
     }
 
     #[test]
     fn words_not_understood_end_with_2() {
-        let given = answer(Err(BadWords), not_asked, &[], &Facts::not_looked_at());
+        let given = answer(Err(BadWords), &[], &NotAsked);
 
         assert_eq!(given, ends_with(Status::BadWords));
         assert_eq!(given.status.code(), 2);
@@ -169,12 +237,7 @@ mod tests {
             },
         ];
 
-        let given = answer(
-            Ok(Command::Payload),
-            not_asked,
-            &carried,
-            &Facts::not_looked_at(),
-        );
+        let given = answer(Ok(Command::Payload), &carried, &NotAsked);
 
         assert_eq!(given.status, Status::Done);
         assert_eq!(
@@ -201,7 +264,7 @@ mod tests {
             (["plan", "start=ask"], Choice::StartWhenAsked),
             (["plan", "--no-service"], Choice::NoService),
         ] {
-            let given = answer(parse(&words), not_asked, &[], &facts);
+            let given = answer(parse(&words), &[], &WithFacts(facts.clone()));
 
             assert_eq!(given.status, Status::Done);
             assert_eq!(given.lines, plan(&facts, choice));
@@ -211,20 +274,31 @@ mod tests {
         }
     }
 
-    const BY_SETUP_ITSELF: [Command; 6] = [
-        Command::ElevatedInstall(Service::Auto),
-        Command::ElevatedInstall(Service::Manual),
-        Command::ElevatedInstall(Service::NoService),
-        Command::ElevatedUninstall,
-        Command::ElevatedRaw(Switch::On),
-        Command::ElevatedRaw(Switch::Off),
+    const BY_SETUP_ITSELF: [(Command, Step); 6] = [
+        (
+            Command::ElevatedInstall(Service::Auto),
+            Step::Install(Service::Auto),
+        ),
+        (
+            Command::ElevatedInstall(Service::Manual),
+            Step::Install(Service::Manual),
+        ),
+        (
+            Command::ElevatedInstall(Service::NoService),
+            Step::Install(Service::NoService),
+        ),
+        (Command::ElevatedUninstall, Step::Uninstall),
+        (Command::ElevatedRaw(Switch::On), Step::Raw(Switch::On)),
+        (Command::ElevatedRaw(Switch::Off), Step::Raw(Switch::Off)),
     ];
 
     #[test]
     fn without_rights_such_a_step_ends_with_3() {
-        for command in BY_SETUP_ITSELF {
-            let given = answer(Ok(command), || false, &[], &Facts::not_looked_at());
+        for (command, _) in BY_SETUP_ITSELF {
+            let pc = with_steps(false, Status::Done);
+            let given = answer(Ok(command), &[], &pc);
 
+            assert_eq!(pc.steps.take(), [], "{command:?}");
             assert_eq!(given, ends_with(Status::NotByItself), "{command:?}");
             assert_eq!(given.status.code(), 3);
             assert_eq!(given.output(), "");
@@ -235,18 +309,25 @@ mod tests {
         }
     }
 
-    /// The steps themselves are not built yet. With rights they do nothing, and say that
-    /// the words were not understood.
+    /// With rights the step is taken, once, and its status is the answer.
     #[test]
-    fn with_rights_the_step_is_not_there_yet() {
-        for command in BY_SETUP_ITSELF {
-            let given = answer(Ok(command), || true, &[], &Facts::not_looked_at());
+    fn with_rights_the_step_is_taken() {
+        let carried = [Carried {
+            name: "alpha.exe",
+            bytes: b"MZ",
+            sha256: [0; 32],
+        }];
+        for (command, step) in BY_SETUP_ITSELF {
+            for status in [Status::Done, Status::StillRunning, Status::NoEntry] {
+                let pc = with_steps(true, status);
 
-            assert_eq!(given, ends_with(Status::BadWords), "{command:?}");
+                assert_eq!(answer(Ok(command), &carried, &pc), ends_with(status));
+                assert_eq!(pc.steps.take(), [(step, 1)]);
+            }
         }
     }
 
-    /// The words that open windows are not built yet either.
+    /// The words that open windows are not built yet.
     #[test]
     fn the_flows_are_not_there_yet() {
         for command in [
@@ -256,7 +337,7 @@ mod tests {
             Command::Raw(Switch::On),
             Command::Raw(Switch::Off),
         ] {
-            let given = answer(Ok(command), not_asked, &[], &Facts::not_looked_at());
+            let given = answer(Ok(command), &[], &NotAsked);
 
             assert_eq!(given, ends_with(Status::BadWords), "{command:?}");
         }

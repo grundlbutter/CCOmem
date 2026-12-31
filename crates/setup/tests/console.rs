@@ -94,7 +94,8 @@ fn the_plan_is_printed_at_the_console() {
     assert_eq!(at_console.status, 0);
     for part in [
         "1. Ask Windows for administrator rights, once, unless setup was started with them.",
-        "2. Stop the service CCOmemReader if there is one",
+        "the service CCOmemReader",
+        "\\CCOmem\\ccomem-reader.exe\" service --on-demand",
         "Remove the sign-in entry CCOmem of your Windows account, if there is one.",
     ] {
         assert!(at_console.shown.contains(part), "{:?}", at_console.shown);
