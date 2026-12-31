@@ -14,9 +14,8 @@ impl Book {
     ///
     /// A section that the book has nothing for is left out. A character that
     /// the person skips is not in the book, so it is not in the text either.
-    /// Two things that the book may not know are written as numbers, because
-    /// the shape has no other word for them: the keeper of a warehouse is
-    /// always 0, and a capacity that no list said is 0.
+    /// The book does not know the keeper of a warehouse, and writes 0 for it.
+    /// The capacity is null as long as no list said it.
     pub fn characters_json(&self) -> String {
         let mut out = String::new();
         array(&mut out, self.characters(), character);
@@ -177,7 +176,10 @@ fn warehouse(out: &mut String, warehouse: &Warehouse) {
     let mut object = Object::begin(out);
     object.number("ts", warehouse.ts);
     object.number("npc", warehouse.npc());
-    object.number("capacity", warehouse.capacity.map_or(0, u64::from));
+    match warehouse.capacity {
+        Some(capacity) => object.number("capacity", u64::from(capacity)),
+        None => object.key("capacity").push_str("null"),
+    }
     object.number("listed", warehouse.listed);
     items(object.key("items"), &warehouse.items);
     object.end();
@@ -309,7 +311,7 @@ pub(crate) mod tests {
             r#""bag":{"ts":1900000001,"items":[{"uid":31,"type":480031,NUMBERS0,"slot":0},"#,
             r#"{"uid":32,"type":480032,NUMBERS0,"slot":1}]},"#,
             r#""silver":{"ts":1900000001,"amount":250},"#,
-            r#""warehouse:1002":{"ts":1900000004,"npc":0,"capacity":0,"listed":1900000003,"#,
+            r#""warehouse:1002":{"ts":1900000004,"npc":0,"capacity":null,"listed":1900000003,"#,
             r#""items":[{"uid":9,"type":480009,NUMBERS0,"slot":0},"#,
             r#"{"uid":10,"type":0,"plus":0,"dura":0,"max_dura":0,"socket1":0,"socket2":0,"#,
             r#""enchant":0,"legendary":0,"slot":1}]},"#,
@@ -572,7 +574,9 @@ pub(crate) mod tests {
                         let map = other.strip_prefix("warehouse:").expect("a known section");
                         assert_ne!(map.parse::<u32>().expect("a map id"), 0);
                         assert_eq!(section.keys(), ["ts", "npc", "capacity", "listed", "items"]);
-                        section.at("capacity").number();
+                        if *section.at("capacity") != Json::Null {
+                            section.at("capacity").number();
+                        }
                         check_items(section.at("items"), 200);
                     }
                 }

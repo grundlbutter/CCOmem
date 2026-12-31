@@ -452,7 +452,7 @@ mod tests {
         let book = two_characters();
         let again = good(&to_bytes(&book));
         assert_eq!(again.characters_json(), book.characters_json());
-        // The text gives an unknown capacity as 0. The file knows better.
+        // An unknown capacity stays unknown.
         let alpha = again.character(ALPHA).expect("Alpha was in the book");
         let capacity = |map| alpha.warehouse(map).map(|kept| kept.capacity);
         assert_eq!(

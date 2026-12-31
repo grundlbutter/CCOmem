@@ -221,8 +221,11 @@ fn character(one: &Value) {
                 let map = map.unwrap_or_else(|| panic!("a section {warehouse}"));
                 assert!(map.parse::<u32>().is_ok(), "{map}");
                 section.only(&["ts", "npc", "capacity", "listed", "items"]);
-                for name in ["npc", "capacity", "listed"] {
+                for name in ["npc", "listed"] {
                     section.at(name).number();
+                }
+                if *section.at("capacity") != Value::Null {
+                    section.at("capacity").number();
                 }
                 items(section, 200);
             }
