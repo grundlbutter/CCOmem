@@ -81,8 +81,8 @@ Two things are held by tests on the built files: the reader imports no network l
 
 ## 4. The app
 
-1. **Nothing is sent before three things happened on this PC:** the person agreed to the notice (section 6),
-   linked the PC (`PROTOCOL.md` 3), and said yes for the character in question.
+1. **Nothing is sent to the site before three things happened on this PC:** the person agreed to the notice
+   (section 6), linked the PC (`PROTOCOL.md` 3), and said yes for the character in question.
 2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. The site
    only ever gets the public half. `ccomem unlink` deletes it.
 3. **Linking.** `ccomem link` opens the person's browser at the site and waits on a loopback address for the
@@ -133,15 +133,19 @@ A window (in a console session without a desktop: the same text as a form), with
 > What this program reads: your own characters in the game on this PC: their equipment, bag, silver,
 > warehouses and bank counts. It reads; it never changes the game.
 >
-> What it sends, and where: nothing, until you link this PC to your account at {site}. After that it sends
-> those lists about once a minute while you play, signed, over an encrypted connection, to {site} only. You
-> choose which characters are sent.
+> What it sends, and where: nothing, until you link this PC to your account at {site} or set up your own
+> Home Assistant. Once this PC is linked, it sends those lists about once a minute while you play, signed,
+> over an encrypted connection, to {site} only. You choose which characters are sent.
+>
+> Home Assistant is a choice of its own and needs no link. Once you set it up with "ccomem ha setup", this PC
+> sends the names, levels and silver of all your characters, who is online, and your totals to the address
+> you give, and nowhere else. "ccomem ha off" stops that.
 >
 > **Your data stays yours, and deleting it is in your hands.** You can delete one character or everything at
 > any time, yourself, in your account: sign in at {site}, open My data, then Options. Unlinking this PC there,
-> or with "ccomem unlink", stops all sending.
+> or with "ccomem unlink", stops all sending to {site}.
 >
-> You can see exactly what would be sent with "ccomem preview".
+> You can see exactly what would be sent to your account with "ccomem preview".
 >
 > [ ] Also share what my characters see of other players (name, level, guild, legendary gear) with the
 > site's Known Players list. Optional. Off unless you tick it. Never about your own characters.
@@ -150,7 +154,7 @@ A window (in a console session without a desktop: the same text as a form), with
 >
 > [ I agree ]   [ Cancel ]
 
-The box is never ticked for the person. Cancel: nothing is linked and nothing is sent. The answer is kept in
+The box is never ticked for the person. Cancel: nothing is linked and nothing is sent to the site. The answer is kept in
 `settings.json` with the notice's version; a later version of the notice is shown again.
 (Version 0.1 keeps the choice about other players and sends no such data yet: see section 10.)
 
@@ -161,7 +165,8 @@ integration shows, sends that integration's test message, and keeps the address 
 in `ha.bin`, protected by Windows for this Windows user. From then on, while `run` is going, the app sends the
 integration's format 1 message after a change, not more often than every 30 s and at least every 5 minutes, and
 a last one with `"running": false` when it closes. Success is only a 200 whose body says
-`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link.
+`{"ok": true, "integration": "cco", "format": 1}`. This needs no account on any site and no link, and
+`ccomem unlink` does not stop it: `ccomem ha off` does. So `ccomem ha setup` says first what will be sent.
 
     widgets:     silver            "Total Silver"         unit "silver"     all characters' silver
                  warehouse_gold    "Warehouse Gold"       unit "gold"       all warehouses' gold

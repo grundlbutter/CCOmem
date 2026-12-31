@@ -16,6 +16,38 @@ name = "ccomem-core"
 version = "0.1.0"
 
 [[package]]
+name = "ccomem-ha"
+version = "0.1.0"
+dependencies = [
+ "ccomem-ports",
+ "serde_json",
+]
+
+[[package]]
+name = "ccomem-notice"
+version = "0.1.0"
+dependencies = [
+ "ccomem-ports",
+ "serde_json",
+]
+
+[[package]]
+name = "ccomem-ports"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "ccomem-win-ui"
+version = "0.1.0"
+dependencies = [
+ "ccomem-notice",
+ "ccomem-ports",
+ "windows-sys",
+]
+
+[[package]]
 name = "ccomem-win-user"
 version = "0.1.0"
 dependencies = [

@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/win-user", "crates/app"]
+members = [
+    "crates/core",
+    "crates/app",
+    "crates/ha",
+    "crates/notice",
+    "crates/ports",
+    "crates/win-ui",
+    "crates/win-user",
+]
 
 [workspace.package]
 version = "0.1.0"
