@@ -279,7 +279,7 @@ fn the_other_steps_on_files_work() {
 
 /// Only empty folders in the place of the data folder are removed before it is made.
 #[test]
-fn a_data_folder_with_something_in_it_stays() {
+fn a_data_folder_that_is_not_empty_stays() {
     let mut pc = Pc::new();
     let data = pc.folder.0.join("reader");
     let planted = data.join("reader").join("S-1-5-18.book.new");

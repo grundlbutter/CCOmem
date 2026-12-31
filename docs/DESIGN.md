@@ -442,15 +442,16 @@ them on a real PC yet.
      file's bytes) against the list inside itself. Only when all are right does it put them in place. If
      something fails, it removes the new ones and puts the old ones back;
    - it makes `%ProgramData%\CCOmem\reader\` for administrators and the system only. Folders that are there
-     already are used only when they belong to administrators or the system and Windows lists CCOmem as
-     installed. Without that entry an empty folder is removed and made new, and setup refuses to go on with
-     one that holds anything: any account can move a folder to that place before the first install, and
-     what lies in it, or still holds it open, would come with it;
+     already are used only when they belong to administrators or the system, and Windows lists CCOmem as
+     installed or has the reader's service already. Without both, an empty folder is removed and made new,
+     and setup refuses to go on with one that holds anything: any account can move a folder to that
+     place before the first install, and what lies in it, or still holds it open, would come with it;
    - it registers the service as chosen (section 2), and lets people who are signed in start it and ask
      about it, and nothing more. For "Start with Windows" it starts the service. With `--no-service` it
      removes one that is there;
    - it writes the entry that Windows shows under installed programs, also when the service could not be
-     registered, so that the next install knows its data folder.
+     registered, so that the next install knows its data folder. If the entry cannot be written, setup says
+     so, and the next install knows the folder by the service.
 3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the site
    that the notice named, the choice about other players) and the way to start in the person's
    `settings.json`. For "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs and
@@ -470,8 +471,9 @@ Then, in this order:
 2. after the Windows prompt: it stops and removes the service, the switch for raw access, the entry under
    installed programs, `%ProgramData%\CCOmem\` with the books of all Windows users, and the install folder.
    Its own file, and any program that still runs, is marked to be removed at the next restart. If
-   `%ProgramData%\CCOmem\` could not be removed, setup says that not everything was. The entry is gone then,
-   so a later install refuses to go on until an administrator has removed that folder;
+   `%ProgramData%\CCOmem\` could not be removed, setup says that not everything was. The entry and
+   the service are gone then, so a later install refuses to go on until an administrator has removed that
+   folder;
 3. as the person again: it removes their folder `%LOCALAPPDATA%\CCOmem\`, only if the box was ticked and the
    unlinking worked.
 

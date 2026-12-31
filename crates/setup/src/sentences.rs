@@ -134,8 +134,9 @@ pub const STARTS_AT_NEXT_SIGN_IN: &str =
 
 /// Added to the sentence of a step that ended after the programs were put in place.
 pub const PROGRAMS_ARE_THERE: &str =
-    "CCOmem's programs are in the program folder already. Start setup again to finish. To \
-     remove them, start setup with the word uninstall.";
+    "CCOmem's programs are in the program folder already. Setup can finish only when what \
+     stopped it is gone: then start it again. To remove the programs, start setup with the \
+     word uninstall.";
 
 // ---- The removal.
 
@@ -596,8 +597,9 @@ mod tests {
         ),
         (
             PROGRAMS_ARE_THERE,
-            "CCOmem's programs are in the program folder already. Start setup again to \
-             finish. To remove them, start setup with the word uninstall.",
+            "CCOmem's programs are in the program folder already. Setup can finish only when \
+             what stopped it is gone: then start it again. To remove the programs, start setup \
+             with the word uninstall.",
         ),
         (REMOVE_QUESTION, "Remove CCOmem from this PC?"),
         (

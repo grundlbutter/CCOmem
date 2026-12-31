@@ -44,7 +44,7 @@ fn a_new_file_never_takes_the_place_of_one() {
 }
 
 #[test]
-fn a_file_of_ones_own_does_not_belong_to_administrators() {
+fn ones_own_file_is_not_of_administrators() {
     if is_elevated().unwrap() {
         println!("skipped: what this process makes belongs to administrators");
         return;

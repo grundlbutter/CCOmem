@@ -469,7 +469,7 @@ mod tests {
     /// Closing the list does not take that right from the open handle. So setup makes a new
     /// folder where it does not know the old one, and the handle does not lead to that.
     #[test]
-    fn an_old_handle_can_open_the_old_folder_again_but_not_a_new_one() {
+    fn an_old_handle_opens_no_new_folder() {
         let test = TestFolder::new();
         let folder = test.0.join("a");
         fs::create_dir(&folder).expect("a folder");

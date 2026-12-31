@@ -127,6 +127,13 @@ fn it_has_no_network_code() {
     assert!(holds(&small, b"kernel32"));
 }
 
+/// It asks Windows to leave its memory out of a report about a crash. Only the release build
+/// shows that: a debug build may also hold the names of calls that nothing makes.
+#[test]
+fn it_keeps_memory_out_of_reports() {
+    assert!(holds(release(), b"WerSetFlags\0"));
+}
+
 /// The folders that a build on this PC knows: the project's, Cargo's own, and the person's.
 fn folders() -> Vec<PathBuf> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);

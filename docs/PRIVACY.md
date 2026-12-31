@@ -13,8 +13,10 @@ Your data stays yours. You need nobody's help for any of this, and you can do it
 
 - **On the site:** sign in to your account there, open My data, then Options.
   - *One character:* the site deletes it and stores nothing more of it. When this PC next sends something of
-    that character, the site's answer tells the program to leave it out. It is sent and stored again only
-    after two things: you choose "Take again" on the site, and you say yes at this PC (`ccomem characters`).
+    that character, the site's answer tells the program to leave it out. From then on
+    it is sent and stored again only after two things: you choose "Take again" on the site, and you say yes at
+    this PC (`ccomem characters`). If you choose "Take again" before this PC has had that answer, your yes
+    from before still counts here, and the character is sent and stored again without a new one.
   - *Everything:* the site deletes all that it holds about your characters, forgets your choices there, and
     unlinks all PCs of your account. To use the site again, you link the PC anew.
 - **Stop the sending at once:** `ccomem unlink`, at the PC. It also deletes this PC's key and its copies of

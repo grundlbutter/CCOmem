@@ -171,7 +171,7 @@ fn a_failed_write_changes_nothing() {
 
 /// Somebody put a file where a new list is written, and holds it open to read along.
 #[test]
-fn a_file_that_somebody_holds_open_gets_no_list() {
+fn a_file_held_open_gets_no_list() {
     let folder = Folder::new();
     let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     let new = folder.0.join("skip-S-1-5-18.new");

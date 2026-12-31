@@ -137,7 +137,7 @@ const NOT_REMOVED: u32 = 3;
 const ALL: u32 = 7;
 
 #[test]
-fn a_file_that_somebody_holds_open_gets_no_book() {
+fn a_file_held_open_gets_no_book() {
     for (sharing, before_the_start) in [
         (NOT_REMOVED, true),
         (NOT_REMOVED, false),
@@ -168,7 +168,7 @@ fn a_file_that_somebody_holds_open_gets_no_book() {
 
 /// The real reader takes only files of administrators or the system for its own.
 #[test]
-fn a_planted_book_is_not_taken_for_the_readers_own() {
+fn a_planted_book_is_not_the_readers_own() {
     if is_elevated() != Ok(false) {
         println!("skipped: what this process makes belongs to administrators");
         return;

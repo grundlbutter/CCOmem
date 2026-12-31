@@ -533,7 +533,7 @@ fn a_foreign_data_folder_is_status_14() {
 /// right to change its access list. Its owner says nothing of that, so setup never goes on
 /// with such a folder.
 #[test]
-fn a_data_folder_from_before_the_install_is_never_used() {
+fn a_folder_from_before_is_never_used() {
     for owner in [FolderOwner::Administrators, FolderOwner::System] {
         // Something is in it. It stays as it is, and nothing is told to Windows, so the next
         // try does not take it for setup's own.
@@ -580,6 +580,32 @@ fn a_data_folder_from_before_the_install_is_never_used() {
         let status = install(&mut pc, &carried(), Service::Auto);
         assert_eq!(status, Status::DataFolder);
         assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+    }
+}
+
+/// The entry in Windows' list is missing, and the service is there: an install made both the
+/// service and the data folder. A repair goes on with that folder and keeps what is in it.
+#[test]
+fn a_service_without_an_entry_is_repaired() {
+    for state in [ServiceState::Stopped, ServiceState::Running] {
+        let mut pc = Fake::installed().fails("remove empty data");
+        pc.entry = false;
+        pc.service = state;
+
+        assert_eq!(install(&mut pc, &carried(), Service::Auto), Status::Done);
+
+        assert!(pc.entry);
+        assert!(!pc.calls.contains(&"remove empty data".to_string()));
+
+        // The folder is still looked at: a foreign one is refused.
+        for found in refused(true) {
+            let mut pc = Fake::installed();
+            pc.entry = false;
+            pc.service = state;
+            pc.folders.insert("data", found);
+            let status = install(&mut pc, &carried(), Service::Auto);
+            assert_eq!(status, Status::DataFolder, "{found:?}");
+        }
     }
 }
 

@@ -301,7 +301,8 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     }
     let with_windows = choice == Choice::StartWithWindows;
     let command = with_windows.then(|| sign_in_command(ports.install_folder));
-    if ports.sign_in.set(command.as_deref()).is_err() {
+    let sign_in_set = ports.sign_in.set(command.as_deref()).is_ok();
+    if !sign_in_set {
         said.push(if with_windows {
             say::SIGN_IN_NOT_SET
         } else {
@@ -316,7 +317,7 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         if chosen.home_assistant {
             said.push(say::HOME_ASSISTANT_YOURSELF);
         }
-        if with_windows {
+        if with_windows && sign_in_set {
             said.push(say::STARTS_AT_NEXT_SIGN_IN);
         }
         ports.tell(say::INSTALLED, &said.join("\n\n"));

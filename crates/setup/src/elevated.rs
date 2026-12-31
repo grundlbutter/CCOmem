@@ -78,17 +78,18 @@ fn try_install(
     }
 
     let not_stopped = |_| Status::ServiceNotStopped;
-    if runs(machine.service_state().map_err(not_stopped)?) {
+    let service_before = machine.service_state().map_err(not_stopped)?;
+    if runs(service_before) {
         machine.stop_service().map_err(not_stopped)?;
     }
 
     prepare(machine, Place::Install, Status::ProgramFolder)?;
     let size = put_programs(machine, carried)?;
 
-    prepare_data(machine)?;
+    prepare_data(machine, service_before != ServiceState::NotInstalled)?;
 
-    // The entry is written also when the service cannot be registered. By it the next install
-    // knows that the data folder is setup's own.
+    // The entry is written also when the service cannot be registered. By it, or by the
+    // service, the next install knows that the data folder is setup's own.
     let registered = register(machine, service);
     let entry = machine.write_entry(size);
     registered.map_err(|_| Status::ServiceNotRegistered)?;
@@ -117,12 +118,14 @@ fn prepare(machine: &mut dyn Machine, place: Place, refused: Status) -> Result<(
 /// Any account can put a folder where the data folder goes before CCOmem is installed, also
 /// one that belongs to the system: a folder that is moved keeps its owner. Files may be in it
 /// already, and a handle that is open on it keeps the right to change its access list. So
-/// setup goes on with a folder that is there only when Windows lists CCOmem as installed,
-/// which only somebody with administrator rights can have written. Without that, an empty one
-/// is removed, and both are made new.
-fn prepare_data(machine: &mut dyn Machine) -> Result<(), Status> {
+/// setup goes on with a folder that is there only when Windows lists CCOmem as installed, or
+/// when the service was there before this install. Only somebody with administrator rights can
+/// have made either, and setup makes both after the folder. The service counts too because the
+/// entry can be missing: only the reader puts anything into the folder, and it runs as that
+/// service. Without both, an empty folder is removed, and both folders are made new.
+fn prepare_data(machine: &mut dyn Machine, had_service: bool) -> Result<(), Status> {
     let refused = |_| Status::DataFolder;
-    if machine.has_entry().map_err(refused)? {
+    if machine.has_entry().map_err(refused)? || had_service {
         prepare(machine, Place::Data, Status::DataFolder)?;
         return prepare(machine, Place::Reader, Status::DataFolder);
     }
