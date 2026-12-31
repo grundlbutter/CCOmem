@@ -1,0 +1,9 @@
+[package]
+name = "ccomem-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+testkit = []

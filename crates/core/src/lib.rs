@@ -1,0 +1,28 @@
+//! The pure rules of the CCOmem reader: how to decode the messages that the
+//! running Classic Conquer client has already received, and what state to keep
+//! from them. CCOmem only reads. This crate makes no Windows calls and has no
+//! dependencies, so all of it can be tested without the game.
+
+#![forbid(unsafe_code)]
+
+/// The version of this crate, as the workspace manifest declares it.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version;
+
+    #[test]
+    fn version_is_the_one_the_workspace_declares() {
+        // The workspace manifest sits three folders above this file.
+        let manifest = include_str!("../../../Cargo.toml");
+        let declared = manifest
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("version"))
+            .find_map(|rest| rest.trim_start().strip_prefix('='))
+            .map(|value| value.trim().trim_matches('"'));
+        assert_eq!(declared, Some(version()));
+    }
+}
