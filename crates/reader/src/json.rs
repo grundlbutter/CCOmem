@@ -23,6 +23,9 @@ pub enum Json {
     /// Names with their values, written in this order. Nothing checks that a name comes
     /// only once.
     Object(Vec<(String, Json)>),
+    /// JSON text that is written already. It goes into the answer as it is, so it must be
+    /// one whole value.
+    Written(String),
 }
 
 impl Json {
@@ -82,6 +85,7 @@ impl fmt::Display for Json {
             Json::Bool(false) => f.write_str("false"),
             Json::Number(number) => write!(f, "{number}"),
             Json::Text(text) => write_text(f, text),
+            Json::Written(text) => f.write_str(text),
             Json::Array(values) => {
                 f.write_char('[')?;
                 for (at, value) in values.iter().enumerate() {

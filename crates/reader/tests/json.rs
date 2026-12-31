@@ -340,3 +340,10 @@ fn an_error_is_this_object() {
         r#"{"ok": false, "err": "unreadable", "msg": "a \"word\"\n"}"#
     );
 }
+
+#[test]
+fn a_written_value_goes_in_as_it_is() {
+    let list = Json::Written("[{\"uid\": 1001}]".to_string());
+    let whole = Json::object([("characters", list)]);
+    assert_eq!(whole.to_string(), "{\"characters\": [{\"uid\": 1001}]}");
+}
