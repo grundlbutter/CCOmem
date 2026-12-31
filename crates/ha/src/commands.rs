@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use crate::answer::Verdict;
 use crate::message::test_message;
 use crate::sender::{post, TIME_LIMIT_MS};
-use crate::target::{pasted, webhook, BadAddress, BadKey, HaAddress, HaKey, Target};
+use crate::target::{
+    pasted, refused_address, webhook, BadAddress, BadKey, HaAddress, HaKey, Target,
+};
 
 /// The key in the settings under which the address is kept.
 const SETTING: &str = "ha";
@@ -22,8 +24,8 @@ const USUAL_ADDRESS: &str = "http://homeassistant.local:8123";
 /// How often a person is asked for the address, and for the key, before the setup ends.
 const TRIES: usize = 3;
 
-const WHAT_IT_SENDS: &str = "This sends your totals and your characters' level and silver to \
-     your own Home Assistant, on your network.";
+const WHAT_IT_SENDS: &str = "This sends the names, levels and silver of your characters, who is \
+     online, and your totals to the Home Assistant whose address you give.";
 const WHAT_IT_NEEDS: &str = "It needs the Classic Conquer integration there, which shows a key.";
 const KEY_QUESTION: &str = "The key the integration shows (it is not shown as you type):";
 const CONNECTED: &str = "Connected. The sensors appear in Home Assistant with the first message.";
@@ -160,6 +162,10 @@ fn asked(console: &mut dyn Console) -> Result<(HaAddress, HaKey), SetupOutcome> 
             .ok_or(SetupOutcome::Ended)?;
         if let Some(both) = pasted(&typed) {
             return Ok(both);
+        }
+        if let Some(why) = refused_address(&typed) {
+            console.say(&format!("The address in that cannot be used: {why}."));
+            continue;
         }
         match HaKey::parse(&typed) {
             Ok(key) => return Ok((address, key)),
@@ -434,8 +440,8 @@ mod tests {
             console.record(),
             [
                 said(
-                    "This sends your totals and your characters' level and silver to your own \
-                     Home Assistant, on your network."
+                    "This sends the names, levels and silver of your characters, who is online, \
+                     and your totals to the Home Assistant whose address you give."
                 ),
                 said("It needs the Classic Conquer integration there, which shows a key."),
                 Line::Asked(ADDRESS_QUESTION.to_string()),

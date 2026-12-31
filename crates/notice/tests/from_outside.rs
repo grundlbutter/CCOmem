@@ -35,6 +35,7 @@ impl NoticeUi for Window {
             &notice.heading,
             &notice.reads,
             &notice.sends,
+            &notice.home,
             &notice.yours,
             &notice.deleting,
             &notice.preview,
@@ -62,7 +63,7 @@ fn a_window_made_elsewhere_shows_it_all() {
 
     assert_eq!(outcome, Ok(Outcome::Agreed { share: true }));
     assert_eq!(window.box_and_again, Some((false, false)));
-    assert_eq!(window.laid_out.len(), 11);
+    assert_eq!(window.laid_out.len(), 12);
     let whole = whole_text(&notice("example.com").expect("a good name for a site"));
     for part in &window.laid_out {
         assert!(whole.contains(part.as_str()), "{part:?}");

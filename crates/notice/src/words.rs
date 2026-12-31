@@ -25,11 +25,13 @@ pub struct Notice {
     pub reads: String,
     /// What it sends, and where.
     pub sends: String,
+    /// What it sends to the person's own Home Assistant, which is a choice of its own.
+    pub home: String,
     /// The one sentence that must stand out: the data stays the person's own.
     pub yours: String,
-    /// How to delete data and how to stop all sending. It follows `yours` in one paragraph.
+    /// How to delete data and how to stop the sending to the site. It follows `yours` in one paragraph.
     pub deleting: String,
-    /// How to see exactly what would be sent.
+    /// How to see exactly what would be sent to the site.
     pub preview: String,
     /// The words beside the one optional box.
     pub share: String,
@@ -76,17 +78,23 @@ pub fn notice(site: &str) -> Result<Notice, BadSite> {
             .to_string(),
         sends: format!(
             "What it sends, and where: nothing, until you link this PC to your account at \
-             {site}. After that it sends those lists about once a minute while you play, \
-             signed, over an encrypted connection, to {site} only. You choose which characters \
-             are sent."
+             {site} or set up your own Home Assistant. Once this PC is linked, it sends those \
+             lists about once a minute while you play, signed, over an encrypted connection, to \
+             {site} only. You choose which characters are sent."
         ),
+        home: "Home Assistant is a choice of its own and needs no link. Once you set it up with \
+               \"ccomem ha setup\", this PC sends the names, levels and silver of all your \
+               characters, who is online, and your totals to the address you give, and nowhere \
+               else. \"ccomem ha off\" stops that."
+            .to_string(),
         yours: "Your data stays yours, and deleting it is in your hands.".to_string(),
         deleting: format!(
             "You can delete one character or everything at any time, yourself, in your \
              account: sign in at {site}, open My data, then Options. Unlinking this PC there, \
-             or with \"ccomem unlink\", stops all sending."
+             or with \"ccomem unlink\", stops all sending to {site}."
         ),
-        preview: "You can see exactly what would be sent with \"ccomem preview\".".to_string(),
+        preview: "You can see exactly what would be sent to your account with \"ccomem preview\"."
+            .to_string(),
         share: "Also share what my characters see of other players (name, level, guild, \
                 legendary gear) with the site's Known Players list. Optional. Off unless you \
                 tick it. Never about your own characters."
@@ -105,6 +113,7 @@ pub fn whole_text(notice: &Notice) -> String {
         notice.heading.clone(),
         notice.reads.clone(),
         notice.sends.clone(),
+        notice.home.clone(),
         format!("{} {}", notice.yours, notice.deleting),
         notice.preview.clone(),
         format!("[ ] {}", notice.share),
@@ -125,7 +134,7 @@ pub fn agreed_before(share_now: bool) -> [&'static str; 2] {
         } else {
             "You agreed before. Sharing sightings is off."
         },
-        "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+        "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
     ]
 }
 
@@ -145,15 +154,20 @@ Before this PC sends anything: what happens with your data\n\
 What this program reads: your own characters in the game on this PC: their equipment, bag, \
 silver, warehouses and bank counts. It reads; it never changes the game.\n\
 \n\
-What it sends, and where: nothing, until you link this PC to your account at example.com. \
-After that it sends those lists about once a minute while you play, signed, over an encrypted \
-connection, to example.com only. You choose which characters are sent.\n\
+What it sends, and where: nothing, until you link this PC to your account at example.com \
+or set up your own Home Assistant. Once this PC is linked, it sends those lists about once a \
+minute while you play, signed, over an encrypted connection, to example.com only. You choose \
+which characters are sent.\n\
+\n\
+Home Assistant is a choice of its own and needs no link. Once you set it up with \"ccomem ha \
+setup\", this PC sends the names, levels and silver of all your characters, who is online, and \
+your totals to the address you give, and nowhere else. \"ccomem ha off\" stops that.\n\
 \n\
 Your data stays yours, and deleting it is in your hands. You can delete one character or \
 everything at any time, yourself, in your account: sign in at example.com, open My data, then \
-Options. Unlinking this PC there, or with \"ccomem unlink\", stops all sending.\n\
+Options. Unlinking this PC there, or with \"ccomem unlink\", stops all sending to example.com.\n\
 \n\
-You can see exactly what would be sent with \"ccomem preview\".\n\
+You can see exactly what would be sent to your account with \"ccomem preview\".\n\
 \n\
 [ ] Also share what my characters see of other players (name, level, guild, legendary gear) \
 with the site's Known Players list. Optional. Off unless you tick it. Never about your own \
@@ -168,12 +182,13 @@ You can change these choices at any time with \"ccomem consent\".\n\
     }
 
     /// Every part of a notice with its name, in the order of the design.
-    fn parts(notice: &Notice) -> [(&'static str, &str); 11] {
+    fn parts(notice: &Notice) -> [(&'static str, &str); 12] {
         [
             ("title", &notice.title),
             ("heading", &notice.heading),
             ("reads", &notice.reads),
             ("sends", &notice.sends),
+            ("home", &notice.home),
             ("yours", &notice.yours),
             ("deleting", &notice.deleting),
             ("preview", &notice.preview),
@@ -243,7 +258,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
     fn the_whole_text_is_what_the_design_says() {
         let (paragraphs, _) = notice_in_the_design();
 
-        assert_eq!(paragraphs.len(), 9);
+        assert_eq!(paragraphs.len(), 10);
         assert_eq!(
             paragraphs.join("\n\n").replace("{site}", "example.com"),
             whole_text(&for_example_com())
@@ -281,10 +296,10 @@ You can change these choices at any time with \"ccomem consent\".\n\
         assert!(notice.deleting.starts_with("You can delete one character"));
         assert!(notice
             .deleting
-            .ends_with("or with \"ccomem unlink\", stops all sending."));
+            .ends_with("or with \"ccomem unlink\", stops all sending to example.com."));
         assert_eq!(
             notice.preview,
-            "You can see exactly what would be sent with \"ccomem preview\"."
+            "You can see exactly what would be sent to your account with \"ccomem preview\"."
         );
         assert!(notice
             .share
@@ -322,16 +337,15 @@ You can change these choices at any time with \"ccomem consent\".\n\
             for (name, text) in parts(&notice) {
                 assert!(!text.contains('{') && !text.contains('}'), "{name}");
                 let times = match name {
-                    "sends" => 2,
-                    "deleting" => 1,
+                    "sends" | "deleting" => 2,
                     _ => 0,
                 };
                 assert_eq!(text.matches(site).count(), times, "{name} for {site}");
             }
-            assert_eq!(whole_text(&notice).matches(site).count(), 3, "{site}");
+            assert_eq!(whole_text(&notice).matches(site).count(), 4, "{site}");
             assert!(notice
                 .sends
-                .contains(&format!("to your account at {site}. ")));
+                .contains(&format!("to your account at {site} or set up ")));
             assert!(notice.sends.contains(&format!(", to {site} only. ")));
             assert!(notice
                 .deleting
@@ -378,7 +392,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
 
         for site in good {
             let notice = notice(site).unwrap_or_else(|_| panic!("{site:?} was refused"));
-            let named = format!("to your account at {site}. After that");
+            let named = format!("to your account at {site} or set up");
             assert!(notice.sends.contains(&named), "{site:?}");
         }
     }
@@ -437,14 +451,14 @@ You can change these choices at any time with \"ccomem consent\".\n\
             agreed_before(true),
             [
                 "You agreed before. Sharing sightings is on.",
-                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
             ]
         );
         assert_eq!(
             agreed_before(false),
             [
                 "You agreed before. Sharing sightings is off.",
-                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
             ]
         );
     }
@@ -460,6 +474,23 @@ You can change these choices at any time with \"ccomem consent\".\n\
                 assert!(!line.contains('\n') && !line.contains("  "), "{line:?}");
                 assert!(!line.contains('{') && !line.contains('}'), "{line:?}");
             }
+        }
+    }
+
+    /// Home Assistant needs no link and goes on after an unlink. So the notice never says that
+    /// the link is all there is, and names the command that stops each of the two.
+    #[test]
+    fn the_notice_is_true_with_home_assistant() {
+        let notice = for_example_com();
+
+        assert!(notice.sends.contains("or set up your own Home Assistant"));
+        for part in ["names, levels and silver", "who is online", "totals"] {
+            assert!(notice.home.contains(part), "{part}");
+        }
+        assert!(notice.home.contains("\"ccomem ha off\" stops that"));
+        assert!(!whole_text(&notice).contains("stops all sending."));
+        for line in [agreed_before(false)[1], agreed_before(true)[1]] {
+            assert!(line.contains("ccomem unlink") && line.contains("ccomem ha off"));
         }
     }
 

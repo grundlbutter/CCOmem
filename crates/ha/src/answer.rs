@@ -11,6 +11,10 @@ use crate::target::SHORTEST_KEY;
 /// How many characters of a refusal's reason are kept.
 const LONGEST_REASON: usize = 80;
 
+/// The words of the format that are as long as a key: its largest number and the longest id
+/// of a widget. The integration names them in its reasons, and they are no secret.
+const LONG_WORDS_OF_THE_FORMAT: [&str; 2] = ["9007199254740991", "characters_online"];
+
 /// What an answer to a message means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -37,7 +41,7 @@ pub enum Verdict {
 /// The reason of a refusal is the `"error"` text of the body. Of it are kept: letters from a
 /// to z in either case, digits, spaces and the four signs `-_.:`. Everything else is left
 /// out, so a reason can be printed to a console as it is. Then every word that is long
-/// enough to be a key is left out too, because whatever answers could repeat the address it
+/// enough to be a key is left out too, except the two such words that the format itself has, because whatever answers could repeat the address it
 /// was asked at, and that address holds the key. What is left is cut after 80 characters.
 pub fn verdict(status: u16, body: &[u8]) -> Verdict {
     let answer = || serde_json::from_slice::<Value>(body).ok();
@@ -84,7 +88,7 @@ fn shown(reason: &str) -> String {
             word.push(sign);
             continue;
         }
-        if word.len() < SHORTEST_KEY {
+        if word.len() < SHORTEST_KEY || LONG_WORDS_OF_THE_FORMAT.contains(&word.as_str()) {
             kept.push_str(&word);
         }
         word.clear();
@@ -443,13 +447,24 @@ mod tests {
             "abcde-fghi_1234 stays"
         );
         assert_eq!(refusal_for(&json!("abcde-fghi_12345 goes")), "goes");
-        // The largest number of the format has 16 digits, so it goes too.
+        // The two long words of the format stay. What only looks like them goes.
         assert_eq!(
             refusal_for(&json!(
                 "silver is not a whole number from 0 to 9007199254740991"
             )),
-            "silver is not a whole number from 0 to"
+            "silver is not a whole number from 0 to 9007199254740991"
         );
+        assert_eq!(
+            refusal_for(&json!("characters_online: not known")),
+            "characters_online: not known"
+        );
+        for near in [
+            "9007199254740992",
+            "x9007199254740991",
+            "characters_online-",
+        ] {
+            assert_eq!(refusal_for(&json!(format!("{near} goes"))), "goes");
+        }
     }
 
     /// 500 to 599 are a fault on the other side, whatever the body.

@@ -328,6 +328,14 @@ pub fn pasted(text: &str) -> Option<(HaAddress, HaKey)> {
     Some((HaAddress::exact(address).ok()?, HaKey::exact(key).ok()?))
 }
 
+/// Why the address in a whole webhook address cannot be used. `None` when the text is no
+/// webhook address, and when it is not the address that is wrong. This holds nothing of
+/// what was typed.
+pub(crate) fn refused_address(text: &str) -> Option<BadAddress> {
+    let (address, _) = text.trim().split_once(WEBHOOK_PATH)?;
+    HaAddress::exact(address).err()
+}
+
 /// Where a message goes: the address of a Home Assistant with the key at its end.
 ///
 /// It prints with `<key>` where the key stands, with `{}` and with `{:?}`. The whole

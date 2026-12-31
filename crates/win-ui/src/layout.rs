@@ -85,6 +85,7 @@ pub(crate) fn layout(notice: &Notice, share_now: bool, again: bool) -> Result<La
         &notice.heading,
         &notice.reads,
         &notice.sends,
+        &notice.home,
         &notice.deleting,
         &notice.preview,
     ] {
@@ -163,15 +164,20 @@ Before this PC sends anything: what happens with your data\n\
 What this program reads: your own characters in the game on this PC: their equipment, bag, \
 silver, warehouses and bank counts. It reads; it never changes the game.\n\
 \n\
-What it sends, and where: nothing, until you link this PC to your account at example.com. \
-After that it sends those lists about once a minute while you play, signed, over an encrypted \
-connection, to example.com only. You choose which characters are sent.\n\
+What it sends, and where: nothing, until you link this PC to your account at example.com \
+or set up your own Home Assistant. Once this PC is linked, it sends those lists about once a \
+minute while you play, signed, over an encrypted connection, to example.com only. You choose \
+which characters are sent.\n\
+\n\
+Home Assistant is a choice of its own and needs no link. Once you set it up with \"ccomem ha \
+setup\", this PC sends the names, levels and silver of all your characters, who is online, and \
+your totals to the address you give, and nowhere else. \"ccomem ha off\" stops that.\n\
 \n\
 You can delete one character or everything at any time, yourself, in your account: sign in at \
 example.com, open My data, then Options. Unlinking this PC there, or with \"ccomem unlink\", \
-stops all sending.\n\
+stops all sending to example.com.\n\
 \n\
-You can see exactly what would be sent with \"ccomem preview\".";
+You can see exactly what would be sent to your account with \"ccomem preview\".";
 
     /// The three sites a notice in this repository is ever made for.
     const SITES: [&str; 3] = ["example.com", "cco.ccoverwatch.com", "homeassistant.local"];
@@ -185,7 +191,7 @@ You can see exactly what would be sent with \"ccomem preview\".";
         "",
         "a",
         "I agree",
-        "You can see exactly what would be sent with \"ccomem preview\".",
+        "You can see exactly what would be sent to your account with \"ccomem preview\".",
         "two\nlines",
         "caf\u{e9}",
         "\u{1f600} and \u{10ffff}",
@@ -274,16 +280,17 @@ You can see exactly what would be sent with \"ccomem preview\".";
         }
     }
 
-    /// The text is five parts of the notice in the order of the design, with an empty line
+    /// The text is six parts of the notice in the order of the design, with an empty line
     /// between two of them.
     #[test]
-    fn the_text_is_five_parts_of_the_notice() {
+    fn the_text_is_six_parts_of_the_notice() {
         for site in SITES {
             let notice = notice_for(site);
             let parts = [
                 notice.heading.as_str(),
                 notice.reads.as_str(),
                 notice.sends.as_str(),
+                notice.home.as_str(),
                 notice.deleting.as_str(),
                 notice.preview.as_str(),
             ];
@@ -304,7 +311,7 @@ You can see exactly what would be sent with \"ccomem preview\".";
             on.content,
             format!(
                 "You agreed before. Sharing sightings is on.\n\
-                 Cancel changes nothing. To stop all sending, run: ccomem unlink\n\
+                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
                  \n\
                  {TEXT_FOR_EXAMPLE_COM}"
             )
@@ -315,7 +322,7 @@ You can see exactly what would be sent with \"ccomem preview\".";
             off.content,
             format!(
                 "You agreed before. Sharing sightings is off.\n\
-                 Cancel changes nothing. To stop all sending, run: ccomem unlink\n\
+                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
                  \n\
                  {TEXT_FOR_EXAMPLE_COM}"
             )
@@ -544,6 +551,7 @@ You can see exactly what would be sent with \"ccomem preview\".";
             &notice.heading,
             &notice.reads,
             &notice.sends,
+            &notice.home,
             &notice.deleting,
             &notice.preview,
         ] {
@@ -601,7 +609,7 @@ You can see exactly what would be sent with \"ccomem preview\".";
             for (share_now, again) in BOX_AND_AGAIN {
                 let window = window_for(&notice, share_now, again);
 
-                assert_eq!(window.content.matches(site.as_str()).count(), 3);
+                assert_eq!(window.content.matches(site.as_str()).count(), 4);
                 let longest = window
                     .content
                     .split_whitespace()

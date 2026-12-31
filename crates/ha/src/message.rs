@@ -39,6 +39,7 @@ const APP_NAME: &str = "CCOmem";
 ///
 /// - `silver`, `warehouse_gold`, `meteors` and `dragonballs`: the sum over every character
 ///   of the book. A sum with no known part is `null`, and so is one above 2^53 - 1.
+///   An id that the book lists twice is one character, as it was seen more recently.
 /// - `characters_online`: how many characters of the book are in the game now. `null` when
 ///   the book does not say who is, or does not say which characters there are.
 ///
@@ -73,7 +74,7 @@ fn build_within(book: &Value, app_version: &str, now: u64, running: bool, limit:
     let characters: Option<Vec<Character>> = book
         .get("characters")
         .and_then(Value::as_array)
-        .map(|list| list.iter().map(Character::read).collect());
+        .map(|list| each_id_once(list.iter().map(Character::read).collect()));
     let online: Option<BTreeSet<u64>> = book
         .get("online")
         .and_then(Value::as_array)
@@ -191,6 +192,7 @@ pub fn content_key(body: &[u8]) -> ContentKey {
 }
 
 /// What a book says of one character. Each part is known or not, on its own.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Character {
     uid: Option<u64>,
     name: Option<String>,
@@ -229,6 +231,16 @@ impl Character {
     fn id_order(&self) -> u64 {
         self.uid.unwrap_or(u64::MAX)
     }
+}
+
+/// The characters with every id once: of two with one id, the one seen more recently. Of two
+/// seen at the same time everything else decides, so the order in the book never matters.
+/// Characters without a known id all stay.
+fn each_id_once(mut characters: Vec<Character>) -> Vec<Character> {
+    characters.sort_by(|one, other| other.seen.cmp(&one.seen).then_with(|| one.cmp(other)));
+    let mut ids = BTreeSet::new();
+    characters.retain(|one| one.uid.is_none_or(|uid| ids.insert(uid)));
+    characters
 }
 
 /// The characters that a message lists, each with its name: every name once, the most
@@ -2034,6 +2046,7 @@ mod tests {
     /// Holds a message against the rules of format 1, and against the book it was made
     /// from. Gives the first rule that it breaks.
     fn broken_rule(body: &[u8], book: &Value, running: bool) -> Result<(), String> {
+        let book = &with_each_id_once(book);
         macro_rules! hold {
             ($rule:expr, $($why:tt)+) => {
                 if !$rule {
@@ -2171,6 +2184,29 @@ mod tests {
             "{listed_in_the_game} listed as in the game"
         );
         Ok(())
+    }
+
+    /// The same book with every id once: an entry goes when another one with its id was seen
+    /// more recently. Between two seen at the same time it is the order of what was read.
+    fn with_each_id_once(book: &Value) -> Value {
+        let mut once = book.clone();
+        if let Some(list) = once.get_mut("characters").and_then(Value::as_array_mut) {
+            let all: Vec<super::Character> = list.iter().map(super::Character::read).collect();
+            let goes = |at: usize| {
+                all[at].uid.is_some()
+                    && all.iter().enumerate().any(|(other_at, other)| {
+                        let (one, order) = (&all[at], (other, other_at) < (&all[at], at));
+                        other.uid == one.uid
+                            && (other.seen > one.seen || (other.seen == one.seen && order))
+                    })
+            };
+            let mut at = 0;
+            list.retain(|_| {
+                at += 1;
+                !goes(at - 1)
+            });
+        }
+        once
     }
 
     /// The same book with its lists turned around.

@@ -146,16 +146,22 @@ equipment, bag, silver, warehouses and bank counts. It reads; it never changes\n
 the game.\n\
 \n\
 What it sends, and where: nothing, until you link this PC to your account at\n\
-example.com. After that it sends those lists about once a minute while you\n\
-play, signed, over an encrypted connection, to example.com only. You choose\n\
-which characters are sent.\n\
+example.com or set up your own Home Assistant. Once this PC is linked, it\n\
+sends those lists about once a minute while you play, signed, over an\n\
+encrypted connection, to example.com only. You choose which characters are\n\
+sent.\n\
+\n\
+Home Assistant is a choice of its own and needs no link. Once you set it up\n\
+with \"ccomem ha setup\", this PC sends the names, levels and silver of all your\n\
+characters, who is online, and your totals to the address you give, and\n\
+nowhere else. \"ccomem ha off\" stops that.\n\
 \n\
 YOUR DATA STAYS YOURS, AND DELETING IT IS IN YOUR HANDS.\n\
 You can delete one character or everything at any time, yourself, in your\n\
 account: sign in at example.com, open My data, then Options. Unlinking this PC\n\
-there, or with \"ccomem unlink\", stops all sending.\n\
+there, or with \"ccomem unlink\", stops all sending to example.com.\n\
 \n\
-You can see exactly what would be sent with \"ccomem preview\".\n\
+You can see exactly what would be sent to your account with \"ccomem preview\".\n\
 \n\
 [ ] Also share what my characters see of other players (name, level, guild,\n\
 legendary gear) with the site's Known Players list. Optional. Off unless you\n\
@@ -288,7 +294,7 @@ Type agree to go on, or press Enter to cancel:";
 
         let screen = screen(&console);
         assert_eq!(answer, Some(AGREED));
-        assert_eq!(screen.matches(site.as_str()).count(), 3);
+        assert_eq!(screen.matches(site.as_str()).count(), 4);
         for line in screen.lines() {
             assert!(
                 line.chars().count() <= 78 || !line.contains(' '),
@@ -495,7 +501,7 @@ Type agree to go on, or press Enter to cancel:";
             screen(&console),
             format!(
                 "You agreed before. Sharing sightings is on.\n\
-                 Cancel changes nothing. To stop all sending, run: ccomem unlink\n\
+                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
                  \n\
                  {FIRST_TIME}"
             )
@@ -504,7 +510,7 @@ Type agree to go on, or press Enter to cancel:";
             console.said()[..2],
             [
                 "You agreed before. Sharing sightings is on.",
-                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
             ]
         );
     }
@@ -517,7 +523,7 @@ Type agree to go on, or press Enter to cancel:";
             screen(&console),
             format!(
                 "You agreed before. Sharing sightings is off.\n\
-                 Cancel changes nothing. To stop all sending, run: ccomem unlink\n\
+                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
                  \n\
                  {FIRST_TIME}"
             )
@@ -526,7 +532,7 @@ Type agree to go on, or press Enter to cancel:";
             console.said()[..2],
             [
                 "You agreed before. Sharing sightings is off.",
-                "Cancel changes nothing. To stop all sending, run: ccomem unlink",
+                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
             ]
         );
     }

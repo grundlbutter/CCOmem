@@ -38,13 +38,17 @@ const CLOSING_TIME_LIMIT_MS: u32 = 3_000;
 /// [`Sender::closing`] does not wait.
 ///
 /// Time is counted from call to call. When the clock of the PC is set back, nothing is
-/// counted for that call, and the waiting goes on from there.
+/// counted for that call, and the waiting goes on from there. When it is put right again,
+/// the seconds it had lost are not counted as waiting. A clock that is set forward out of
+/// nothing cannot be told from a PC that slept, so that counts, once.
 #[derive(Debug, Default)]
 pub struct Sender {
     /// What the last message that was taken said.
     taken: Option<ContentKey>,
     /// The time that the last call gave.
     clock: Option<u64>,
+    /// How many seconds the clock was set back by and has not caught up again.
+    behind: u64,
     /// How many seconds have passed since the last message. `None` before the first.
     waited: Option<u64>,
     state: State,
@@ -134,9 +138,24 @@ impl Sender {
     }
 
     /// Adds the time since the last call. A clock that was set back adds nothing.
+    ///
+    /// While the clock is behind, a step of more than a second may be the clock being put
+    /// right, so of such a step only one second is sure, and what goes beyond the seconds it
+    /// was behind. There is a call every second or so, so the waiting still comes to an end.
     fn count_time(&mut self, now: u64) {
-        let passed = now.saturating_sub(self.clock.unwrap_or(now));
+        let before = self.clock.unwrap_or(now);
         self.clock = Some(now);
+        if now < before {
+            // The second that really passed is lost too, and comes back with the rest.
+            self.behind = self
+                .behind
+                .saturating_add(before.abs_diff(now))
+                .saturating_add(1);
+        }
+        let step = now.saturating_sub(before);
+        let caught_up = step.saturating_sub(1).min(self.behind);
+        self.behind = self.behind.saturating_sub(caught_up);
+        let passed = step.saturating_sub(caught_up);
         self.waited = self.waited.map(|waited| waited.saturating_add(passed));
     }
 
@@ -472,7 +491,9 @@ mod tests {
         assert!(!run.taken(100_020, 1));
         // Set back by about a day: the 20 seconds that were waited still count.
         assert!(!run.taken(10, 2));
-        assert!(!run.taken(19, 3));
+        for second in 11..20 {
+            assert!(!run.taken(second, 3), "at {second}");
+        }
         assert!(run.taken(20, 4));
         for second in 21..50 {
             assert!(!run.taken(second, second), "at {second}");
@@ -519,7 +540,8 @@ mod tests {
             let mut sender = Sender::new();
             let web = FakeWeb::new();
             let mut clock = START;
-            // Seconds since the last message, not counting what a clock went back.
+            // Seconds since the last message, as far as they are sure.
+            let mut behind: u64 = 0;
             let mut waited: Option<u64> = None;
             let mut failing = 0;
             let mut taken = None;
@@ -528,10 +550,24 @@ mod tests {
                 let step = source.pick(&[0, 1, 1, 5, 10, 29, 30, 31, 60, 120, 299, 300, 1000]);
                 if source.below(12) == 0 {
                     clock -= step;
+                    // The first message starts the counting.
+                    if waited.is_some() && step > 0 {
+                        behind += step + 1;
+                    }
                     turns += 1;
                 } else {
                     clock += step;
-                    waited = waited.map(|waited| waited + step);
+                    let sure = if step <= 1 {
+                        step
+                    } else if step > behind {
+                        let sure = step - behind;
+                        behind = 0;
+                        sure
+                    } else {
+                        behind -= step - 1;
+                        1
+                    };
+                    waited = waited.map(|waited| waited + sure);
                 }
                 if source.below(3) == 0 {
                     shown = source.below(books.len());
@@ -577,6 +613,45 @@ mod tests {
             }
         }
         assert!(messages > 10_000 && changes > 5_000 && turns > 5_000);
+    }
+
+    /// The time that really passes is known here, and the clock is set back and put right
+    /// again and again after the first message, in one go or in parts. Whatever it shows, two
+    /// messages are never less than 30 real seconds apart, and it always goes on.
+    #[test]
+    fn a_clock_put_right_makes_no_burst() {
+        let target = target();
+        let (mut messages, mut turns) = (0, 0);
+        for seed in 0..100 {
+            let mut source = Source::new(seed * 104_729 + 3);
+            let mut sender = Sender::new();
+            let web = FakeWeb::new();
+            let mut off = 0;
+            let mut last: Option<u64> = None;
+            for real in 0..600 {
+                match source.below(8) {
+                    // The clock is right when the first message is sent.
+                    _ if real == 0 => {}
+                    0 => off += source.pick(&[2, 5, 40, 3_600]),
+                    1 => off = 0,
+                    2 => off /= 2,
+                    _ => {}
+                }
+                turns += usize::from(off > 0);
+                web.answer(200, TAKEN);
+                let clock = START + real - off;
+                let sent = sender.step(clock, &book(real), "0.1.0", &web, &target);
+                if sent.is_some() {
+                    assert!(
+                        last.is_none_or(|last| real - last >= 30),
+                        "run {seed}, {real}"
+                    );
+                    last = Some(real);
+                    messages += 1;
+                }
+            }
+        }
+        assert!(messages > 500 && turns > 20_000, "{messages} {turns}");
     }
 
     #[test]
