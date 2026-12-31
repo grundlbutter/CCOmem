@@ -1,0 +1,6 @@
+# Settings for every cargo command that is run inside this repository.
+
+# A program that is built for a release holds no path of the PC that built it: not the
+# folder of this repository, and not cargo's own folder with the crates it fetched.
+[profile.release]
+trim-paths = "all"

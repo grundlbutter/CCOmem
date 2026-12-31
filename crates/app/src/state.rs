@@ -1,0 +1,922 @@
+//! The app's two files in the person's own folder: `settings.json`, what the
+//! person chose, and `link.json`, what the program keeps about its link
+//! (PROTOCOL 9). There is no secret in either.
+//!
+//! `settings.json` belongs to more than one program, so one piece of code
+//! reads and writes it for all of them: `ccomem-settings`. The other files
+//! are this program's own.
+//!
+//! A file is written beside its old self and then put in its place, so it is
+//! never half written. A file that cannot be understood is an error that
+//! names it, and is left as it is. Keys that this version does not know stay
+//! in the file when it is written again.
+
+use crate::address::{site_address, upload_address, Door, Site};
+use crate::proto::{self, MAX_WHOLE};
+use ccomem_ports::{Store, StoreError};
+use ccomem_settings::{FileStore, SettingsError};
+use serde_json::{json, Map, Value};
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const SETTINGS: &str = "settings.json";
+const LINK: &str = "link.json";
+
+/// The folder of the bodies that were sent.
+pub(crate) const SENT: &str = "sent";
+
+/// What the program keeps about the last batch.
+pub(crate) const LAST: &str = "last.json";
+
+/// The name of a key that was made for a link which is not finished yet.
+const NEW_KEY: &str = "new-key.json";
+
+/// The file that is open while a program changes `link.json`.
+const LOCK: &str = "link.lock";
+
+/// The file that is open while an app of this Windows account runs.
+const APP: &str = "run.lock";
+
+/// The file that is there while a command wants the running app to end.
+const APP_END: &str = "run.stop";
+
+/// How many times [`APP`] is tried. Windows takes a moment to remove it.
+const APP_TRIES: u32 = 10;
+
+/// Windows' error number for a file that somebody else holds.
+const HELD: i32 = 32;
+
+/// How many times the lock is tried, and the pause between two tries.
+const LOCK_TRIES: u32 = 200;
+const LOCK_PAUSE: Duration = Duration::from_millis(10);
+
+/// The site that the program is built with.
+pub const USUAL_SITE: &str = "https://cco.ccoverwatch.com";
+
+/// How the name of every key begins that the program makes.
+pub const KEY_NAME_START: &str = "ccomem-device-";
+
+/// The most ids of skipped characters that are kept.
+const SKIP_KEPT: usize = 1000;
+
+/// The most bytes that one of the two files may have.
+const FILE_MOST: u64 = 1024 * 1024;
+
+/// What went wrong with a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// It is there and could not be read.
+    Read,
+    /// It was read, and does not hold what it should.
+    Broken,
+    /// It could not be written.
+    Write,
+    /// It could not be removed.
+    Remove,
+}
+
+/// Something of the program's own folder that could not be used. `code` is
+/// the error number Windows gave, or 0 where it gave none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateError {
+    /// The name of the file or folder, without the path to it.
+    pub name: &'static str,
+    pub trouble: Trouble,
+    pub code: i32,
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let StateError { name, code, .. } = self;
+        let what = match self.trouble {
+            Trouble::Broken => {
+                return write!(
+                    f,
+                    "{name} is broken: it does not hold what it should. It was left as it is"
+                )
+            }
+            Trouble::Read => "read",
+            Trouble::Write => "written",
+            Trouble::Remove => "removed",
+        };
+        write!(f, "{name} could not be {what}")?;
+        match code {
+            0 => Ok(()),
+            code => write!(f, " (Windows error {code})"),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+/// The error for a file that Windows did not let the program use.
+pub(crate) fn failed(
+    name: &'static str,
+    trouble: Trouble,
+) -> impl Fn(std::io::Error) -> StateError {
+    move |error| StateError {
+        name,
+        trouble,
+        code: error.raw_os_error().unwrap_or(0),
+    }
+}
+
+/// The error for a file that does not hold what it should.
+pub(crate) fn broken(name: &'static str) -> StateError {
+    StateError {
+        name,
+        trouble: Trouble::Broken,
+        code: 0,
+    }
+}
+
+pub(crate) type Keys = Map<String, Value>;
+
+/// What the person chose about the link. `settings.json` holds more than
+/// that: every other key in it belongs to somebody else and stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    site: Site,
+    label: String,
+}
+
+impl Settings {
+    fn read(store: &dyn Store) -> Option<Settings> {
+        let text = |key: &str, usual: &str| match store.get(key) {
+            None => Some(usual.to_owned()),
+            Some(Value::String(text)) => Some(text),
+            Some(_) => None,
+        };
+        let site = site_address(&text("site", USUAL_SITE)?).ok()?;
+        let label = proto::label_clean(&text("label", proto::USUAL_LABEL)?);
+        Some(Settings { site, label })
+    }
+
+    /// The site that this PC links to.
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
+    /// What the site calls this PC: 1 to 32 characters, none of them a
+    /// control character.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// What the program keeps about its link (PROTOCOL 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub site: Site,
+    /// What the site calls itself, fit to be shown.
+    pub site_name: String,
+    pub upload: Door,
+    /// The key's name in Windows' key store.
+    pub key_name: String,
+    pub key_id: String,
+    /// The account's name as the site answered it, fit to be shown.
+    pub account: String,
+    /// The number of the last request.
+    pub number: u64,
+    /// The last `resend` token.
+    pub resend: String,
+    /// Characters that the service said to skip, the newest last.
+    pub skip: Vec<u64>,
+    /// Characters that the person allowed to be sent.
+    pub allowed: Vec<u64>,
+    /// Characters that the person said never to send.
+    pub refused: Vec<u64>,
+    /// The person's yes or no to sightings of other players. It is kept here
+    /// only to be seen: the choice itself is in `settings.json`.
+    pub sightings: bool,
+    /// Keys of the file that this version does not know.
+    pub other: Keys,
+}
+
+/// What becomes of one character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The person allowed it to be sent.
+    Send,
+    /// The person said never to send it.
+    Never,
+    /// The person was not asked yet. It is not sent.
+    NotAsked,
+    /// The service said to skip it. It is not sent, whatever the person
+    /// allowed before.
+    Skipped,
+}
+
+/// Whether a text is the name of a key that this program made. The name is
+/// used to delete a key, so nothing else will do.
+fn is_key_name(name: &str) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    name.strip_prefix(KEY_NAME_START)
+        .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(hex))
+}
+
+impl Link {
+    fn read(mut keys: Keys) -> Option<Link> {
+        let mut take = |key: &str| keys.remove(key);
+        let text = |value: Option<Value>| match value {
+            Some(Value::String(text)) => Some(text),
+            _ => None,
+        };
+        let whole = |value: &Value| value.as_u64().filter(|&number| number <= MAX_WHOLE);
+        let ids = |value: Option<Value>| -> Option<Vec<u64>> {
+            value?.as_array()?.iter().map(whole).collect()
+        };
+        if take("format")? != json!(1) {
+            return None;
+        }
+        let site = site_address(&text(take("site"))?).ok()?;
+        let upload = upload_address(&text(take("upload"))?, &site).ok()?;
+        let key_name = text(take("key_name")).filter(|name| is_key_name(name))?;
+        let hash = |id: &String| proto::b64u_decode(id).is_some_and(|hash| hash.len() == 32);
+        Some(Link {
+            upload,
+            site,
+            site_name: proto::shown(&text(take("site_name"))?),
+            key_name,
+            key_id: text(take("key_id")).filter(hash)?,
+            account: proto::shown(&text(take("account"))?),
+            number: whole(&take("number")?)?,
+            resend: text(take("resend")).filter(|token| proto::token_fits(token))?,
+            skip: ids(take("skip"))?,
+            allowed: ids(take("allowed"))?,
+            refused: ids(take("refused"))?,
+            sightings: take("sightings")?.as_bool()?,
+            other: keys,
+        })
+    }
+
+    fn write(&self) -> Keys {
+        let own = json!({
+            "format": 1,
+            "site": self.site.to_string(),
+            "site_name": self.site_name,
+            "upload": self.upload.to_string(),
+            "key_name": self.key_name,
+            "key_id": self.key_id,
+            "account": self.account,
+            "number": self.number,
+            "resend": self.resend,
+            "skip": self.skip,
+            "allowed": self.allowed,
+            "refused": self.refused,
+            "sightings": self.sightings,
+        });
+        let mut keys = self.other.clone();
+        if let Value::Object(own) = own {
+            keys.extend(own);
+        }
+        keys
+    }
+
+    /// What becomes of the character with this id.
+    pub fn choice(&self, uid: u64) -> Choice {
+        if self.skip.contains(&uid) {
+            Choice::Skipped
+        } else if self.refused.contains(&uid) {
+            Choice::Never
+        } else if self.allowed.contains(&uid) {
+            Choice::Send
+        } else {
+            Choice::NotAsked
+        }
+    }
+
+    /// Keeps the person's yes or never for a character. Only a yes that is
+    /// given here takes it off the list of the skipped ones.
+    pub fn choose(&mut self, uid: u64, send: bool) {
+        self.allowed.retain(|&kept| kept != uid);
+        self.refused.retain(|&kept| kept != uid);
+        if send {
+            self.skip.retain(|&kept| kept != uid);
+            self.allowed.push(uid);
+        } else {
+            self.refused.push(uid);
+        }
+    }
+
+    /// Remembers ids that the service said to skip. The newest 1,000 are
+    /// kept, and one that is named again counts as new. The person's earlier
+    /// yes to such a character ends here, so one that drops off this list is
+    /// not sent either before the person is asked again.
+    pub fn remember_skip(&mut self, ids: &[u64]) {
+        for &id in ids {
+            self.allowed.retain(|&kept| kept != id);
+            self.skip.retain(|&kept| kept != id);
+            self.skip.push(id);
+        }
+        let over = self.skip.len().saturating_sub(SKIP_KEPT);
+        self.skip.drain(..over);
+    }
+}
+
+/// How the app runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum App {
+    /// In a console window, where a person sees it.
+    Console,
+    /// Without one.
+    Background,
+}
+
+/// The program's own folder.
+pub struct Home {
+    folder: PathBuf,
+}
+
+impl Home {
+    /// The folder need not be there yet: the first file that is written
+    /// makes it.
+    pub fn new(folder: PathBuf) -> Home {
+        Home { folder }
+    }
+
+    /// The settings file, one key at a time. A file that is there and cannot
+    /// be used is an error.
+    pub fn store(&self) -> Result<FileStore, StateError> {
+        FileStore::open(&self.folder.join(SETTINGS)).map_err(|error| match error {
+            SettingsError::Damaged => broken(SETTINGS),
+            SettingsError::CouldNotRead => StateError {
+                name: SETTINGS,
+                trouble: Trouble::Read,
+                code: 0,
+            },
+        })
+    }
+
+    /// The person's settings. A PC that has none yet has the usual ones.
+    pub fn settings(&self) -> Result<Settings, StateError> {
+        Settings::read(&self.store()?).ok_or(broken(SETTINGS))
+    }
+
+    /// Makes this the site that the PC links to.
+    pub fn save_site(&self, site: &Site) -> Result<(), StateError> {
+        let kept = self
+            .store()?
+            .set("site", Some(Value::from(site.to_string())));
+        kept.map_err(|error| match error {
+            StoreError::CouldNotRead => broken(SETTINGS),
+            StoreError::CouldNotWrite => StateError {
+                name: SETTINGS,
+                trouble: Trouble::Write,
+                code: 0,
+            },
+        })
+    }
+
+    /// The site that this PC sends to, or would link to: the one of its link,
+    /// and without a link the one in the settings.
+    pub fn site_in_use(&self) -> Result<Site, StateError> {
+        match self.link()? {
+            Some(link) => Ok(link.site),
+            None => Ok(self.settings()?.site),
+        }
+    }
+
+    /// Keeps the name of a key that is about to be made for a link. When the
+    /// program is ended before the link stands, the key can be found by it
+    /// and deleted.
+    pub(crate) fn name_new_key(&self, name: &str) -> Result<(), StateError> {
+        let keys = Keys::from_iter([(String::from("key_name"), Value::from(name))]);
+        self.write(NEW_KEY, &keys)
+    }
+
+    /// The name of such a key, if one was kept.
+    pub(crate) fn new_key(&self) -> Result<Option<String>, StateError> {
+        let Some(keys) = self.read(NEW_KEY)? else {
+            return Ok(None);
+        };
+        let name = keys.get("key_name").and_then(Value::as_str);
+        let name = name.filter(|name| is_key_name(name));
+        name.map(|name| Some(name.to_owned()))
+            .ok_or(broken(NEW_KEY))
+    }
+
+    /// Forgets that name.
+    pub(crate) fn forget_new_key(&self) -> Result<(), StateError> {
+        gone(fs::remove_file(self.place(NEW_KEY))).map_err(failed(NEW_KEY, Trouble::Remove))
+    }
+
+    /// What is kept about the link. `None` when this PC is not linked.
+    pub fn link(&self) -> Result<Option<Link>, StateError> {
+        let Some(keys) = self.read(LINK)? else {
+            return Ok(None);
+        };
+        Link::read(keys).map(Some).ok_or(broken(LINK))
+    }
+
+    pub fn save_link(&self, link: &Link) -> Result<(), StateError> {
+        let _held = self.lock()?;
+        self.write(LINK, &link.write())
+    }
+
+    /// Changes what is kept about the link of this key, and gives back what
+    /// `change` gave. The file is read again first, for another command may
+    /// have changed it since. `None`, and nothing is written, when this PC
+    /// has no link any more or one with another key.
+    pub fn change_link<T>(
+        &self,
+        key_id: &str,
+        change: impl FnOnce(&mut Link) -> T,
+    ) -> Result<Option<T>, StateError> {
+        let same = |link: &Link| link.key_id == key_id;
+        if self.link()?.filter(same).is_none() {
+            return Ok(None);
+        }
+        let _held = self.lock()?;
+        let Some(mut link) = self.link()?.filter(same) else {
+            return Ok(None);
+        };
+        let given = change(&mut link);
+        self.write(LINK, &link.write())?;
+        Ok(Some(given))
+    }
+
+    /// Keeps other commands from changing `link.json` for as long as the
+    /// file it gives back is open. Windows removes that file when it closes,
+    /// also when the program ends in the middle.
+    fn lock(&self) -> Result<File, StateError> {
+        self.held(LOCK, LOCK_TRIES)
+            .map_err(failed(LINK, Trouble::Write))
+    }
+
+    /// Makes this program the one running app of this Windows account, for
+    /// as long as the file it gives back is open. `None` while there is
+    /// another one.
+    pub fn only_app(&self) -> Result<Option<File>, StateError> {
+        match self.held(APP, APP_TRIES) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(HELD) => Ok(None),
+            Err(error) => Err(failed(APP, Trouble::Write)(error)),
+        }
+    }
+
+    /// Asks the running app to end, for as long as the file it gives back is
+    /// open.
+    pub fn ask_end(&self) -> Result<File, StateError> {
+        self.held(APP_END, 1)
+            .map_err(failed(APP_END, Trouble::Write))
+    }
+
+    /// Notes in the lock of the running app that it has no console window.
+    pub(crate) fn mark_background(&self, mut held: &File) -> Result<(), StateError> {
+        held.write_all(b"b").map_err(failed(APP, Trouble::Write))
+    }
+
+    /// The app of this Windows account that runs now, if there is one.
+    /// Asking leaves no trace.
+    pub fn running_app(&self) -> Option<App> {
+        const ALL: u32 = 7;
+        let place = self.place(APP);
+        let opened = File::options().read(true).share_mode(ALL).open(&place);
+        // Only a program that runs keeps others out. What a power cut left does not.
+        if opened.err()?.raw_os_error() != Some(HELD) {
+            return None;
+        }
+        match fs::metadata(&place).map_or(0, |about| about.len()) {
+            0 => Some(App::Console),
+            _ => Some(App::Background),
+        }
+    }
+
+    /// Removes a [`APP_END`] that nobody holds open, as a power cut leaves it.
+    /// The one that starts to run does this, so that it does not end at once.
+    pub fn forget_end(&self) {
+        // Windows removes the file when it closes. A command that waits for the end keeps it.
+        if self.end_asked() {
+            let _a_command_may_wait = self.held(APP_END, 1);
+        }
+    }
+
+    /// Whether another command wants the running app to end.
+    pub fn end_asked(&self) -> bool {
+        self.place(APP_END).exists()
+    }
+
+    /// Opens a file that nobody else can open meanwhile, and that Windows
+    /// removes when it closes.
+    fn held(&self, name: &str, most: u32) -> std::io::Result<File> {
+        const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        fs::create_dir_all(&self.folder)?;
+        let mut tries = 1;
+        loop {
+            let opened = File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .access_mode(WRITE_AND_DELETE)
+                .share_mode(0)
+                .custom_flags(DELETE_ON_CLOSE)
+                .open(self.folder.join(name));
+            match opened {
+                Ok(file) => return Ok(file),
+                Err(_) if tries < most => {
+                    tries += 1;
+                    std::thread::sleep(LOCK_PAUSE);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Writes what is kept about the last batch of this key. When this PC is
+    /// not linked with that key any more, nothing is written: unlinking
+    /// removed the file for good.
+    pub(crate) fn write_last(&self, key_id: &str, keys: &Keys) -> Result<(), StateError> {
+        // Without the lock it is still better to write than to forget.
+        let _held = self.lock();
+        match self.link() {
+            Ok(link) if link.as_ref().is_none_or(|link| link.key_id != key_id) => Ok(()),
+            _ => self.write(LAST, keys),
+        }
+    }
+
+    /// Takes the number for the next request, and saves it before it gives
+    /// it back (PROTOCOL 4).
+    pub fn next_number(&self, link: &mut Link, clock_ms: u64) -> Result<u64, StateError> {
+        link.number = proto::next_number(link.number, clock_ms);
+        self.save_link(link)?;
+        Ok(link.number)
+    }
+
+    /// The folder that the bodies which were sent are kept in.
+    pub fn sent(&self) -> PathBuf {
+        self.folder.join(SENT)
+    }
+
+    /// Removes `link.json`. It is no error when there is none.
+    pub fn remove_link(&self) -> Result<(), StateError> {
+        let _held = match self.folder.is_dir() {
+            true => Some(self.lock()?),
+            false => None,
+        };
+        gone(fs::remove_file(self.folder.join(LINK))).map_err(failed(LINK, Trouble::Remove))
+    }
+
+    /// Where a file of this folder is.
+    pub(crate) fn place(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    /// Removes the bodies that were sent with their folder, and what is kept
+    /// about the last batch.
+    pub fn remove_sent(&self) -> Result<(), StateError> {
+        gone(fs::remove_file(self.place(LAST))).map_err(failed(LAST, Trouble::Remove))?;
+        gone(fs::remove_dir_all(self.sent())).map_err(failed(SENT, Trouble::Remove))
+    }
+
+    /// Reads a file as one JSON object. `None` when there is no such file.
+    pub(crate) fn read(&self, name: &'static str) -> Result<Option<Keys>, StateError> {
+        let failed = failed(name, Trouble::Read);
+        let file = match File::open(self.folder.join(name)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(error)),
+        };
+        let mut bytes = Vec::new();
+        file.take(FILE_MOST + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > FILE_MOST {
+            return Err(broken(name));
+        }
+        // Some editors put this mark at the start of a file.
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        match serde_json::from_slice(text) {
+            Ok(Value::Object(keys)) => Ok(Some(keys)),
+            _ => Err(broken(name)),
+        }
+    }
+
+    pub(crate) fn write(&self, name: &'static str, keys: &Keys) -> Result<(), StateError> {
+        let text = serde_json::to_vec_pretty(keys).map_err(|_| broken(name))?;
+        self.put(name, &text)
+    }
+
+    /// Writes a file beside its old self and then puts it in its place.
+    pub(crate) fn put(&self, name: &'static str, bytes: &[u8]) -> Result<(), StateError> {
+        let new = self.folder.join(format!("{name}.new"));
+        let write = || {
+            fs::create_dir_all(&self.folder)?;
+            let mut file = File::create(&new)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&new, self.folder.join(name))
+        };
+        write().map_err(|error| {
+            let _first_error_is_reported = fs::remove_file(&new);
+            failed(name, Trouble::Write)(error)
+        })
+    }
+}
+
+/// Counts "it was not there" as removed.
+pub(crate) fn gone(removal: std::io::Result<()>) -> std::io::Result<()> {
+    match removal {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of this test alone, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            let random = ccomem_win_user::random(8).unwrap();
+            let name = format!("ccomem-test-{}", proto::b64u_encode(&random));
+            Folder(std::env::temp_dir().join(name))
+        }
+
+        fn home(&self) -> Home {
+            Home::new(self.0.clone())
+        }
+
+        fn put(&self, name: &str, text: &str) {
+            fs::create_dir_all(&self.0).unwrap();
+            fs::write(self.0.join(name), text).unwrap();
+        }
+
+        fn json(&self, name: &str) -> Value {
+            serde_json::from_slice(&fs::read(self.0.join(name)).unwrap()).unwrap()
+        }
+
+        fn names(&self) -> Vec<String> {
+            let entries = fs::read_dir(&self.0).unwrap();
+            entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _may_not_be_there = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn a_link() -> Link {
+        let site = site_address("https://example.com").unwrap();
+        Link {
+            upload: upload_address("https://up.example.com", &site).unwrap(),
+            site,
+            site_name: String::from("Example"),
+            key_name: String::from("ccomem-device-0123abcd"),
+            key_id: proto::b64u_encode(&[7; 32]),
+            account: String::from("alpha"),
+            number: 41,
+            resend: String::from("r-1"),
+            skip: vec![1, 2],
+            allowed: vec![3],
+            refused: vec![4],
+            sightings: false,
+            other: Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_new_pc_has_the_usual_settings() {
+        let folder = Folder::new();
+        let settings = folder.home().settings().unwrap();
+        assert_eq!(settings.site().to_string(), "https://cco.ccoverwatch.com");
+        assert_eq!(settings.label(), "My PC");
+        assert_eq!(folder.home().link(), Ok(None));
+        // Reading makes no folder.
+        assert!(!folder.0.exists());
+    }
+
+    #[test]
+    fn one_changed_setting_leaves_the_others() {
+        let folder = Folder::new();
+        let long = "x".repeat(40);
+        let mut before = json!({
+            "label": long,
+            "new": {"deep": [1, null]},
+            "start": "windows",
+            "ha": {"address": "http://127.0.0.1:8123", "on": true},
+            "site": "https://example.com/",
+        });
+        folder.put(SETTINGS, &before.to_string());
+        let home = folder.home();
+        let settings = home.settings().unwrap();
+        assert_eq!(settings.site().to_string(), "https://example.com");
+        assert_eq!(settings.label(), &long[..32]);
+        let site = site_address("https://example.com/cco").unwrap();
+        home.save_site(&site).unwrap();
+        before["site"] = json!("https://example.com/cco");
+        assert_eq!(folder.json(SETTINGS), before);
+        assert_eq!(home.settings().unwrap().site(), &site);
+        assert_eq!(folder.names(), [SETTINGS]);
+        // Without a link the site in use is the one in the settings.
+        assert_eq!(home.site_in_use(), Ok(site));
+        home.save_link(&a_link()).unwrap();
+        assert_eq!(home.site_in_use(), Ok(a_link().site));
+    }
+
+    #[test]
+    fn a_broken_settings_file_is_not_replaced() {
+        let folder = Folder::new();
+        folder.put(SETTINGS, "{");
+        let site = site_address("https://example.com").unwrap();
+        assert_eq!(folder.home().save_site(&site), Err(broken(SETTINGS)));
+        assert_eq!(fs::read(folder.0.join(SETTINGS)).unwrap(), b"{");
+        assert_eq!(folder.names(), [SETTINGS]);
+    }
+
+    #[test]
+    fn the_name_of_a_new_key_is_kept() {
+        let folder = Folder::new();
+        let home = folder.home();
+        assert_eq!(home.new_key(), Ok(None));
+        assert_eq!(home.forget_new_key(), Ok(()));
+        let name = "ccomem-device-0123abcd";
+        home.name_new_key(name).unwrap();
+        assert_eq!(home.new_key(), Ok(Some(name.to_owned())));
+        home.forget_new_key().unwrap();
+        assert_eq!(home.new_key(), Ok(None));
+        // A name that is not this program's could name somebody else's key.
+        for text in ["{", "{}", r#"{"key_name": "another-key"}"#] {
+            folder.put(NEW_KEY, text);
+            assert_eq!(home.new_key(), Err(broken(NEW_KEY)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_link_is_kept_whole() {
+        let folder = Folder::new();
+        let home = folder.home();
+        home.save_link(&a_link()).unwrap();
+        assert_eq!(home.link(), Ok(Some(a_link())));
+        // A later version of the program has put a key of its own in, and an
+        // editor its mark at the start of the file.
+        let mut file = folder.json(LINK);
+        file["new"] = json!([1, {"a": null}]);
+        folder.put(LINK, &format!("\u{feff}{file}"));
+        let mut link = home.link().unwrap().unwrap();
+        assert_eq!(home.next_number(&mut link, 7), Ok(42));
+        file["number"] = json!(42);
+        assert_eq!(folder.json(LINK), file);
+        assert_eq!(home.next_number(&mut link, 5000), Ok(5000));
+        assert_eq!(folder.json(LINK)["number"], json!(5000));
+        home.remove_link().unwrap();
+        assert_eq!(home.link(), Ok(None));
+        assert_eq!(home.remove_link(), Ok(()));
+        assert_eq!(home.remove_sent(), Ok(()));
+    }
+
+    #[test]
+    fn a_broken_file_is_named_and_left() {
+        let folder = Folder::new();
+        let home = folder.home();
+        let settings = [
+            "",
+            "{",
+            "[]",
+            r#"{"site": 1}"#,
+            r#"{"site": "http://example.com"}"#,
+            r#"{"label": null}"#,
+        ];
+        for text in settings {
+            folder.put(SETTINGS, text);
+            assert_eq!(home.settings(), Err(broken(SETTINGS)), "{text}");
+            assert_eq!(fs::read(folder.0.join(SETTINGS)).unwrap(), text.as_bytes());
+        }
+        let whole = Value::Object(a_link().write());
+        let mut texts = vec![
+            String::new(),
+            String::from("null"),
+            " ".repeat(1 << 20) + "{}",
+        ];
+        for key in a_link().write().keys() {
+            let mut without = whole.clone();
+            without.as_object_mut().unwrap().remove(key);
+            texts.push(without.to_string());
+        }
+        for (key, value) in [
+            ("format", json!(2)),
+            ("site", json!("http://example.com")),
+            ("upload", json!("https://cco.ccoverwatch.com")),
+            ("upload", json!("https://up.example.com/v1")),
+            // A name that is not this program's could name somebody else's key.
+            ("key_name", json!("another-key")),
+            ("key_name", json!("ccomem-device-0123ABCD")),
+            ("key_name", json!("ccomem-device-0123abcde")),
+            ("key_id", json!("short")),
+            ("number", json!(MAX_WHOLE + 1)),
+            ("number", json!(-1)),
+            ("resend", json!("a b")),
+            ("skip", json!([1.5])),
+            ("allowed", json!({})),
+            ("sightings", json!("yes")),
+        ] {
+            let mut wrong = whole.clone();
+            wrong[key] = value;
+            texts.push(wrong.to_string());
+        }
+        for text in texts {
+            folder.put(LINK, &text);
+            let shown = &text[..text.len().min(300)];
+            assert_eq!(home.link(), Err(broken(LINK)), "{shown}");
+            assert_eq!(fs::read(folder.0.join(LINK)).unwrap(), text.as_bytes());
+        }
+        assert_eq!(
+            broken(LINK).to_string(),
+            "link.json is broken: it does not hold what it should. It was left as it is"
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_written_is_said() {
+        // The folder's name is taken by a file.
+        let folder = Folder::new();
+        folder.put("taken", "");
+        let home = Home::new(folder.0.join("taken"));
+        let error = home.save_link(&a_link()).unwrap_err();
+        assert_eq!((error.name, error.trouble), (LINK, Trouble::Write));
+        assert!(error
+            .to_string()
+            .starts_with("link.json could not be written"));
+    }
+
+    #[test]
+    fn the_newest_1000_skipped_ids_are_kept() {
+        let mut link = a_link();
+        link.remember_skip(&[3, 1]);
+        assert_eq!(link.skip, [2, 3, 1]);
+        let many: Vec<u64> = (1001..=2000).collect();
+        for part in many.chunks(64) {
+            link.remember_skip(part);
+        }
+        assert_eq!(link.skip, many);
+        link.remember_skip(&[1001]);
+        assert_eq!(link.skip.len(), 1000);
+        assert_eq!((link.skip[0], link.skip[999]), (1002, 1001));
+    }
+
+    #[test]
+    fn skipped_wins_and_only_a_yes_lifts_it() {
+        let mut link = a_link();
+        assert_eq!(link.choice(3), Choice::Send);
+        assert_eq!(link.choice(4), Choice::Never);
+        assert_eq!(link.choice(5), Choice::NotAsked);
+        link.remember_skip(&[3]);
+        assert_eq!(link.choice(3), Choice::Skipped);
+        link.choose(3, false);
+        assert_eq!(link.choice(3), Choice::Skipped);
+        link.choose(3, true);
+        assert_eq!(link.choice(3), Choice::Send);
+        assert_eq!((link.skip, link.refused), (vec![1, 2], vec![4]));
+    }
+
+    #[test]
+    fn pushed_off_the_skip_list_is_not_sent() {
+        let mut link = a_link();
+        link.remember_skip(&[3]);
+        let many: Vec<u64> = (1000..2000).collect();
+        link.remember_skip(&many);
+        assert_eq!(link.skip, many);
+        assert_eq!(link.choice(3), Choice::NotAsked);
+    }
+
+    #[test]
+    fn a_change_starts_from_the_file() {
+        let folder = Folder::new();
+        let home = folder.home();
+        let id = a_link().key_id;
+        assert_eq!(home.change_link(&id, |_| ()), Ok(None));
+        assert!(!folder.0.exists());
+        home.save_link(&a_link()).unwrap();
+        // Many hands at once, and no change is lost.
+        std::thread::scope(|scope| {
+            for hand in 0..4 {
+                let (home, id) = (&home, &id);
+                scope.spawn(move || {
+                    for uid in 0..10 {
+                        let change = |link: &mut Link| link.allowed.push(100 * hand + uid);
+                        assert_eq!(home.change_link(id, change), Ok(Some(())));
+                    }
+                });
+            }
+        });
+        assert_eq!(home.link().unwrap().unwrap().allowed.len(), 41);
+        assert_eq!(folder.names(), [LINK]);
+        assert_eq!(home.change_link("another key", |_| ()), Ok(None));
+        home.remove_link().unwrap();
+        assert_eq!(home.change_link(&id, |_| ()), Ok(None));
+        assert_eq!(home.link(), Ok(None));
+    }
+}

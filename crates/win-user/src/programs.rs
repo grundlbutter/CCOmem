@@ -1,0 +1,303 @@
+//! Starting this project's other programs: the app without a console window,
+//! the installed setup program, and the installed reader where there is no
+//! service.
+//!
+//! What may be started is a closed list: a [`Line`] is made of a folder and
+//! of fixed names and words, by pure functions that the tests hold.
+
+use crate::browser::Com;
+use crate::folder::system_folder;
+use crate::{last_error, len32, Error, Result};
+use std::ffi::OsStr;
+use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::null;
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
+    DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows_sys::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+/// The folder of the installed programs inside the machine's program folder.
+const FOLDER: &str = "CCOmem";
+
+/// What the installed setup program is asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupStep {
+    /// Install, or repair what is installed.
+    Install,
+    Uninstall,
+    /// Switch raw access on or off.
+    RawOn,
+    RawOff,
+}
+
+/// A program and the words it is started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    program: PathBuf,
+    quoted: String,
+    words: &'static str,
+}
+
+impl Line {
+    fn new(program: PathBuf, words: &'static str) -> Result<Line> {
+        const CALL: &str = "the path of a program";
+        let odd = |letter: char| letter == '"' || letter.is_control();
+        let text = program.to_str().filter(|text| !text.contains(odd));
+        match text {
+            Some(text) if program.is_absolute() => Ok(Line {
+                quoted: format!("\"{text}\""),
+                program,
+                words,
+            }),
+            _ => Err(Error::Input { call: CALL }),
+        }
+    }
+
+    /// The installed reader, for the way in which Windows asks the person.
+    pub fn reader(program_files: &Path) -> Result<Line> {
+        let file = program_files.join(FOLDER).join("ccomem-reader.exe");
+        Line::new(file, "prompt")
+    }
+
+    /// The app without a console window, out of this folder.
+    pub fn background(folder: &Path) -> Result<Line> {
+        Line::new(folder.join("ccomemw.exe"), "run")
+    }
+
+    /// The installed setup program.
+    pub fn setup(program_files: &Path, step: SetupStep) -> Result<Line> {
+        let words = match step {
+            SetupStep::Install => "",
+            SetupStep::Uninstall => "uninstall",
+            SetupStep::RawOn => "raw on",
+            SetupStep::RawOff => "raw off",
+        };
+        let file = program_files.join(FOLDER).join("ccomem-setup.exe");
+        Line::new(file, words)
+    }
+
+    /// The program's path between double quotes.
+    pub fn quoted(&self) -> &str {
+        &self.quoted
+    }
+
+    pub fn words(&self) -> &str {
+        self.words
+    }
+
+    /// The whole command line.
+    pub fn text(&self) -> String {
+        match self.words {
+            "" => self.quoted.clone(),
+            words => format!("{} {words}", self.quoted),
+        }
+    }
+
+    /// Whether the program is there as a plain file: no folder and no link.
+    pub fn is_there(&self) -> bool {
+        std::fs::symlink_metadata(&self.program).is_ok_and(|about| about.is_file())
+    }
+}
+
+fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+/// Has Windows start the installed reader with administrator rights. Windows
+/// asks the person first: `false` when they said no.
+///
+/// This is the one function of the app that makes Windows ask for such rights,
+/// and what it starts is always [`Line::reader`].
+pub fn start_reader_with_prompt(program_files: &Path) -> Result<bool> {
+    let line = Line::reader(program_files)?;
+    match open_with(&line, "runas") {
+        Ok(()) => Ok(true),
+        Err(Error::Windows {
+            code: ERROR_CANCELLED,
+            ..
+        }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Asks Windows to start a program without a window, in the way that `verb`
+/// says.
+fn open_with(line: &Line, verb: &str) -> Result<()> {
+    const CALL: &str = "ShellExecuteExW";
+    if !line.is_there() {
+        return Err(Error::Input { call: CALL });
+    }
+    let (verb, file, words) = (wide(verb), wide(&line.quoted), wide(line.words));
+    let folder = wide(system_folder()?);
+    let _com = Com::start();
+    let mut order = SHELLEXECUTEINFOW {
+        cbSize: len32(CALL, size_of::<SHELLEXECUTEINFOW>())?,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: words.as_ptr(),
+        lpDirectory: folder.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: `order` has its own size in it, every text ends with a zero and lives until after the call, and every other pointer is null.
+    if unsafe { ShellExecuteExW(&mut order) } == 0 {
+        return Err(last_error(CALL));
+    }
+    Ok(())
+}
+
+/// Starts the app without a console window out of this folder. It goes on by
+/// itself when this program ends.
+pub fn start_in_background(folder: &Path) -> Result<()> {
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    start(&Line::background(folder)?, flags).map(drop)
+}
+
+/// Starts the installed setup program with ordinary rights, waits until it
+/// has ended, and gives the status it ended with.
+pub fn run_setup(program_files: &Path, step: SetupStep) -> Result<u32> {
+    ended(&start(&Line::setup(program_files, step)?, 0)?)
+}
+
+/// Starts a program as this person, in Windows' system folder. It gets
+/// nothing of what this program has open.
+fn start(line: &Line, flags: u32) -> Result<OwnedHandle> {
+    const CALL: &str = "CreateProcessW";
+    if !line.is_there() {
+        return Err(Error::Input { call: CALL });
+    }
+    let (program, mut text) = (wide(&line.program), wide(line.text()));
+    let folder = wide(system_folder()?);
+    let about = STARTUPINFOW {
+        cb: len32(CALL, size_of::<STARTUPINFOW>())?,
+        ..Default::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: every text ends with a zero, `text` is writable as the call asks, `about` has its own size in it, `started` is a place for the answer, and the pointers that are null may be null.
+    let made = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            text.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            flags,
+            null(),
+            folder.as_ptr(),
+            &about,
+            &mut started,
+        )
+    };
+    if made == 0 {
+        return Err(last_error(CALL));
+    }
+    // SAFETY: Windows just gave out this handle, and nothing else holds or closes it.
+    let _not_needed = unsafe { OwnedHandle::from_raw_handle(started.hThread) };
+    // SAFETY: the same holds for this one.
+    Ok(unsafe { OwnedHandle::from_raw_handle(started.hProcess) })
+}
+
+/// Waits until a program has ended, and gives its status.
+fn ended(process: &OwnedHandle) -> Result<u32> {
+    // SAFETY: the handle is open for as long as `process` lives.
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        return Err(last_error("WaitForSingleObject"));
+    }
+    let mut status = 0;
+    // SAFETY: the handle is open, and `status` is a place for one number.
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut status) } == 0 {
+        return Err(last_error("GetExitCodeProcess"));
+    }
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No test calls one of the three public functions that start something:
+    // the calls behind them start small programs of Windows here.
+
+    const FILES: &str = r"X:\Program Files";
+
+    #[test]
+    fn only_these_lines_can_be_made() {
+        let files = Path::new(FILES);
+        let reader = Line::reader(files).unwrap();
+        assert_eq!(
+            reader.quoted(),
+            r#""X:\Program Files\CCOmem\ccomem-reader.exe""#
+        );
+        assert_eq!(reader.words(), "prompt");
+        let folder = Path::new(r"X:\made up\CCOmem");
+        let background = Line::background(folder).unwrap();
+        assert_eq!(background.text(), r#""X:\made up\CCOmem\ccomemw.exe" run"#);
+        let setup = r#""X:\Program Files\CCOmem\ccomem-setup.exe""#;
+        for (step, words) in [
+            (SetupStep::Install, ""),
+            (SetupStep::Uninstall, " uninstall"),
+            (SetupStep::RawOn, " raw on"),
+            (SetupStep::RawOff, " raw off"),
+        ] {
+            let line = Line::setup(files, step).unwrap();
+            assert_eq!(line.text(), format!("{setup}{words}"));
+        }
+    }
+
+    #[test]
+    fn nothing_else_gets_into_a_line() {
+        for folder in [
+            "",
+            "Program Files",
+            r"\Program Files",
+            "X:\\a\" run \"",
+            "X:\\a\nb",
+            "X:\\a\0b",
+        ] {
+            let folder = Path::new(folder);
+            assert!(Line::reader(folder).is_err(), "{folder:?}");
+            assert!(Line::background(folder).is_err());
+            assert!(Line::setup(folder, SetupStep::Install).is_err());
+        }
+    }
+
+    /// A small program of Windows. Without a word it ends with 0, and with
+    /// one that it does not know with 1.
+    fn whoami(words: &'static str) -> Line {
+        Line::new(system_folder().unwrap().join("whoami.exe"), words).unwrap()
+    }
+
+    #[test]
+    fn a_started_program_tells_its_status() {
+        for (words, status) in [("/logonid", 0), ("made-up", 1)] {
+            let started = start(&whoami(words), DETACHED_PROCESS).unwrap();
+            assert_eq!(ended(&started), Ok(status), "{words}");
+        }
+    }
+
+    #[test]
+    fn windows_takes_the_path_between_quotes() {
+        // "open" stands here for the word that makes Windows ask for rights.
+        assert_eq!(open_with(&whoami("made-up"), "open"), Ok(()));
+    }
+
+    #[test]
+    fn only_a_plain_file_is_started() {
+        let system = system_folder().unwrap();
+        for path in [system.join("ccomem-no-such-file.exe"), system] {
+            let line = Line::new(path, "").unwrap();
+            assert!(!line.is_there());
+            assert!(start(&line, 0).is_err() && open_with(&line, "open").is_err());
+        }
+        assert!(whoami("").is_there());
+    }
+}

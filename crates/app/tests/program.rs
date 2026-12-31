@@ -1,0 +1,203 @@
+//! Runs the built program `ccomem` and looks at what it says. No test here
+//! may start a command that could open a window or a browser.
+
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+
+/// Tells Windows to give the started program no console window of its own.
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// Runs the program with these words. Nobody can type into it.
+fn run(words: &[&str]) -> (Option<i32>, String) {
+    run_file(env!("CARGO_BIN_EXE_ccomem"), words)
+}
+
+fn run_file(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(program)
+        .args(words)
+        .stdin(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .output()
+        .unwrap();
+    assert_eq!(output.stderr, b"");
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+    )
+}
+
+/// The program without a console window.
+const WINDOWLESS: &str = env!("CARGO_BIN_EXE_ccomemw");
+
+/// The number in a program's file that says whether Windows gives it a
+/// console: 3 with one, 2 without.
+fn subsystem(program: &str) -> u16 {
+    let file = std::fs::read(program).unwrap();
+    let start = u32::from_le_bytes(file[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&file[start..start + 4], b"PE\0\0");
+    // It stands 68 bytes into the header that follows the 24 bytes of the first one.
+    let place = start + 24 + 68;
+    u16::from_le_bytes(file[place..place + 2].try_into().unwrap())
+}
+
+#[test]
+fn one_has_a_console_and_one_has_none() {
+    assert_eq!(subsystem(env!("CARGO_BIN_EXE_ccomem")), 3);
+    assert_eq!(subsystem(WINDOWLESS), 2);
+}
+
+#[test]
+fn both_run_with_ordinary_rights() {
+    for program in [env!("CARGO_BIN_EXE_ccomem"), WINDOWLESS] {
+        let file = std::fs::read(program).unwrap();
+        let holds = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+        assert!(holds("level=\"asInvoker\"") && !holds("level=\"requireAdministrator\""));
+        assert!(holds("Microsoft.Windows.Common-Controls"));
+    }
+}
+
+#[test]
+fn the_one_without_a_window_takes_one_word() {
+    // The real folder is not touched: a wrong word ends the program before that.
+    for words in [
+        &[][..],
+        &["status"],
+        &["run", "now"],
+        &["help"],
+        &["--version"],
+    ] {
+        assert_eq!(run_file(WINDOWLESS, words), (Some(2), String::new()));
+    }
+}
+
+/// The normal build. Only commands that touch no file and no key are run,
+/// for it knows no folder but the person's own.
+#[cfg(not(feature = "stand-in"))]
+mod release {
+    use super::run;
+
+    #[test]
+    fn ccomem_says_its_version() {
+        let expected = format!("CCOmem {}\n", ccomem_app::version());
+        for words in [&[][..], &["version"]] {
+            assert_eq!(run(words), (Some(0), expected.clone()));
+        }
+    }
+
+    #[test]
+    fn help_names_the_commands() {
+        let (code, text) = run(&["help"]);
+        assert_eq!(code, Some(0));
+        assert!(text.starts_with("  ccomem link [--site <address>] "));
+        assert!(!text.contains("--stand-in"));
+    }
+
+    #[test]
+    fn a_command_of_a_later_build_says_so() {
+        let text = String::from("This command is not in this build yet.\n");
+        for words in [&["install"][..], &["uninstall"], &["raw", "on"]] {
+            assert_eq!(run(words), (Some(1), text.clone()));
+        }
+    }
+
+    #[test]
+    fn a_word_that_is_no_command_is_told() {
+        for words in [
+            &["unlink", "\u{1b}[31m"][..],
+            &["--home", "C:\\", "version"],
+            &["--stand-in", "pipe", "file", "version"],
+            &["--no-browser", "version"],
+        ] {
+            let (code, text) = run(words);
+            assert_eq!(code, Some(2));
+            assert!(text.starts_with("This is not a command."), "{text}");
+            assert!(!text.contains('\u{1b}'));
+        }
+    }
+}
+
+/// The development build, with its files in a folder of the test.
+#[cfg(feature = "stand-in")]
+mod stand_in {
+    use super::run;
+    use std::path::PathBuf;
+
+    /// A folder of one test, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            let random = ccomem_win_user::random(8).unwrap();
+            let random: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+            Folder(std::env::temp_dir().join(format!("ccomem-test-{random}")))
+        }
+
+        fn run(&self, words: &[&str]) -> (Option<i32>, String) {
+            let mut all = vec!["--home", self.0.to_str().unwrap()];
+            all.extend(words);
+            run(&all)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _may_not_be_there = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const FIRST: &str = "DEVELOPMENT BUILD: ";
+
+    #[test]
+    fn it_says_first_what_it_is() {
+        let folder = Folder::new();
+        let version = format!("CCOmem {}\n", ccomem_app::version());
+        let (code, text) = folder.run(&["version"]);
+        assert_eq!(code, Some(0));
+        assert!(text.starts_with(FIRST) && text.ends_with(&version));
+        let (code, text) = folder.run(&["status"]);
+        assert_eq!(code, Some(0), "{text}");
+        assert_eq!(text.matches(FIRST).count(), 2, "{text}");
+        assert!(text.contains("Notice: not agreed yet."), "{text}");
+        // Looking leaves no trace.
+        assert!(!folder.0.exists());
+    }
+
+    #[test]
+    fn without_a_folder_it_does_nothing() {
+        let real = ccomem_win_user::local_app_data().unwrap().join("CCOmem");
+        for words in [
+            &["status"][..],
+            &["--home", "here", "status"],
+            &["--home", real.to_str().unwrap(), "status"],
+        ] {
+            let (code, text) = run(words);
+            assert_eq!(code, Some(2), "{text}");
+            assert!(text.starts_with(FIRST) && !text.contains("Notice"));
+        }
+    }
+
+    #[test]
+    fn nothing_starts_before_the_notice() {
+        let folder = Folder::new();
+        let program = std::env::current_exe().unwrap();
+        for command in [
+            &["run"][..],
+            &["start"],
+            &["link"],
+            &["characters"],
+            &["preview"],
+            &["ha", "setup"],
+            &["ha", "test"],
+        ] {
+            let mut words = vec!["--stand-in", "ccomem-test-none", program.to_str().unwrap()];
+            words.push("--no-browser");
+            words.extend(command);
+            let (code, text) = folder.run(&words);
+            assert_eq!(code, Some(1), "{text}");
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 2, "{text}");
+            assert_eq!(lines[1], "Read the notice first: ccomem consent");
+            assert!(!folder.0.exists());
+        }
+    }
+}

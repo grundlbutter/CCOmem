@@ -1,0 +1,157 @@
+# Building CCOmem yourself
+
+How to build CCOmem from the source in this repository, and how to run its checks. Written for somebody who
+has never built a Rust program. (Rust is the programming language that CCOmem is written in.)
+
+Version 0.1 is still being written, and no release exists yet. The commands below build and test what is in
+the repository today. Not every part that [DESIGN.md](DESIGN.md) names is there yet: where this page names a
+part, a program or a test that you do not find, it is not written yet.
+
+## 1. What you need
+
+- **Windows 10 or 11, 64-bit.**
+- **A copy of this repository** on your PC: unpacked from a zip file of it, or fetched with `git clone` if you
+  use Git.
+- **A terminal** opened in the repository's folder, the one that holds `Cargo.toml`. PowerShell and the
+  Command Prompt both do, and `cd` with the folder's path takes either of them there. Do not start the
+  terminal "as administrator" (section 3 says why).
+- **rustup**, the Rust project's own installer. It fetches toolchains and keeps them up to date. A toolchain
+  is what turns Rust source into programs: the compiler, the build tool `cargo`, and the libraries that every
+  Rust program is built with.
+- **The toolchain `stable-x86_64-pc-windows-gnu`.** `stable` is the Rust project's current stable release.
+  `x86_64-pc-windows` means 64-bit Windows on an Intel or AMD processor. The last word is the kind, and Rust
+  for Windows comes in two kinds. The `msvc` kind needs the linker and the libraries of Microsoft's Visual
+  Studio, which you would have to install as well. (A linker puts the compiled pieces together into one
+  program file.) The `gnu` kind brings a linker of its own. This project names the `gnu` kind because it
+  builds without Visual Studio: rustup is all that you install.
+- **A connection to the internet for the first build.** Cargo fetches the dependencies (section 5) once and
+  keeps them on your PC.
+
+Two commands install it all:
+
+    winget install --id Rustlang.Rustup --exact
+    rustup toolchain install stable-x86_64-pc-windows-gnu --component rustfmt,clippy
+
+The first installs rustup. `winget` is Windows' own package manager, a tool that fetches programs and installs
+them: it is part of Windows 11 and of current versions of Windows 10. Here it fetches the Rust project's
+installer and runs it. If your PC does not have `winget`, or you would rather not use it, the Rust project's
+website offers the same installer as a file, `rustup-init.exe`. If the installer says that Visual Studio's
+build tools are missing, go on without them: this project does not use them. Then close the terminal and open
+a new one, so that it finds the new programs.
+
+The second fetches the toolchain that this project names, with the two tools that the checks of section 2 use:
+`rustfmt` and `clippy`. To see that it worked:
+
+    cargo +stable-x86_64-pc-windows-gnu --version
+
+It prints one line: the word `cargo` and a version number.
+
+## 2. The three checks
+
+Run them in the repository's folder. Each one ends without an error when all is well. The word
+`+stable-x86_64-pc-windows-gnu` after `cargo` picks the toolchain for that one command, whatever else is
+installed.
+
+    cargo +stable-x86_64-pc-windows-gnu fmt --all -- --check
+
+**The layout.** The source is laid out exactly the way `rustfmt`, the Rust project's formatter, lays it out.
+The check changes no file, and prints nothing when all is well. It proves nothing about what the code does:
+only that the code is laid out the same everywhere, so that a change shows up as a change.
+
+    cargo +stable-x86_64-pc-windows-gnu clippy --workspace --all-targets -- -D warnings
+
+**No warnings.** Every crate of the workspace compiles, together with its tests and examples, and neither the
+compiler nor Clippy has a warning: `-D warnings` turns every warning into an error. (A crate is one library or
+program of the repository, and the workspace is all of them together. Clippy is the Rust project's linter: a
+tool that looks for common mistakes.) A crate can ask for more in its first lines, and this check holds that
+too. `core`, for example, allows no `unsafe` code at all: code for which the compiler does not check that
+memory is used correctly. When all is well, the last line starts with `Finished`. The check does not prove
+that the code does the right thing.
+
+    cargo +stable-x86_64-pc-windows-gnu test --workspace --locked
+
+**The tests.** Every test of every crate passes on your PC: each group of tests ends with a line that starts
+with `test result: ok`. `--locked` makes Cargo use exactly the versions of the dependencies that `Cargo.lock`
+names, and stop if that file would have to change. The tests prove what they test, and they test against
+stand-ins, not against the game (section 3). The design also asks for two tests on the built files themselves
+([DESIGN.md](DESIGN.md), section 2.1): that the reader imports no network library, and that no built file
+holds a path of the PC it was built on. What no test can prove: that the places in the game's memory, which
+are compiled in for each game build, are right. No test starts the game.
+
+The repository's CI file, `.github/workflows/ci.yml`, has the same three commands without the
+`+stable-x86_64-pc-windows-gnu` part: there they run with whatever toolchain that machine has as its default.
+(CI: checks that the service which hosts a repository runs by itself when the code changes.)
+
+## 3. What the tests do not need
+
+- **No game.** The tests do not read the real game. They start a stand-in game of their own: a small program
+  of this repository (`tools/fakegame`) that holds in its memory what a test tells it to hold. A test copies
+  it into a new folder under your temporary folder, starts it there under the game's file name
+  (`ImConquer.exe`), reads it, and removes it again. So while the tests run, Windows lists processes with the
+  game's name: they are the stand-in.
+- **No administrator rights.** Run the tests as your ordinary Windows user, in a terminal that was not started
+  "as administrator". The way the reader runs for tests needs no administrator rights and refuses to start
+  with them ([DESIGN.md](DESIGN.md), section 2).
+- **No network**, once Cargo has fetched the dependencies. Where a test needs a web server, it starts one of
+  its own on a loopback address of the PC (`127.0.0.1`): an address that only programs on the same PC can
+  reach. No test talks to a site, to a Home Assistant or to another machine.
+
+Two things that the tests do, and that you may want to know before you run them:
+
+- **If the real game is running at the same time.** One test of the reader's Windows code asks Windows for
+  every process with the game's file name and opens each one the way the reader would, to see that opening
+  either works or is refused. It reads nothing from a process that it did not start itself. Close the game
+  first if you want no code of this project to touch it.
+- **Test keys and folders.** Tests of the app's Windows code make keys in the key store of your Windows user,
+  under names that start with `ccomem-test-`, and delete them again. The folders that tests make under your
+  temporary folder have names that start with `ccomem-`, and are removed again too. A run that is cut off can
+  leave one of these behind.
+
+## 4. Building the programs
+
+    cargo +stable-x86_64-pc-windows-gnu build --release --workspace
+
+The files land in `target\release`, inside the repository's folder. The design names three programs that come
+out of this step: `ccomem-reader.exe`, `ccomem.exe` and `ccomemw.exe` ([DESIGN.md](DESIGN.md), section 2).
+Other files in that folder belong to the build or to the tests, the stand-in game among them. They are no part
+of what gets installed.
+
+The fourth file, the setup program `ccomem-setup.exe`, is built in a second step from those three. That step
+is described here when the setup program is in the repository. Until then, nothing installs what you build the
+way the design describes: installing is the setup program's work, and with its high rights the reader only
+ever runs from `%ProgramFiles%\CCOmem\` ([DESIGN.md](DESIGN.md), section 9).
+
+The app can also be built with the cargo feature `stand-in` (a switch that is set when a program is built).
+That is for tests and development, and never used for a release. Such a build says DEVELOPMENT BUILD in its
+first line and in `status`, and refuses to run with administrator rights ([DESIGN.md](DESIGN.md), section 2).
+
+**Nobody has tried whether two builds give the same bytes.** Do not expect it. Until somebody has, the hash of
+a file that you built says nothing about a file that somebody else built, and a difference between the two
+proves nothing either way.
+
+## 5. The dependencies
+
+A dependency is a crate from outside this repository. Cargo fetches it from the Rust project's public
+registry. The design asks for four, all of them listed in [DESIGN.md](DESIGN.md) section 2.1:
+
+| Crate | What it is for | Who uses it |
+|---|---|---|
+| `windows-sys` 0.60 | the declarations of Windows' own functions, so that Rust code can call them | the four crates that hold the Windows calls (their names start with `win-`) and the stand-in game |
+| `serde_json` | reads and writes JSON, the text form of the settings and of everything the protocol sends | the app and the libraries around it (the design names `ports` and `notice`); not the reader |
+| `httparse` | takes an HTTP message apart | the app only |
+| `embed-manifest` | puts a manifest into a program file (a manifest: a short text inside a program file that tells Windows how to start it) | used while the programs are built |
+
+The reader has `windows-sys` and the project's own `core`, and nothing else. `core` has no dependencies.
+
+A dependency can ask for crates of its own: `windows-sys` and `serde_json` do. `Cargo.lock` names every crate
+with its exact version and a checksum of its source, and Cargo refuses a download that does not match. It also
+names crates that are not built on your PC: they are for other kinds of PC, or for an option that this project
+does not switch on. To see what the repository asks for today, and who asks for whom:
+
+    cargo +stable-x86_64-pc-windows-gnu tree --workspace
+
+**The rule about `windows-sys` 0.60.** Before a crate is added, `cargo tree` must show no `windows-sys` above
+0.60 and no crate named `windows-link`: they do not build with the toolchain of section 1. That is why
+`Cargo.lock` keeps `windows-targets`, a crate that `windows-sys` asks for, at version 0.53.2: its later
+versions ask for `windows-link`. Tests in the Windows crates read `Cargo.lock` and fail when it lists
+`windows-link`, a `windows-sys` above 0.60, or crates from more than one registry.

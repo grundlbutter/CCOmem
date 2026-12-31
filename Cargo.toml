@@ -1,6 +1,19 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/reader", "crates/win-read"]
+members = [
+    "crates/core",
+    "crates/app",
+    "crates/ha",
+    "crates/notice",
+    "crates/ports",
+    "crates/reader",
+    "crates/settings",
+    "crates/setup",
+    "crates/win-read",
+    "crates/win-setup",
+    "crates/win-ui",
+    "crates/win-user",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,462 @@
+//! The running app from end to end: whom it sends to, that neither of the two
+//! waits for the other, that there is one app only, and how it is started,
+//! ended and started again.
+
+mod common;
+
+use ccomem_app::address::Address;
+use ccomem_app::commands::Command;
+use ccomem_app::state::App;
+use ccomem_app::web::{Step, Web, WebError};
+use ccomem_win_user::ServiceState;
+use common::pc::{hold_as_app, HaDoes, Pc, AWAY};
+use common::random_text;
+use serde_json::json;
+use std::cell::RefCell;
+use std::process::{Command as Program, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const NOTHING_TO_DO: &str = "Nothing to do yet. Link this PC (ccomem link) or set up Home \
+                             Assistant (ccomem ha setup).";
+const RUNS_ALREADY: &str = "CCOmem is already running for this Windows account. ccomem status \
+                            shows what it does; ccomem stop ends it.";
+const IN_BACKGROUND: &str = "CCOmem is running in the background. ccomem status shows what it \
+                             does; ccomem stop ends it.";
+
+// ---- Whom it sends to ----
+
+#[test]
+fn with_a_link_alone_only_the_site_hears() {
+    let pc = Pc::new();
+    pc.at(100, |pc| pc.set_silver(6));
+    assert!(pc.run(500));
+    assert_eq!(pc.times(), [0, 100]);
+    assert_eq!(pc.messages(), []);
+}
+
+#[test]
+fn with_home_assistant_alone_only_it_hears() {
+    let pc = Pc::new();
+    pc.without_link();
+    pc.set_up_ha();
+    pc.at(100, |pc| pc.set_silver(6));
+    assert!(pc.run(500), "{:?}", pc.said.borrow());
+    assert_eq!(pc.times(), [0; 0]);
+    let sent = [(0, true), (100, true), (400, true), (500, false)];
+    assert_eq!(pc.messages(), sent);
+    let messages = pc.ha.messages.lock().unwrap();
+    assert_eq!(messages[0].1["characters"][0]["name"], "Alpha");
+    assert_eq!(messages[1].1["characters"][0]["silver"], 6);
+    assert_eq!(pc.said("sending to your Home Assistant only"), 1);
+    assert_eq!(pc.said("Home Assistant: it took the message."), 1);
+    let tried = pc.home().tried().unwrap();
+    assert_eq!((tried.word, tried.time), ("taken", common::NOW + 400));
+    assert!(pc.log().contains(" home-assistant taken 0\n"));
+}
+
+#[test]
+fn with_both_each_hears_in_its_own_time() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    pc.at(100, |pc| pc.set_silver(6));
+    pc.at(130, |pc| pc.set_silver(7));
+    assert!(pc.run(200));
+    assert_eq!(pc.times(), [0, 100, 160]);
+    let sent = [(0, true), (100, true), (130, true), (200, false)];
+    assert_eq!(pc.messages(), sent);
+}
+
+#[test]
+fn with_neither_it_says_what_to_do() {
+    let pc = Pc::new();
+    pc.without_link();
+    for command in [Command::Run, Command::RunInBackground, Command::Start] {
+        assert!(!pc.command(command));
+    }
+    assert_eq!(pc.said(NOTHING_TO_DO), 3);
+    assert_eq!(pc.has.borrow().connects, 0);
+    assert_eq!(pc.log().matches("not-started nothing-to-do").count(), 2);
+}
+
+#[test]
+fn home_assistant_can_come_and_go() {
+    let pc = Pc::new();
+    pc.at(100, |pc| pc.set_up_ha());
+    pc.at(200, |pc| assert!(pc.command(Command::HaOff)));
+    pc.at(210, |pc| pc.set_silver(6));
+    assert!(pc.run(300));
+    assert_eq!(pc.messages(), [(100, true)]);
+    assert_eq!(pc.times(), [0, 210]);
+    assert_eq!(pc.home().tried(), None);
+    // Without a link nobody is left then.
+    let pc = Pc::new();
+    pc.without_link();
+    pc.set_up_ha();
+    pc.at(100, |pc| assert!(pc.command(Command::HaOff)));
+    assert!(!pc.run(300));
+    assert_eq!(pc.said("Home Assistant was switched off"), 1);
+    assert_eq!(pc.messages(), [(0, true)]);
+}
+
+#[test]
+fn a_yes_taken_back_silences_both() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    pc.at(35, |pc| {
+        pc.answer_notice(json!({"agreed": false}));
+        pc.set_silver(6);
+    });
+    assert!(!pc.run(300));
+    // Not even the last message goes.
+    assert_eq!((pc.times(), pc.messages()), (vec![0], vec![(0, true)]));
+}
+
+// ---- Neither waits for the other ----
+
+#[test]
+fn failing_messages_hold_up_no_batch() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    *pc.ha.does.lock().unwrap() = HaDoes::Fail;
+    for second in (5..600).step_by(5) {
+        pc.at(second, move |pc| pc.set_silver(second));
+    }
+    assert!(pc.run(600));
+    assert_eq!(pc.times(), (0..600).step_by(60).collect::<Vec<u64>>());
+    let tries: Vec<u64> = pc.messages().iter().map(|one| one.0).collect();
+    assert_eq!(tries, [0, 30, 90, 210, 510, 600]);
+    let text = "Home Assistant: it could not be reached. It is tried again.";
+    assert_eq!(pc.said(text), 1);
+}
+
+#[test]
+fn hanging_messages_hold_up_no_batch() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    *pc.ha.does.lock().unwrap() = HaDoes::Hang;
+    for second in (5..600).step_by(5) {
+        pc.at(second, move |pc| pc.set_silver(second));
+    }
+    // The last message is taken again.
+    pc.at(590, |pc| *pc.ha.does.lock().unwrap() = HaDoes::Take);
+    let started = Instant::now();
+    assert!(pc.run(600));
+    assert_eq!(pc.times(), (0..600).step_by(60).collect::<Vec<u64>>());
+    let messages = pc.messages();
+    assert_eq!(messages[0], (0, true));
+    // The one under way is given up at the end, and the last one goes all the same.
+    assert_eq!(messages.last(), Some(&(600, false)));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A way to a site that takes its whole time limit and then fails.
+struct SlowSite<'a> {
+    pc: &'a Pc,
+    /// How many messages Home Assistant had when each request was over.
+    heard: Rc<RefCell<Vec<usize>>>,
+}
+
+impl Web for SlowSite<'_> {
+    fn send(
+        &self,
+        _: &str,
+        _: &Address,
+        _: &[(&str, &str)],
+        _: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        // The message of the same look gets there while this request is under way.
+        let (before, started) = (self.heard.borrow().len(), Instant::now());
+        while self.pc.messages().len() <= before && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.heard.borrow_mut().push(self.pc.messages().len());
+        self.pc.wait_seconds(35);
+        Err(WebError::Failed {
+            step: Step::Receive,
+            code: 12002,
+        })
+    }
+}
+
+#[test]
+fn a_site_that_hangs_holds_up_no_message() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let site = SlowSite {
+        pc: &pc,
+        heard: Rc::clone(&heard),
+    };
+    pc.at(90, |pc| pc.set_silver(6));
+    let mut outside = pc.outside();
+    outside.web = &site;
+    pc.until.set(200);
+    let home = pc.home();
+    assert!(ccomem_app::commands::run(Command::Run, &outside, &home));
+    // The site was tried at 0, and again a minute after that try was over.
+    assert_eq!(*heard.borrow(), [1, 2]);
+    let messages = pc.messages();
+    assert_eq!((messages[0], messages.len()), ((0, true), 3));
+    assert_eq!(messages.last(), Some(&(200, false)));
+}
+
+#[test]
+fn an_ended_link_leaves_the_messages() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    pc.door().standing["linked"] = json!(false);
+    pc.at(100, |pc| pc.set_silver(6));
+    assert!(pc.run(200));
+    assert_eq!(pc.times(), [0]);
+    let sent = [(0, true), (100, true), (200, false)];
+    assert_eq!(pc.messages(), sent);
+    // The next run knows it from the start.
+    assert!(pc.run(300));
+    assert_eq!(pc.times(), [0]);
+    assert_eq!(pc.messages()[3..], [(200, true), (300, false)]);
+    assert_eq!(pc.said("this PC is no longer linked"), 2);
+}
+
+#[test]
+fn a_reader_that_is_away_ends_no_message() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    pc.at(5, |pc| pc.has.borrow_mut().error = Some(AWAY));
+    pc.at(400, |pc| pc.has.borrow_mut().error = None);
+    assert!(pc.run(420));
+    // Nothing is said of a time in which nothing was known.
+    let messages = pc.messages();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!((messages[0], messages[2]), ((0, true), (420, false)));
+    assert!(messages[1].0 >= 400);
+}
+
+// ---- One app ----
+
+#[test]
+fn a_second_one_says_so() {
+    let pc = Pc::new();
+    pc.at(100, |pc| assert!(pc.command(Command::Run)));
+    pc.at(110, |pc| assert!(pc.command(Command::RunInBackground)));
+    pc.at(120, |pc| assert!(pc.command(Command::Start)));
+    pc.at(130, |pc| {
+        assert_eq!(pc.home().running_app(), Some(App::Console));
+    });
+    assert!(pc.run(200));
+    assert_eq!(pc.said(RUNS_ALREADY), 3);
+    assert_eq!(pc.plays.borrow().app_starts, 0);
+    assert_eq!(pc.home().running_app(), None);
+    assert!(!pc.folder.join("run.lock").exists());
+}
+
+/// Set for the copy of this test program that the next test starts.
+const CHILD: &str = "CCOMEM_TEST_LOCK";
+
+#[test]
+fn a_killed_app_leaves_the_lock_free() {
+    if let Some(folder) = std::env::var_os(CHILD) {
+        let _held = hold_as_app(&ccomem_app::state::Home::new(folder.into()));
+        println!("held");
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let pc = Pc::new();
+    let mut child = Program::new(std::env::current_exe().unwrap())
+        .args(["a_killed_app_leaves_the_lock_free", "--nocapture"])
+        .env(CHILD, &pc.folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while pc.home().running_app().is_none() && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let running = pc.home().running_app();
+    let second = pc.home().only_app();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(running, Some(App::Background));
+    assert!(matches!(second, Ok(None)));
+    assert_eq!(pc.home().running_app(), None);
+    assert!(pc.home().only_app().unwrap().is_some());
+    // What a power cut leaves behind is no running app either.
+    std::fs::write(pc.folder.join("run.lock"), "b").unwrap();
+    assert_eq!(pc.home().running_app(), None);
+}
+
+// ---- Stop ----
+
+#[test]
+fn the_loop_ends_soon_after_it_is_asked() {
+    let pc = Pc::new();
+    pc.set_up_ha();
+    let asked = Rc::new(RefCell::new(None));
+    let keeps = Rc::clone(&asked);
+    pc.at(33, move |pc| {
+        *keeps.borrow_mut() = Some(pc.home().ask_end().unwrap());
+    });
+    assert!(pc.run(500));
+    assert!(pc.running.get() <= Duration::from_secs(35));
+    // Home Assistant hears that it ended.
+    let last = pc.messages().last().copied().unwrap();
+    assert!(!last.1 && last.0 <= 35);
+    asked.take();
+    assert!(!pc.folder.join("run.stop").exists());
+}
+
+#[test]
+fn a_left_over_stop_ends_nothing() {
+    let pc = Pc::new();
+    std::fs::write(pc.folder.join("run.stop"), "").unwrap();
+    assert!(pc.run(100));
+    assert!(pc.running.get() >= Duration::from_secs(100));
+    assert!(!pc.folder.join("run.stop").exists());
+}
+
+#[test]
+fn stop_with_nothing_running() {
+    let pc = Pc::new();
+    std::fs::write(pc.folder.join("run.stop"), "").unwrap();
+    assert!(pc.command(Command::Stop));
+    assert_eq!(
+        *pc.said.borrow(),
+        ["CCOmem is not running for this Windows account."]
+    );
+    assert!(!pc.folder.join("run.stop").exists());
+    // Where there is no folder, none is made.
+    let nowhere = std::env::temp_dir().join(format!("ccomem-test-{}", random_text()));
+    let home = ccomem_app::state::Home::new(nowhere.clone());
+    let stopped = ccomem_app::commands::run(Command::Stop, &pc.outside(), &home);
+    assert!(stopped && !nowhere.exists());
+}
+
+#[test]
+fn stop_waits_until_the_app_has_ended() {
+    let pc = Pc::new();
+    pc.plays.borrow_mut().app = Some(hold_as_app(&pc.home()));
+    assert!(!pc.command(Command::Stop));
+    assert_eq!(pc.said("It did not end within 10 seconds."), 1);
+    let waited = pc.running.get().as_secs();
+    assert_eq!(waited, 10);
+    pc.at(waited + 3, |pc| {
+        assert!(pc.home().end_asked());
+        pc.plays.borrow_mut().app = None;
+    });
+    assert!(pc.command(Command::Stop));
+    assert_eq!(pc.said("CCOmem has stopped."), 1);
+    assert_eq!(pc.home().running_app(), None);
+    assert!(!pc.home().end_asked());
+}
+
+// ---- Start ----
+
+#[test]
+fn start_needs_the_reader_and_the_app() {
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.plays.borrow_mut().service = ServiceState::Stopped;
+    assert!(pc.command(Command::Start));
+    let plays = pc.plays.borrow();
+    let counts = (plays.service_starts, plays.asked, plays.app_starts);
+    assert_eq!(counts, (1, 0, 1));
+    assert_eq!(*pc.said.borrow(), [IN_BACKGROUND]);
+}
+
+#[test]
+fn start_says_when_the_app_does_not_begin() {
+    let pc = Pc::new();
+    pc.plays.borrow_mut().begins = false;
+    assert!(!pc.command(Command::Start));
+    assert_eq!(pc.said("did not start in the background"), 1);
+    assert!((5..7).contains(&pc.running.get().as_secs()));
+}
+
+#[test]
+fn windows_asks_only_when_it_may() {
+    const WILL_ASK: &str = "Windows will now ask for permission to start the reader.";
+    for (command, attended, asks) in [
+        (Command::Start, false, true),
+        (Command::Run, true, true),
+        (Command::Run, false, false),
+        (Command::RunInBackground, true, false),
+        (Command::Status, true, false),
+        (Command::Characters, true, false),
+        (Command::Preview, true, false),
+    ] {
+        let pc = Pc::new();
+        pc.has.borrow_mut().error = Some(AWAY);
+        pc.attended.set(attended);
+        pc.until.set(100);
+        let done = pc.command(command.clone());
+        let waits = matches!(command, Command::Run | Command::RunInBackground) && !asks;
+        assert_eq!(done, waits || command == Command::Status, "{command:?}");
+        assert_eq!(pc.plays.borrow().asked, usize::from(asks), "{command:?}");
+        assert_eq!(pc.said(WILL_ASK), usize::from(asks));
+        assert_eq!(
+            pc.said("The reader was not started."),
+            usize::from(asks),
+            "{command:?}"
+        );
+        let how = pc.said("not running. Start it with: ccomem start");
+        assert_eq!(how, usize::from(!asks), "{command:?}");
+    }
+    // After a yes it goes on.
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.attended.set(true);
+    pc.plays.borrow_mut().allows = true;
+    assert!(pc.run(100));
+    assert_eq!(pc.times(), [0]);
+}
+
+#[test]
+fn a_stopped_service_is_started() {
+    for command in [
+        Command::Run,
+        Command::RunInBackground,
+        Command::Status,
+        Command::Characters,
+        Command::Preview,
+    ] {
+        let pc = Pc::new();
+        pc.has.borrow_mut().error = Some(AWAY);
+        pc.plays.borrow_mut().service = ServiceState::Stopped;
+        pc.until.set(100);
+        assert!(pc.command(command.clone()), "{command:?}");
+        let plays = pc.plays.borrow();
+        assert_eq!((plays.service_starts, plays.asked), (1, 0), "{command:?}");
+    }
+    // One that stops while the app runs is started again.
+    let pc = Pc::new();
+    pc.at(50, |pc| {
+        pc.plays.borrow_mut().service = ServiceState::Stopped;
+        pc.has.borrow_mut().error = Some(AWAY);
+    });
+    pc.at(60, |pc| pc.set_silver(6));
+    assert!(pc.run(200));
+    assert_eq!(pc.plays.borrow().service_starts, 1);
+    assert_eq!(pc.times().len(), 2);
+}
+
+#[test]
+fn without_a_reader_nothing_is_started() {
+    for command in [
+        Command::Run,
+        Command::RunInBackground,
+        Command::Start,
+        Command::Characters,
+        Command::Preview,
+        Command::Status,
+    ] {
+        let pc = Pc::new();
+        pc.has.borrow_mut().error = Some(AWAY);
+        pc.plays.borrow_mut().file = false;
+        pc.plays.borrow_mut().service = ServiceState::Stopped;
+        assert!(!pc.command(command.clone()), "{command:?}");
+        let text = "CCOmem's reader is not installed on this PC. Run ccomem-setup.exe first.";
+        assert_eq!(pc.said(text), 1, "{command:?}");
+        assert_eq!(pc.plays.borrow().service_starts, 0);
+        assert!(pc.running.get() < Duration::from_secs(1));
+    }
+}

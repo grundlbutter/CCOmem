@@ -1,0 +1,753 @@
+//! The steps with administrator rights, tried on a made-up PC that notes every call and does
+//! nothing. What is held here is the order of the calls, and that nothing is done after a
+//! step was refused.
+
+#![cfg(windows)]
+
+use std::collections::{HashMap, HashSet};
+
+use ccomem_setup::carried::Carried;
+use ccomem_setup::elevated::{install, raw, take, uninstall, Step};
+use ccomem_setup::machine::{Machine, Outcome, Place};
+use ccomem_setup::sha256::Sha256;
+use ccomem_setup::status::Status;
+use ccomem_setup::words::{Service, Switch};
+use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState, WinError};
+
+/// The made-up PC. Before a test changes it, nothing of CCOmem is on it.
+struct Fake {
+    /// Every call that asks or changes something, in its order.
+    calls: Vec<String>,
+    /// Calls that fail, as they are noted.
+    failing: HashSet<String>,
+    service: ServiceState,
+    folders: HashMap<&'static str, Inspected>,
+    /// Files that are in use.
+    used: HashSet<String>,
+    /// The new files, by name.
+    new_files: HashMap<String, Vec<u8>>,
+    /// A new file that reads back otherwise than it was written.
+    spoiled: Option<String>,
+    from_the_folder: bool,
+    something_else: bool,
+    data_left: bool,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            calls: Vec::new(),
+            failing: HashSet::new(),
+            service: ServiceState::NotInstalled,
+            folders: HashMap::new(),
+            used: HashSet::new(),
+            new_files: HashMap::new(),
+            spoiled: None,
+            from_the_folder: false,
+            something_else: false,
+            data_left: false,
+        }
+    }
+
+    /// The same PC with CCOmem on it and its service running.
+    fn installed() -> Fake {
+        let mut fake = Fake::new();
+        fake.service = ServiceState::Running;
+        for place in ["install", "data", "reader"] {
+            fake.folders
+                .insert(place, real(FolderOwner::Administrators));
+        }
+        fake
+    }
+
+    fn note(&mut self, call: impl Into<String>) -> Outcome<()> {
+        let call = call.into();
+        let fails = self.failing.contains(&call);
+        self.calls.push(call);
+        if fails {
+            Err(WinError {
+                call: "made up",
+                code: 5,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn fails(mut self, call: &str) -> Fake {
+        self.failing.insert(call.to_string());
+        self
+    }
+}
+
+fn real(owner: FolderOwner) -> Inspected {
+    Inspected::Folder {
+        is_link: false,
+        owner,
+    }
+}
+
+fn name(place: Place) -> &'static str {
+    match place {
+        Place::Install => "install",
+        Place::Data => "data",
+        Place::Reader => "reader",
+    }
+}
+
+impl Machine for Fake {
+    fn service_state(&mut self) -> Outcome<ServiceState> {
+        self.note("service?").map(|()| self.service)
+    }
+    fn stop_service(&mut self) -> Outcome<()> {
+        self.note("stop")?;
+        self.service = ServiceState::Stopped;
+        Ok(())
+    }
+    fn start_service(&mut self) -> Outcome<()> {
+        self.note("start")
+    }
+    fn register_service(&mut self, start: ServiceStart) -> Outcome<()> {
+        self.note(format!("register {start:?}"))
+    }
+    fn remove_service(&mut self) -> Outcome<()> {
+        self.note("remove service")
+    }
+    fn inspect(&mut self, place: Place) -> Outcome<Inspected> {
+        self.note(format!("inspect {}", name(place)))?;
+        Ok(*self.folders.get(name(place)).unwrap_or(&Inspected::Missing))
+    }
+    fn make_folder(&mut self, place: Place) -> Outcome<()> {
+        self.note(format!("make {}", name(place)))
+    }
+    fn put_access_list(&mut self, place: Place) -> Outcome<()> {
+        self.note(format!("access {}", name(place)))
+    }
+    fn in_use(&mut self, file: &str) -> Outcome<bool> {
+        self.note(format!("in use? {file}"))?;
+        Ok(self.used.contains(file))
+    }
+    fn remove_new(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}.new"))?;
+        self.new_files.remove(file);
+        Ok(())
+    }
+    fn write_new(&mut self, file: &str, bytes: &[u8]) -> Outcome<()> {
+        self.note(format!("write {file}.new"))?;
+        self.new_files.insert(file.to_string(), bytes.to_vec());
+        Ok(())
+    }
+    fn read_new(&mut self, file: &str) -> Outcome<Vec<u8>> {
+        self.note(format!("read {file}.new"))?;
+        let mut bytes = self.new_files[file].clone();
+        if self.spoiled.as_deref() == Some(file) {
+            bytes[0] ^= 1;
+        }
+        Ok(bytes)
+    }
+    fn put_in_place(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("place {file}"))?;
+        self.new_files.remove(file);
+        Ok(())
+    }
+    fn keep_old(&mut self, file: &str) -> Outcome<bool> {
+        self.note(format!("keep {file}")).map(|()| true)
+    }
+    fn put_back(&mut self, file: &str, had_old: bool) -> Outcome<()> {
+        assert!(had_old);
+        self.note(format!("back {file}"))
+    }
+    fn remove_old(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}.old"))
+    }
+    fn runs_from_install_folder(&mut self) -> Outcome<bool> {
+        Ok(self.from_the_folder)
+    }
+    fn own_bytes(&mut self) -> Outcome<Vec<u8>> {
+        Ok(b"MZ setup".to_vec())
+    }
+    fn write_entry(&mut self, size: u64) -> Outcome<()> {
+        self.note(format!("entry {size}"))
+    }
+    fn remove_entry(&mut self) -> Outcome<()> {
+        self.note("remove entry")
+    }
+    fn set_raw(&mut self, on: bool) -> Outcome<()> {
+        self.note(format!("raw {on}"))
+    }
+    fn remove_raw_key(&mut self) -> Outcome<()> {
+        self.note("remove key")
+    }
+    fn remove_data(&mut self) -> Outcome<bool> {
+        self.note("remove data").map(|()| !self.data_left)
+    }
+    fn remove_file(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}"))
+    }
+    fn only_setup_is_left(&mut self) -> Outcome<bool> {
+        Ok(!self.something_else)
+    }
+    fn remove_install_folder(&mut self) -> Outcome<()> {
+        self.note("remove folder")
+    }
+    fn set_aside(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("aside {file}"))
+    }
+    fn remove_aside(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}.gone"))
+    }
+    fn install_folder_goes_at_restart(&mut self) -> Outcome<()> {
+        self.note("folder at restart")
+    }
+}
+
+/// Three made-up programs of 10 bytes each.
+fn carried() -> Vec<Carried> {
+    [
+        ("ccomem-reader.exe", &b"MZ reader."[..]),
+        ("ccomem.exe", b"MZ the app"),
+        ("ccomemw.exe", b"MZ quiet.."),
+    ]
+    .map(|(name, bytes)| {
+        let mut sha256 = Sha256::new();
+        sha256.update(bytes);
+        let sha256 = sha256.finish();
+        Carried {
+            name,
+            bytes,
+            sha256,
+        }
+    })
+    .into()
+}
+
+const IN_USE: [&str; 4] = [
+    "in use? ccomem-reader.exe",
+    "in use? ccomem.exe",
+    "in use? ccomemw.exe",
+    "in use? ccomem-setup.exe",
+];
+
+const WRITTEN: [&str; 12] = [
+    "remove ccomem-reader.exe.new",
+    "write ccomem-reader.exe.new",
+    "remove ccomem.exe.new",
+    "write ccomem.exe.new",
+    "remove ccomemw.exe.new",
+    "write ccomemw.exe.new",
+    "remove ccomem-setup.exe.new",
+    "write ccomem-setup.exe.new",
+    "read ccomem-reader.exe.new",
+    "read ccomem.exe.new",
+    "read ccomemw.exe.new",
+    "read ccomem-setup.exe.new",
+];
+
+/// The old files are kept until all new ones are in their places.
+const PLACED: [&str; 12] = [
+    "keep ccomem-reader.exe",
+    "keep ccomem.exe",
+    "keep ccomemw.exe",
+    "keep ccomem-setup.exe",
+    "place ccomem-reader.exe",
+    "place ccomem.exe",
+    "place ccomemw.exe",
+    "place ccomem-setup.exe",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.old",
+    "remove ccomem-setup.exe.old",
+];
+
+/// Everything new, and every copy of an old file, when the files cannot be put in place.
+const CLEARED: [&str; 8] = [
+    "remove ccomem-reader.exe.new",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.new",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.new",
+    "remove ccomemw.exe.old",
+    "remove ccomem-setup.exe.new",
+    "remove ccomem-setup.exe.old",
+];
+
+fn all(parts: &[&[&str]]) -> Vec<String> {
+    parts.concat().into_iter().map(str::to_string).collect()
+}
+
+/// The same calls without those for the copy of setup.
+fn without_setup<'a>(calls: &[&'a str]) -> Vec<&'a str> {
+    let others = calls.iter().filter(|call| !call.contains("setup"));
+    others.copied().collect()
+}
+
+#[test]
+fn a_first_install_has_this_order() {
+    let mut pc = Fake::new();
+
+    let status = install(&mut pc, &carried(), Service::Auto);
+
+    assert_eq!(status, Status::Done);
+    assert_eq!(
+        pc.calls,
+        all(&[
+            &["service?", "inspect install", "make install"],
+            &IN_USE,
+            &WRITTEN,
+            &PLACED,
+            &["inspect data", "make data", "inspect reader", "make reader"],
+            &["register Automatic", "start", "entry 38"],
+        ])
+    );
+    assert!(pc.new_files.is_empty());
+}
+
+#[test]
+fn a_repair_stops_the_service_first() {
+    for state in [ServiceState::Running, ServiceState::Other] {
+        let mut pc = Fake::installed();
+        pc.service = state;
+
+        let status = install(&mut pc, &carried(), Service::Manual);
+
+        assert_eq!(status, Status::Done);
+        assert_eq!(
+            pc.calls,
+            all(&[
+                &["service?", "stop", "inspect install", "access install"],
+                &IN_USE,
+                &WRITTEN,
+                &PLACED,
+                &["inspect data", "access data"],
+                &["inspect reader", "access reader"],
+                &["register OnDemand", "entry 38"],
+            ])
+        );
+    }
+}
+
+/// Started from the install folder, setup does not copy itself.
+#[test]
+fn a_repair_from_the_folder_keeps_setup() {
+    let mut pc = Fake::installed();
+    pc.service = ServiceState::Stopped;
+    pc.from_the_folder = true;
+
+    assert_eq!(install(&mut pc, &carried(), Service::Auto), Status::Done);
+
+    assert_eq!(
+        pc.calls,
+        all(&[
+            &["service?", "inspect install", "access install"],
+            &IN_USE[..3],
+            &without_setup(&WRITTEN),
+            &without_setup(&PLACED),
+            &["inspect data", "access data"],
+            &["inspect reader", "access reader"],
+            &["register Automatic", "start", "entry 38"],
+        ])
+    );
+}
+
+#[test]
+fn without_a_service_an_old_one_is_removed() {
+    let mut pc = Fake::installed();
+
+    let status = install(&mut pc, &carried(), Service::NoService);
+
+    assert_eq!(status, Status::Done);
+    assert!(pc.calls.ends_with(&all(&[&["remove service", "entry 38"]])));
+    assert!(!pc.calls.iter().any(|call| call.starts_with("register")));
+    assert!(!pc.calls.contains(&"start".to_string()));
+}
+
+#[test]
+fn no_carried_files_is_status_10() {
+    let mut pc = Fake::installed();
+
+    assert_eq!(install(&mut pc, &[], Service::Auto), Status::NoFiles);
+
+    assert!(pc.calls.is_empty());
+}
+
+#[test]
+fn no_stop_of_the_service_is_status_16() {
+    for call in ["service?", "stop"] {
+        let mut pc = Fake::installed().fails(call);
+
+        let status = install(&mut pc, &carried(), Service::Auto);
+
+        assert_eq!(status, Status::ServiceNotStopped);
+        assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+    }
+}
+
+/// What setup does not go on with in the place of a folder.
+fn refused(installer: bool) -> Vec<Inspected> {
+    let mut refused = vec![Inspected::NotAFolder, real(FolderOwner::Other)];
+    if installer {
+        refused.push(real(FolderOwner::Installer));
+    }
+    refused.extend(
+        [
+            FolderOwner::Administrators,
+            FolderOwner::System,
+            FolderOwner::Other,
+        ]
+        .map(|owner| Inspected::Folder {
+            is_link: true,
+            owner,
+        }),
+    );
+    refused
+}
+
+#[test]
+fn a_foreign_install_folder_is_status_11() {
+    for found in refused(false) {
+        let mut pc = Fake::new();
+        pc.folders.insert("install", found);
+
+        let status = install(&mut pc, &carried(), Service::Auto);
+
+        assert_eq!(status, Status::ProgramFolder, "{found:?}");
+        assert_eq!(pc.calls, all(&[&["service?", "inspect install"]]));
+    }
+    for call in ["inspect install", "make install"] {
+        let mut pc = Fake::new().fails(call);
+        let status = install(&mut pc, &carried(), Service::Auto);
+        assert_eq!(status, Status::ProgramFolder);
+        assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+    }
+    // These three can own it.
+    for owner in [
+        FolderOwner::Administrators,
+        FolderOwner::System,
+        FolderOwner::Installer,
+    ] {
+        let mut pc = Fake::new();
+        pc.folders.insert("install", real(owner));
+        assert_eq!(install(&mut pc, &carried(), Service::Auto), Status::Done);
+        assert!(pc.calls.contains(&"access install".to_string()));
+    }
+}
+
+#[test]
+fn a_program_that_runs_is_status_12() {
+    for (count, file) in [
+        (1, "ccomem-reader.exe"),
+        (2, "ccomem.exe"),
+        (3, "ccomemw.exe"),
+        (4, "ccomem-setup.exe"),
+    ] {
+        let mut pc = Fake::installed();
+        pc.service = ServiceState::Stopped;
+        pc.used.insert(file.to_string());
+
+        let status = install(&mut pc, &carried(), Service::Auto);
+
+        assert_eq!(status, Status::StillRunning, "{file}");
+        assert_eq!(
+            pc.calls,
+            all(&[
+                &["service?", "inspect install", "access install"],
+                &IN_USE[..count],
+            ])
+        );
+    }
+}
+
+/// Whatever goes wrong with a file, every new one is removed, and nothing comes after.
+#[test]
+fn a_bad_file_is_status_13() {
+    let start = &["service?", "inspect install", "make install"][..];
+
+    let mut pc = Fake::new();
+    pc.spoiled = Some("ccomem.exe".to_string());
+    let status = install(&mut pc, &carried(), Service::Auto);
+    assert_eq!(status, Status::BadFile);
+    // It was the second to be read, so no other was read, and none was put in place.
+    assert_eq!(pc.calls, all(&[start, &IN_USE, &WRITTEN[..10], &CLEARED]));
+    assert!(pc.new_files.is_empty());
+
+    // The copy of setup is written and read with the programs.
+    for (count, call) in [(6, WRITTEN[5]), (9, WRITTEN[8]), (12, WRITTEN[11])] {
+        let mut pc = Fake::new().fails(call);
+        let status = install(&mut pc, &carried(), Service::Auto);
+        assert_eq!(status, Status::BadFile);
+        assert_eq!(
+            pc.calls,
+            all(&[start, &IN_USE, &WRITTEN[..count], &CLEARED])
+        );
+        assert!(pc.new_files.is_empty());
+    }
+
+    // What is in place already goes back when a later file cannot be put in place.
+    let mut pc = Fake::new().fails("place ccomemw.exe");
+    let status = install(&mut pc, &carried(), Service::Auto);
+    assert_eq!(status, Status::BadFile);
+    let back = &["back ccomem.exe", "back ccomem-reader.exe"][..];
+    assert_eq!(
+        pc.calls,
+        all(&[start, &IN_USE, &WRITTEN, &PLACED[..7], back, &CLEARED])
+    );
+    assert!(pc.new_files.is_empty());
+}
+
+#[test]
+fn a_foreign_data_folder_is_status_14() {
+    for place in ["data", "reader"] {
+        for found in refused(true) {
+            let mut pc = Fake::installed();
+            pc.folders.insert(place, found);
+
+            let status = install(&mut pc, &carried(), Service::Auto);
+
+            assert_eq!(status, Status::DataFolder, "{place} {found:?}");
+            // Nothing is done with the folder, and the service is not touched again.
+            assert_eq!(pc.calls.last(), Some(&format!("inspect {place}")));
+        }
+    }
+}
+
+#[test]
+fn no_service_made_is_status_15() {
+    for (service, call) in [
+        (Service::Auto, "register Automatic"),
+        (Service::Auto, "start"),
+        (Service::Manual, "register OnDemand"),
+        (Service::NoService, "remove service"),
+    ] {
+        let mut pc = Fake::new().fails(call);
+
+        let status = install(&mut pc, &carried(), service);
+
+        assert_eq!(status, Status::ServiceNotRegistered);
+        assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+    }
+}
+
+#[test]
+fn no_entry_written_is_status_17() {
+    let mut pc = Fake::new().fails("entry 38");
+
+    let status = install(&mut pc, &carried(), Service::Auto);
+
+    assert_eq!(status, Status::NoEntry);
+    assert!(pc.calls.contains(&"start".to_string()));
+}
+
+const REMOVED: [&str; 15] = [
+    "remove ccomem-reader.exe.gone",
+    "remove ccomem-reader.exe.new",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.gone",
+    "remove ccomem.exe.new",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.gone",
+    "remove ccomemw.exe.new",
+    "remove ccomemw.exe.old",
+    "remove ccomem-setup.exe.gone",
+    "remove ccomem-setup.exe.new",
+    "remove ccomem-setup.exe.old",
+    "remove ccomem-reader.exe",
+    "remove ccomem.exe",
+    "remove ccomemw.exe",
+];
+
+const BEFORE_THE_FOLDERS: [&str; 6] = [
+    "service?",
+    "stop",
+    "remove service",
+    "raw false",
+    "remove key",
+    "remove entry",
+];
+
+#[test]
+fn a_removal_has_this_order() {
+    let data = &["inspect data", "remove data", "inspect install"][..];
+
+    let mut pc = Fake::installed();
+    pc.from_the_folder = true;
+    assert_eq!(uninstall(&mut pc), Status::Done);
+    let last = &["aside ccomem-setup.exe", "folder at restart"][..];
+    assert_eq!(pc.calls, all(&[&BEFORE_THE_FOLDERS, data, &REMOVED, last]));
+
+    let mut pc = Fake::installed();
+    assert_eq!(uninstall(&mut pc), Status::Done);
+    let last = &["remove ccomem-setup.exe", "remove folder"][..];
+    assert_eq!(pc.calls, all(&[&BEFORE_THE_FOLDERS, data, &REMOVED, last]));
+}
+
+#[test]
+fn a_removal_with_nothing_there_is_done() {
+    let mut pc = Fake::new();
+
+    assert_eq!(uninstall(&mut pc), Status::Done);
+
+    assert_eq!(
+        pc.calls,
+        all(&[
+            &["service?", "raw false", "remove key", "remove entry"],
+            &["inspect data", "inspect install"],
+        ])
+    );
+}
+
+/// One thing fails, and all the rest is still done.
+#[test]
+fn what_cannot_be_removed_is_status_18() {
+    let whole = {
+        let mut pc = Fake::installed();
+        assert_eq!(uninstall(&mut pc), Status::Done);
+        pc.calls
+    };
+    for call in &whole {
+        // A program that is in use, and one that was set aside before, have their own test.
+        let in_use = call.ends_with(".exe") || call.ends_with(".gone");
+        if call.starts_with("inspect") || call == "service?" || in_use {
+            continue;
+        }
+        let mut pc = Fake::installed().fails(call);
+
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{call}");
+
+        let mut expected = whole.clone();
+        if REMOVED.contains(&call.as_str()) {
+            // The folder is not empty then, so it is not tried.
+            expected.pop();
+        }
+        assert_eq!(pc.calls, expected, "{call}");
+    }
+
+    // The state of the service is not known: it is stopped and removed all the same.
+    let mut pc = Fake::installed().fails("service?");
+    assert_eq!(uninstall(&mut pc), Status::Done);
+    assert_eq!(pc.calls, whole);
+
+    let mut pc = Fake::installed();
+    pc.data_left = true;
+    assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+    assert_eq!(pc.calls, whole);
+}
+
+/// A program that still runs is set aside, and goes with the folder at the next restart. So
+/// nothing is left that nobody can remove any more.
+#[test]
+fn a_program_in_use_goes_at_the_restart() {
+    for file in ["ccomem-reader.exe", "ccomemw.exe", "ccomem-setup.exe"] {
+        let call = format!("remove {file}");
+        let mut pc = Fake::installed().fails(&call);
+
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+
+        assert!(pc.calls.contains(&format!("aside {file}")), "{file}");
+        let last = pc.calls.last().map(String::as_str);
+        assert_eq!(last, Some("folder at restart"));
+
+        // One that cannot even be set aside keeps the folder.
+        let mut pc = Fake::installed()
+            .fails(&call)
+            .fails(&format!("aside {file}"));
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+        assert!(!pc.calls.iter().any(|call| call.contains("folder")));
+    }
+
+    // One that an earlier removal set aside still runs. Windows removes it at the restart,
+    // and all else is removed, so this removal is done.
+    let mut pc = Fake::installed().fails("remove ccomemw.exe.gone");
+    assert_eq!(uninstall(&mut pc), Status::Done);
+    let last = pc.calls.last().map(String::as_str);
+    assert_eq!(last, Some("folder at restart"));
+}
+
+/// A folder that setup would not have gone on with is not setup's to remove.
+#[test]
+fn a_foreign_folder_is_not_removed() {
+    for found in refused(true) {
+        let mut pc = Fake::installed();
+        pc.folders.insert("data", found);
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{found:?}");
+        assert!(!pc.calls.contains(&"remove data".to_string()));
+        assert!(pc.calls.contains(&"remove folder".to_string()));
+    }
+    for found in refused(false) {
+        let mut pc = Fake::installed();
+        pc.folders.insert("install", found);
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{found:?}");
+        let last = pc.calls.last().map(String::as_str);
+        assert_eq!(last, Some("inspect install"));
+        assert!(pc.calls.contains(&"remove data".to_string()));
+    }
+}
+
+/// Somebody put a file of their own into the install folder: it stays, and so does the
+/// folder.
+#[test]
+fn something_else_in_the_folder_stays() {
+    for from_the_folder in [false, true] {
+        let mut pc = Fake::installed();
+        pc.something_else = true;
+        pc.from_the_folder = from_the_folder;
+
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+
+        let last = if from_the_folder {
+            "aside ccomem-setup.exe"
+        } else {
+            "remove ccomem-setup.exe"
+        };
+        assert_eq!(pc.calls.last().map(String::as_str), Some(last));
+    }
+}
+
+#[test]
+fn raw_starts_a_running_service_again() {
+    for on in [true, false] {
+        let mut pc = Fake::installed();
+        assert_eq!(raw(&mut pc, on), Status::Done);
+        let switched = format!("raw {on}");
+        assert_eq!(
+            pc.calls,
+            all(&[&[switched.as_str(), "service?", "stop", "start"]])
+        );
+
+        for state in [ServiceState::Stopped, ServiceState::NotInstalled] {
+            let mut pc = Fake::new();
+            pc.service = state;
+            assert_eq!(raw(&mut pc, on), Status::Done);
+            assert_eq!(pc.calls, all(&[&[switched.as_str(), "service?"]]));
+        }
+
+        for call in [switched.as_str(), "service?", "stop", "start"] {
+            let mut pc = Fake::installed().fails(call);
+            assert_eq!(raw(&mut pc, on), Status::RawNotSwitched, "{call}");
+            // Raw access is never left on by a switch that failed.
+            let last = if on { "raw false" } else { call };
+            assert_eq!(pc.calls.last().map(String::as_str), Some(last));
+        }
+    }
+}
+
+/// Each word leads to its own step.
+#[test]
+fn each_step_is_the_one_it_names() {
+    for (step, first) in [
+        (Step::Install(Service::Auto), "service?"),
+        (Step::Uninstall, "service?"),
+        (Step::Raw(Switch::On), "raw true"),
+        (Step::Raw(Switch::Off), "raw false"),
+    ] {
+        let mut pc = Fake::installed();
+        assert_eq!(take(&mut pc, &carried(), step), Status::Done);
+        assert_eq!(pc.calls[0], first);
+        let removes = pc.calls.contains(&"remove entry".to_string());
+        assert_eq!(removes, step == Step::Uninstall);
+    }
+
+    let without = |step: Step| step.without_places().code();
+    assert_eq!(without(Step::Install(Service::Manual)), 11);
+    assert_eq!(without(Step::Uninstall), 18);
+    assert_eq!(without(Step::Raw(Switch::On)), 19);
+}
