@@ -90,9 +90,10 @@ pub const COMPOSE_CATEGORIES: [u32; 21] = [
     555, 900,
 ];
 
-/// One item as a warehouse message describes it. Each field is the number
-/// that the record holds, as wide as a message can write a number. A field
-/// that the record leaves out is 0. A message has no names of items.
+/// One item as a warehouse message describes it, or as the game client's
+/// memory holds it. Each field is the number that the record holds, as wide
+/// as a message can write a number. A field that the record leaves out is 0.
+/// There are no names of items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemRec {
     /// The id of this one item. Never 0.
@@ -111,6 +112,12 @@ pub struct ItemRec {
     pub socket2: u64,
     /// The enchant number.
     pub enchant: u64,
+    /// The legendary id, 0 for none. Only memory knows it: a message does not
+    /// say it, and then it is 0.
+    pub legendary: u64,
+    /// The number of the effect of a worn piece, 0 for none. Only memory
+    /// knows it, as the legendary id.
+    pub effect: u64,
 }
 
 /// One of the two things that the Treasure Bank keeps.
@@ -371,6 +378,8 @@ fn item_record(bytes: &[u8]) -> Option<ItemRec> {
         socket1: number_or_0(&record, RECORD_SOCKET1),
         socket2: number_or_0(&record, RECORD_SOCKET2),
         enchant: number_or_0(&record, RECORD_ENCHANT),
+        legendary: 0,
+        effect: 0,
     })
 }
 
@@ -741,6 +750,8 @@ mod tests {
             socket1: 0,
             socket2: 0,
             enchant: 0,
+            legendary: 0,
+            effect: 0,
         }
     }
 
@@ -755,6 +766,8 @@ mod tests {
             socket1: 31,
             socket2: 22,
             enchant: 14,
+            legendary: 0,
+            effect: 0,
         }
     }
 
@@ -1135,6 +1148,8 @@ mod tests {
             socket1: u64::MAX - 5,
             socket2: u64::MAX - 6,
             enchant: u64::MAX - 7,
+            legendary: 0,
+            effect: 0,
         };
         let payload = message(&[(2, Number(1)), (5, record(large))]);
         assert_eq!(event(1102, &payload, None), [listed(None, vec![large])]);

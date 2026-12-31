@@ -5,8 +5,9 @@
 //! characters, at most [`MAX_CHARACTERS`]. A character is known by its id.
 //! Its name and its level are things that can change.
 //!
-//! What is known of a character is kept in sections. Four kinds of sections
-//! come from messages, and this module keeps them:
+//! What is known of a character is kept in sections. Three come from looks at
+//! the game client's memory: the worn pieces, the bag and the silver. The
+//! others come from the game's messages:
 //!
 //! | section | what it holds | the messages that fill it |
 //! |---|---|---|
@@ -17,15 +18,30 @@
 //!
 //! [`kinds::event`](crate::kinds::event) reads one message into events.
 //! [`Book::feed`] takes the events of one message, with the time at which the
-//! message was read. The book has no clock of its own. Every time is a number
+//! message was read. [`Book::look`] takes one look at memory, and says which
+//! looks are believed. The book has no clock of its own. Every time is a number
 //! that the caller passes in, in Unix seconds.
 //!
 //! ```
-//! use ccomem_core::book::Book;
+//! use ccomem_core::book::{Book, Seen};
 //! use ccomem_core::kinds::Event;
 //!
+//! // A look at memory showed Alpha, with 250 silver.
+//! let seen = Seen {
+//!     uid: 1_000_001,
+//!     name: String::from("Alpha"),
+//!     level: 70,
+//!     silver: Some(250),
+//!     map_id: Some(1002),
+//!     bag: None,
+//!     bag_holes: 0,
+//!     worn: None,
+//!     worn_holes: [false; 8],
+//! };
 //! let mut book = Book::new();
-//! assert!(book.admit(1_000_001, "Alpha", 70, 1_900_000_000));
+//! // The first look alone shows nothing. The second one agrees with it.
+//! assert!(!book.look(&seen, 1_900_000_000));
+//! assert!(book.look(&seen, 1_900_000_002));
 //!
 //! // A message said how much gold Alpha's warehouses hold.
 //! let events = [Event::WarehouseGold { amount: 3_900 }];
@@ -39,23 +55,27 @@
 //!
 //! # The rules
 //!
-//! - **Who is in the book.** [`Book::admit`] lets a character in. Events for
-//!   a character that is not in the book are dropped. Nothing waits for it.
+//! - **Who is in the book.** Two looks in a row that agree let a character
+//!   in. Events for a character that is not in the book are dropped. Nothing
+//!   waits for it. A character that the person skips is not in the book.
 //! - **Backlog.** A message that already sat in the game's buffer when the
 //!   reader started changes nothing. Nobody knows when it came, or where the
 //!   character stood then.
 //! - **A warehouse belongs to a map.** A list does not say which warehouse
-//!   it is. It is filed under the map that the character stands on. With no
-//!   map known the list is not kept.
+//!   it is. It is filed under the map that the character stands on: the one
+//!   that comes with the message, or else the one of the last good look. With
+//!   no map known the list is not kept.
 //! - **The open warehouse.** The list that came last says which warehouse is
 //!   open. A deposit puts its item into that one, and a withdrawal takes its
 //!   item out of it. [`Book::feed`] says what happens when no list came.
 //! - **The Treasure Bank.** A bare count line is the bank's only after the
 //!   first line of the bank's menu, in the same dialog. A whole sentence
 //!   with a total counts wherever it comes.
-//! - **Times.** The `ts` of a section is the time of the message that last
-//!   stated it. A message that says what the book already holds moves the
-//!   time, and that is no change.
+//! - **Times.** The `ts` of a section that messages fill is the time of the
+//!   message that last stated it. A message that says what the book already
+//!   holds moves the time, and that is no change. The `ts` of the worn
+//!   pieces, the bag and the silver is the time of their last change: looks
+//!   come all the time, and most show nothing new.
 //! - **Changes.** [`Book::rev`] rises by one with every change of content.
 //!   The times are not content.
 //! - **Bounds.** Every list has a largest length. The constants of this
@@ -64,11 +84,17 @@
 //!
 //! No input makes a function of this module panic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::kinds::{Event, ItemRec, Treasure, COMPOSE_CATEGORIES};
 
-/// The most characters that one book holds.
+mod carried;
+
+pub use carried::Seen;
+use carried::{FirstLook, Notes};
+
+/// The most characters that one book holds. When one more comes in, another
+/// one leaves.
 pub const MAX_CHARACTERS: usize = 64;
 
 /// The longest name that a character can have, counted in `char`s.
@@ -81,6 +107,17 @@ pub const MAX_WAREHOUSES: usize = 16;
 /// The most items that the book keeps of one warehouse. A list that is
 /// longer is cut at its end.
 pub const MAX_WAREHOUSE_ITEMS: usize = 200;
+
+/// The most items that the book keeps of a bag. A longer one is cut at its
+/// end.
+pub const MAX_BAG: usize = 64;
+
+/// The places where a character can wear a piece: head, necklace, armor,
+/// right hand, left hand, ring, bottle, boots.
+pub const WORN_PLACES: usize = 8;
+
+/// The most characters that can be on the list of those to skip.
+pub const MAX_SKIPPED: usize = 256;
 
 /// The largest number that the book holds: 2^53 - 1. Every number of the
 /// book can be written into JSON and read back the same. Ids, amounts and
@@ -114,8 +151,8 @@ pub struct Item {
 }
 
 impl From<ItemRec> for Item {
-    /// The item of a warehouse message's record: every number as it is, and
-    /// no legendary id.
+    /// The item of a record: every number as it is. The effect is no part of
+    /// it: only a worn piece has one, see [`Piece`].
     fn from(record: ItemRec) -> Item {
         Item {
             uid: record.uid,
@@ -126,17 +163,56 @@ impl From<ItemRec> for Item {
             socket1: record.socket1,
             socket2: record.socket2,
             enchant: record.enchant,
-            legendary: 0,
+            legendary: record.legendary,
         }
     }
 }
 
-/// A number, and the time of the message that last said it.
+/// One worn piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Piece {
+    /// The piece as an item.
+    pub item: Item,
+    /// The number of the effect that the piece has, 0 for none.
+    pub effect: u64,
+}
+
+impl From<ItemRec> for Piece {
+    fn from(record: ItemRec) -> Piece {
+        Piece {
+            item: Item::from(record),
+            effect: record.effect,
+        }
+    }
+}
+
+/// What a character wears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Worn {
+    /// When the pieces last changed.
+    pub ts: u64,
+    /// The piece at each place: head, necklace, armor, right hand, left
+    /// hand, ring, bottle, boots. `None` where nothing is worn.
+    pub pieces: [Option<Piece>; WORN_PLACES],
+}
+
+/// What a character has in the bag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bag {
+    /// When the items last changed.
+    pub ts: u64,
+    /// The items in the order of the bag, at most [`MAX_BAG`]. The place of
+    /// an item in this list, counted from 0, is its slot.
+    pub items: Vec<Item>,
+}
+
+/// A number, and a time: when a message last said it, or for the silver that
+/// a character carries, when it last changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Amount {
-    /// The number: an amount of gold, or a count.
+    /// The number: an amount of gold or silver, or a count.
     pub amount: u64,
-    /// When it was last said.
+    /// The time.
     pub ts: u64,
 }
 
@@ -192,6 +268,14 @@ fn time(now: u64) -> u64 {
     now.min(MAX_NUMBER)
 }
 
+/// Whether a character can have this name: at most [`MAX_NAME`] `char`s, not
+/// blank, and none of them a control character.
+pub(crate) fn possible_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().nth(MAX_NAME).is_none()
+        && !name.chars().any(char::is_control)
+}
+
 /// Which warehouse a deposit or a withdrawal changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Open {
@@ -209,35 +293,44 @@ enum Open {
 /// One character of the book.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Character {
-    uid: u64,
-    name: String,
-    level: u32,
-    seen: u64,
-    warehouses: BTreeMap<u32, Warehouse>,
-    warehouse_gold: Option<Amount>,
-    treasure_bank: Option<TreasureBank>,
-    compose_bank: Option<ComposeBank>,
+    pub(crate) uid: u64,
+    pub(crate) name: String,
+    pub(crate) level: u32,
+    pub(crate) seen: u64,
+    pub(crate) worn: Option<Worn>,
+    pub(crate) bag: Option<Bag>,
+    pub(crate) silver: Option<Amount>,
+    pub(crate) warehouses: BTreeMap<u32, Warehouse>,
+    pub(crate) warehouse_gold: Option<Amount>,
+    pub(crate) treasure_bank: Option<TreasureBank>,
+    pub(crate) compose_bank: Option<ComposeBank>,
     /// Not content: which warehouse is open.
     open: Open,
     /// Not content: the first line of the Treasure Bank's menu came, and the
     /// dialog has not ended since.
     in_bank_menu: bool,
+    /// Not content: what the guards of the looks remember.
+    notes: Notes,
 }
 
 impl Character {
     /// A character of which nothing but the look at it is known.
-    fn new(uid: u64, name: &str, level: u32, seen: u64) -> Character {
+    pub(crate) fn new(uid: u64, name: &str, level: u32, seen: u64) -> Character {
         Character {
             uid,
             name: name.to_owned(),
             level,
             seen,
+            worn: None,
+            bag: None,
+            silver: None,
             warehouses: BTreeMap::new(),
             warehouse_gold: None,
             treasure_bank: None,
             compose_bank: None,
             open: Open::NoList,
             in_bank_menu: false,
+            notes: Notes::default(),
         }
     }
 
@@ -259,6 +352,21 @@ impl Character {
     /// When the character was last looked at well.
     pub fn seen(&self) -> u64 {
         self.seen
+    }
+
+    /// What the character wears. `None` until a look showed it.
+    pub fn worn(&self) -> Option<Worn> {
+        self.worn
+    }
+
+    /// What the character has in the bag. `None` until a look showed it.
+    pub fn bag(&self) -> Option<&Bag> {
+        self.bag.as_ref()
+    }
+
+    /// The silver that the character carries. `None` until a look showed it.
+    pub fn silver(&self) -> Option<Amount> {
+        self.silver
     }
 
     /// The warehouses of the character, each with the id of its map, from
@@ -476,25 +584,29 @@ fn stated(known: &mut Option<Amount>, amount: u64, now: u64) -> bool {
     changed
 }
 
+/// Whether every number of a record is one that the book can hold.
+fn record_fits(record: &ItemRec) -> bool {
+    let numbers = [
+        record.uid,
+        record.kind,
+        record.plus,
+        record.dura,
+        record.max_dura,
+        record.socket1,
+        record.socket2,
+        record.enchant,
+        record.legendary,
+        record.effect,
+    ];
+    numbers.into_iter().all(|number| number <= MAX_NUMBER)
+}
+
 /// Whether an event can be believed. An event that would put numbers into
 /// the book is not believed when one of its numbers is above
 /// [`MAX_NUMBER`]. The book holds no such number, and it makes no smaller
 /// number of one.
 fn believable(event: &Event) -> bool {
     let fits = |number: u64| number <= MAX_NUMBER;
-    let record_fits = |record: &ItemRec| {
-        let numbers = [
-            record.uid,
-            record.kind,
-            record.plus,
-            record.dura,
-            record.max_dura,
-            record.socket1,
-            record.socket2,
-            record.enchant,
-        ];
-        numbers.into_iter().all(fits)
-    };
     match event {
         Event::WarehouseListed { items, .. } => items.iter().all(record_fits),
         Event::WarehouseDeposit { uid, item } => {
@@ -503,8 +615,8 @@ fn believable(event: &Event) -> bool {
         Event::WarehouseGold { amount } => fits(*amount),
         Event::BankCount { total, .. } | Event::BankSaid { total, .. } => fits(*total),
         Event::ComposeBank { amounts } => amounts.iter().all(|pair| fits(pair.1)),
-        // The others put no number into the book, so there is nothing to
-        // look at.
+        // The others put no number into the content of the book, so there
+        // is nothing to look at.
         Event::WarehouseWithdraw { .. }
         | Event::BagItemGone { .. }
         | Event::Silver { .. }
@@ -517,8 +629,12 @@ fn believable(event: &Event) -> bool {
 /// What is known of the characters of one Windows user.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Book {
-    characters: BTreeMap<u64, Character>,
+    pub(crate) characters: BTreeMap<u64, Character>,
     rev: u64,
+    /// The ids of the characters to skip.
+    skipped: BTreeSet<u64>,
+    /// Not content: the first look of each client that waits for a second.
+    first_looks: BTreeMap<u32, FirstLook>,
 }
 
 impl Book {
@@ -544,22 +660,15 @@ impl Book {
         self.characters.get(&uid)
     }
 
-    /// Notes a good look at a character: its id, its name and its level, at
-    /// the time `now`. A character that is not in the book yet is let in.
+    /// Puts down who a believed look showed: the id, the name and the level,
+    /// at the time `now`. A character that is not in the book yet is let in,
+    /// and when the book is full another one leaves.
     ///
-    /// Gives `true` when the content of the book changed: the character is
-    /// new, or its name or its level is another one. A look that shows what
-    /// the book holds moves only the time [`Character::seen`].
-    ///
-    /// Nothing changes, and the character is not let in, when:
-    ///
-    /// - the id is 0, or above [`MAX_NUMBER`];
-    /// - the name is empty, or longer than [`MAX_NAME`];
-    /// - the book is full: it holds [`MAX_CHARACTERS`] others.
-    pub fn admit(&mut self, uid: u64, name: &str, level: u32, now: u64) -> bool {
-        // A name is too long when it has a `char` after its 32nd.
-        let named = !name.is_empty() && name.chars().nth(MAX_NAME).is_none();
-        if uid == 0 || uid > MAX_NUMBER || !named {
+    /// Gives `true` when the content of the book changed. A look that shows
+    /// what the book holds moves only the time [`Character::seen`]. An id or
+    /// a name that cannot be one changes nothing.
+    fn admit(&mut self, uid: u64, name: &str, level: u32, now: u64) -> bool {
+        if uid == 0 || uid > MAX_NUMBER || !possible_name(name) {
             return false;
         }
         let now = time(now);
@@ -572,7 +681,7 @@ impl Book {
             character.level = level;
         } else {
             if self.characters.len() >= MAX_CHARACTERS {
-                return false;
+                self.make_room();
             }
             self.characters
                 .insert(uid, Character::new(uid, name, level, now));
@@ -581,11 +690,29 @@ impl Book {
         true
     }
 
+    /// Lets one character leave. What a look shows comes back with the next
+    /// look. A warehouse or a bank comes back only when the person opens it
+    /// again. So a character without one leaves first, and among equals the
+    /// one that was not seen for the longest time.
+    fn make_room(&mut self) {
+        let worth = |character: &Character| {
+            let stored = !character.warehouses.is_empty()
+                || character.treasure_bank.is_some()
+                || character.compose_bank.is_some();
+            (stored, character.seen)
+        };
+        let leaves = self.characters.values().min_by_key(|kept| worth(kept));
+        if let Some(uid) = leaves.map(Character::uid) {
+            self.characters.remove(&uid);
+        }
+    }
+
     /// Takes the events of one message of the character `uid`.
     ///
     /// `now` is the time at which the message was read. `map_id` is the map
-    /// that the character stands on, when the caller knows it. Only the
-    /// messages of a warehouse need it, and 0 is no map. `backlog` says that
+    /// that the character stands on, when the caller knows it. With `None` it
+    /// is the map of the last good look. Only the messages of a warehouse
+    /// need it, and 0 is no map. `backlog` says that
     /// the message sat in the game's buffer before the reader started.
     ///
     /// Gives `true` when the content of the book changed.
@@ -624,8 +751,9 @@ impl Book {
     ///   that the list does not name is 0. Of a category that it names
     ///   twice, the last amount counts. A category that is none of the 21
     ///   is dropped.
-    /// - The server's word on the silver and on the bag of the character
-    ///   belongs to no section of these, and changes nothing here.
+    /// - What the server says about the silver and about an item that left
+    ///   the bag changes no content. It is remembered, because a look that
+    ///   shows no silver or an empty bag is judged by it.
     ///
     /// An event that says something of a section sets the `ts` of that
     /// section to `now`, also when it says what the book already holds.
@@ -645,10 +773,14 @@ impl Book {
             return false;
         };
         let now = time(now);
-        let map = map_id.filter(|&map| map != 0);
+        let map = map_id.or(character.notes.map).filter(|&map| map != 0);
         let mut changed = false;
         for event in events {
-            if believable(event) && character.take(event, now, map) {
+            if !believable(event) {
+                continue;
+            }
+            character.note(event, now);
+            if character.take(event, now, map) {
                 self.rev = self.rev.saturating_add(1);
                 changed = true;
             }
@@ -669,15 +801,19 @@ impl Book {
 
     /// Says that the game client of the character `uid` is gone: it was
     /// closed, or it can no longer be read. What the book knew only from
-    /// the order of that client's messages is forgotten: which warehouse is
-    /// open, and that the Treasure Bank's menu goes on.
+    /// the order of that client's messages and looks is forgotten: which
+    /// warehouse is open, that the Treasure Bank's menu goes on, the map, a
+    /// first look that waits for its second, and what the game said about the
+    /// bag and the silver.
     ///
     /// This changes no content. The sections of the character stay.
     pub fn client_gone(&mut self, uid: u64) {
         if let Some(character) = self.characters.get_mut(&uid) {
             character.open = Open::NoList;
             character.in_bank_menu = false;
+            character.notes = Notes::default();
         }
+        self.forget_first(uid);
     }
 }
 
@@ -738,6 +874,16 @@ mod tests {
         changed
     }
 
+    /// The book without what its guards remember of the messages. All the
+    /// rest is there, the times too.
+    fn content_of(book: &Book) -> Book {
+        let mut book = book.clone();
+        for character in book.characters.values_mut() {
+            character.notes = Notes::default();
+        }
+        book
+    }
+
     /// The record of an item with nothing but its id and its type.
     fn record(uid: u64, kind: u64) -> ItemRec {
         ItemRec {
@@ -749,6 +895,8 @@ mod tests {
             socket1: 0,
             socket2: 0,
             enchant: 0,
+            legendary: 0,
+            effect: 0,
         }
     }
 
@@ -763,7 +911,7 @@ mod tests {
             socket1: record.socket1,
             socket2: record.socket2,
             enchant: record.enchant,
-            legendary: 0,
+            legendary: record.legendary,
         }
     }
 
@@ -962,28 +1110,6 @@ mod tests {
     }
 
     #[test]
-    fn the_65th_character_is_refused() {
-        assert_eq!(MAX_CHARACTERS, 64);
-        let mut book = Book::new();
-        for number in 0..64 {
-            assert!(book.admit(700_000 + number, "Bravo", 20, T), "{number}");
-        }
-        assert_eq!((book.characters().count(), book.rev()), (64, 64));
-
-        assert!(!book.admit(ALPHA, "Alpha", 70, T + 2));
-        assert!(book.character(ALPHA).is_none());
-        assert_eq!((book.characters().count(), book.rev()), (64, 64));
-        // What a message says about it is dropped.
-        assert!(!feed(&mut book, ALPHA, gold(81_000), T + 3, MAP_A));
-        assert_eq!(book.rev(), 64);
-
-        // A character that is in the book is still looked at and heard.
-        assert!(book.admit(700_010, "Bravo", 21, T + 4));
-        assert!(feed(&mut book, 700_010, gold(81_000), T + 5, MAP_A));
-        assert_eq!((book.characters().count(), book.rev()), (64, 66));
-    }
-
-    #[test]
     fn characters_come_out_by_their_ids() {
         let book = book_with(&[(CHARLIE, "Charlie"), (ALPHA, "Alpha"), (BRAVO, "Bravo")]);
         let ids: Vec<u64> = book.characters().map(Character::uid).collect();
@@ -1051,6 +1177,8 @@ mod tests {
             socket1: 13,
             socket2: 255,
             enchant: 190,
+            legendary: 0,
+            effect: 0,
         };
         let second = record(80_117_341, 7_020);
         assert!(feed(
@@ -1526,7 +1654,7 @@ mod tests {
             MAP_A
         ));
         assert!(!feed(&mut book, ALPHA, withdraw(601), T + 4, MAP_A));
-        assert_eq!(book, before);
+        assert_eq!(content_of(&book), content_of(&before));
     }
 
     #[test]
@@ -1571,7 +1699,7 @@ mod tests {
             assert!(!book.feed(ALPHA, std::slice::from_ref(&more), T + 54, nowhere, false));
             assert!(!book.feed(ALPHA, &[withdraw(502)], T + 55, nowhere, false));
         }
-        assert_eq!(book, before);
+        assert_eq!(content_of(&book), content_of(&before));
     }
 
     #[test]
@@ -2501,7 +2629,7 @@ mod tests {
                 !feed(&mut book, ALPHA, event.clone(), T + 9, MAP_B),
                 "{event:?}"
             );
-            assert_eq!(book, before, "{event:?}");
+            assert_eq!(content_of(&book), content_of(&before), "{event:?}");
         }
 
         // The largest number itself is believed in every place.
@@ -2514,6 +2642,8 @@ mod tests {
             socket1: MAX_NUMBER,
             socket2: MAX_NUMBER,
             enchant: MAX_NUMBER,
+            legendary: MAX_NUMBER,
+            effect: MAX_NUMBER,
         };
         assert!(feed(
             &mut book,
@@ -2621,7 +2751,8 @@ mod tests {
         for event in one_of_each() {
             feed(&mut book, ALPHA, event, T, MAP_A);
         }
-        let before = book.clone();
+        let before = content(&book, ALPHA);
+        let rev = book.rev();
         let carried = [
             Event::Silver { amount: 0 },
             Event::Silver { amount: 9_300 },
@@ -2633,7 +2764,11 @@ mod tests {
         }
         // An item that left the bag is not taken out of a warehouse.
         assert_eq!(ids(&book, ALPHA, MAP_A), [502, 503]);
-        assert_eq!(book, before);
+        assert_eq!(content(&book, ALPHA), before);
+        assert_eq!(book.rev(), rev);
+        // The looks bring the silver and the bag, not the messages.
+        assert_eq!(character(&book, ALPHA).silver(), None);
+        assert_eq!(character(&book, ALPHA).bag(), None);
     }
 
     #[test]
