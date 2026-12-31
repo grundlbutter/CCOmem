@@ -9,7 +9,7 @@
 //! numbers they measured themselves. CCOmem itself never reads this output.
 
 use ccomem_core::builds::{
-    self, BagFields, Build, CharacterFields, Field, Grade, ItemFields, WORN_PLACES,
+    self, BagFields, Build, CharacterFields, Field, Grade, ItemFields, MapFields, WORN_PLACES,
 };
 
 fn main() {
@@ -35,21 +35,26 @@ fn main() {
 fn build_json(build: &Build) -> String {
     let Build {
         name,
+        image,
         tell,
         root,
         self_ptrs,
         character,
+        map,
         bag,
         item,
         worn,
     } = build;
     let self_ptrs: Vec<String> = self_ptrs.iter().map(u32::to_string).collect();
     let null = || "null".to_string();
+    let image_json = |(stamp, size)| format!("{{\"stamp\":{stamp},\"size\":{size}}}");
     format!(
-        "{{\"name\":\"{name}\",\"tell\":{tell},\"root\":{root},\"self_ptrs\":[{}],\
-         \"character\":{},\"bag\":{},\"item\":{},\"worn\":{}}}",
+        "{{\"name\":\"{name}\",\"image\":{},\"tell\":{tell},\"root\":{root},\"self_ptrs\":[{}],\
+         \"character\":{},\"map\":{},\"bag\":{},\"item\":{},\"worn\":{}}}",
+        image.map_or_else(null, image_json),
         self_ptrs.join(","),
         character_json(character),
+        map_json(map),
         bag.as_ref().map_or_else(null, bag_json),
         item.as_ref().map_or_else(null, item_json),
         worn.as_ref().map_or_else(null, worn_json),
@@ -70,6 +75,12 @@ fn character_json(character: &CharacterFields) -> String {
         field_json(level),
         field_json(silver),
     )
+}
+
+fn map_json(map: &MapFields) -> String {
+    let MapFields { object, tell, id } = map;
+    let id = field_json(id);
+    format!("{{\"object\":{object},\"tell\":{tell},\"id\":{id}}}")
 }
 
 fn bag_json(bag: &BagFields) -> String {

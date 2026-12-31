@@ -319,6 +319,7 @@ mod tests {
             name: "Alpha".to_string(),
             level: 120,
             silver: Some(54_321),
+            map_id: None,
         }
     }
 
@@ -805,6 +806,7 @@ mod tests {
             name: "Br\"a\\vo".to_string(),
             level: 0,
             silver: None,
+            map_id: None,
         };
         let said = r#"{"uid":1000202,"name":"Br\"a\\vo","level":0,"seen":0,"sections":{}}"#;
         assert_eq!(written(&odd.to_json(0, &none)), said);
@@ -814,6 +816,7 @@ mod tests {
             name: "Charlie".to_string(),
             level: MOST,
             silver: Some(MOST),
+            map_id: None,
         };
         let said = concat!(
             r#"{"uid":9007199254740991,"name":"Charlie","level":9007199254740991,"#,

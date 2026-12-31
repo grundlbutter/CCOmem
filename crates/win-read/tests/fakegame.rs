@@ -60,6 +60,17 @@ fn two_blocks_can_touch() {
 }
 
 #[test]
+fn a_block_lies_where_it_was_placed() {
+    let mut game = game();
+    let image = game.image();
+    let block = game.place(0xC9_0000, 0x2_0000);
+    assert_eq!(block, image + 0xC9_0000);
+    game.write(block + 0x1_FFFE, &[1, 2]);
+    // That place is taken now.
+    assert_eq!(game.ask("place c90000 1"), "err windows");
+}
+
+#[test]
 fn quits_when_told() {
     let mut game = game();
     assert_eq!(game.ask("quit"), "ok");

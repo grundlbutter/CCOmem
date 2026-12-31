@@ -2,7 +2,8 @@
 //!
 //! A game client keeps one record for the character its player is playing:
 //! the own character. This file finds that record in a client's memory and
-//! reads four things from it: the character's id, name, level and silver.
+//! reads four things from it: the character's id, name, level and silver. The
+//! id of the map the character stands on is read from the program image.
 //!
 //! **How the record is found.** No name is needed, only the client's memory
 //! and the table of builds ([`crate::builds`]). For each build of the table,
@@ -44,7 +45,7 @@
 //!
 //! Nothing here can panic, whatever the memory holds.
 
-use crate::builds::{self, Build, CharacterFields, Field};
+use crate::builds::{self, Build, CharacterFields, Field, MapFields, Way, RECORD_SPAN};
 use crate::source::{number_at, u64_at, Cost, Source};
 
 /// Where the own character's record lies in one game client, and of which
@@ -71,6 +72,27 @@ pub struct Hero {
     /// The silver the character carries. `None` on a build whose place for
     /// it is only a guess: it was not read.
     pub silver: Option<u64>,
+    /// The id of the map the character stands on. `None` when no map is
+    /// loaded and when the id could not be read.
+    pub map_id: Option<u32>,
+}
+
+/// The least number that is the id of a player's character.
+pub const ID_LEAST: u64 = 1_000_000;
+
+/// A level is less than this.
+pub const LEVEL_BELOW: u64 = 256;
+
+/// The most characters a name has.
+pub const NAME_MOST: usize = 31;
+
+impl Hero {
+    /// Whether the id and the level are ones that a player's character can
+    /// have. A record that says anything else is not to be believed at all.
+    /// What a name can be was checked when it was read.
+    pub fn possible(&self) -> bool {
+        self.uid >= ID_LEAST && self.level < LEVEL_BELOW
+    }
 }
 
 /// The most [`locate`] asks of a source, whatever the memory holds. It asks
@@ -82,10 +104,11 @@ pub const LOCATE_MOST: Cost = Cost {
 };
 
 /// The most [`read_hero`] asks of a source on a build of the table: the id,
-/// the name, the level and the silver, 4 + 32 + 4 + 4 bytes.
+/// the name, the level and the silver, 4 + 32 + 4 + 4 bytes, and for the map
+/// 8 + 4 bytes.
 pub const READ_HERO_MOST: Cost = Cost {
-    reads: 4,
-    bytes: 44,
+    reads: 6,
+    bytes: 56,
 };
 
 /// The most [`still_there`] asks of a source on a build of the table: what
@@ -128,10 +151,62 @@ pub fn search(source: &dyn Source) -> Search {
         match try_build(source, build) {
             Try::Record(base) => return Search::Found(Located { build, base }),
             Try::Open => nothing = Search::NotYet,
-            Try::RuledOut => {}
+            Try::OtherRecord | Try::RuledOut => {}
         }
     }
     nothing
+}
+
+/// What [`find`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The build is known, and the record is there.
+    Record(Located),
+    /// There is no record yet, or it could not be read. With the build, if
+    /// that is known already. Look again later.
+    NotYet(Option<&'static Build>),
+    /// The build is not known. Read nothing more.
+    Unknown,
+}
+
+/// Finds the own character's record, but only in a client whose build is
+/// known ([`builds::known`]). `header` is what [`builds::image_header`] read:
+/// `None` says that it could not be read.
+///
+/// In the ordinary way the header is judged first. When it is not in the
+/// table nothing is read at all. When it is, the way to the record of that one
+/// build is followed. A record that starts with other bytes than that build's
+/// does makes the build unknown, and nothing more of it is read.
+///
+/// In the stand-in way there is no header to go by. It is [`search`].
+///
+/// It asks no more than [`locate`].
+pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place {
+    let build = match way {
+        Way::StandIn => {
+            return match search(source) {
+                Search::Found(located) => Place::Record(located),
+                Search::NotYet => Place::NotYet(None),
+                Search::Unknown => Place::Unknown,
+            }
+        }
+        Way::Ordinary => match header.map(builds::by_image) {
+            None => return Place::NotYet(None),
+            Some(None) => return Place::Unknown,
+            Some(Some(build)) => build,
+        },
+    };
+    match try_build(source, build) {
+        Try::Record(base) => {
+            let located = Located { build, base };
+            match builds::known(&located, header, way) {
+                true => Place::Record(located),
+                false => Place::Unknown,
+            }
+        }
+        Try::Open | Try::RuledOut => Place::NotYet(Some(build)),
+        Try::OtherRecord => Place::Unknown,
+    }
 }
 
 /// Finds the own character's record in a game client.
@@ -179,7 +254,34 @@ pub fn read_hero(source: &dyn Source, located: &Located) -> Option<Hero> {
             Some(_) => Some(number(source, base, silver)?),
             None => None,
         },
+        map_id: map_id(source, &located.build.map),
     })
+}
+
+/// The id of the map that is loaded in a client of this build. `None` when
+/// none is, when the image does not hold the build's map object where the
+/// table says, when a part could not be read, and for a number from 2^31 on:
+/// that is no map's id.
+fn map_id(source: &dyn Source, map: &MapFields) -> Option<u32> {
+    let object = source.image_base().checked_add(u64::from(map.object))?;
+    let tell = source.image_base().checked_add(u64::from(map.tell))?;
+    if map.id.span().is_none() || address_at(source, object)? != tell {
+        return None;
+    }
+    let id = u32::try_from(number(source, object, &map.id)?).ok()?;
+    (1..1 << 31).contains(&id).then_some(id)
+}
+
+/// The id alone, as [`read_hero`] reads it.
+pub fn read_id(source: &dyn Source, located: &Located) -> Option<u64> {
+    number(source, located.base, &located.build.character.uid)
+}
+
+/// The level alone, as [`read_hero`] reads it. While no character is in the
+/// game world the record holds level 0 and may hold no name, and then
+/// [`read_hero`] gives nothing.
+pub fn read_level(source: &dyn Source, located: &Located) -> Option<u64> {
+    number(source, located.base, &located.build.character.level)
 }
 
 /// Whether the record is still where it was found: it still tells the same
@@ -261,6 +363,8 @@ enum Try {
     /// It leads to no record, and the client may be of that build all the
     /// same.
     Open,
+    /// It leads to a record that starts with other bytes than that build's.
+    OtherRecord,
     /// What was read is not what a client of that build holds.
     RuledOut,
 }
@@ -295,7 +399,11 @@ fn try_build(source: &dyn Source, build: &Build) -> Try {
         return failed(base);
     };
     if source.image_base().checked_add(u64::from(build.tell)) != Some(tell) {
-        return wrong(tell);
+        return if tell == 0 {
+            Try::Open
+        } else {
+            Try::OtherRecord
+        };
     }
     // The record tells this build. Without its own address at every place it
     // is not whole yet, or no longer.
@@ -320,8 +428,9 @@ fn is_record(source: &dyn Source, build: &Build, base: u64) -> bool {
 fn holds_itself(source: &dyn Source, build: &Build, base: u64) -> bool {
     !build.self_ptrs.is_empty()
         && build.self_ptrs.iter().all(|offset| {
+            let whole = offset.checked_add(8).is_some_and(|end| end <= RECORD_SPAN);
             let at = base.checked_add(u64::from(*offset));
-            at.and_then(|at| address_at(source, at)) == Some(base)
+            whole && at.and_then(|at| address_at(source, at)) == Some(base)
         })
 }
 
@@ -344,7 +453,7 @@ fn text(source: &dyn Source, base: u64, field: &Field) -> Option<String> {
     let end = field.iter().position(|byte| *byte == 0)?;
     let name = field.get(..end)?;
     let plain = name.iter().all(|byte| (0x20..=0x7E).contains(byte));
-    if name.is_empty() || !plain {
+    if name.is_empty() || name.len() > NAME_MOST || !plain {
         return None;
     }
     String::from_utf8(name.to_vec()).ok()
@@ -352,9 +461,9 @@ fn text(source: &dyn Source, base: u64, field: &Field) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{locate, read_hero, same_hero, still_there, Hero, Located};
+    use super::{find, locate, read_hero, same_hero, still_there, Hero, Located, Place};
     use super::{LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST, STILL_THERE_MOST};
-    use crate::builds::{self, Build, Field, Grade, IMAGE_BASE};
+    use crate::builds::{self, Build, Field, Grade, MapFields, Way, IMAGE_BASE};
     use crate::source::testkit::{FakeSource, World, WorldItem};
     use crate::source::{Cost, Source};
     use std::cell::Cell;
@@ -381,6 +490,7 @@ mod tests {
             name: "Alpha".to_string(),
             level: 120,
             silver: Some(54_321),
+            map_id: None,
         }
     }
 
@@ -397,6 +507,7 @@ mod tests {
             name: "Bravo".to_string(),
             level: 60,
             silver: Some(2),
+            map_id: None,
         }
     }
 
@@ -866,6 +977,7 @@ mod tests {
                             name: "Alpha".to_string(),
                             level,
                             silver: Some(silver),
+                            map_id: None,
                         };
                         assert_eq!(read_hero(&source, &located), Some(said));
                         read += 1;
@@ -908,6 +1020,10 @@ mod tests {
             said.push((base + u64::from(character.name.offset), 32));
             said.push((base + u64::from(character.level.offset), 4));
             said.push((base + u64::from(character.silver.offset), 4));
+            // The map: what tells its object, then the id.
+            let object = IMAGE_BASE + u64::from(build.map.object);
+            said.push((object, 8));
+            said.push((object + u64::from(build.map.id.offset), 4));
             // The check again.
             said.extend(check.iter().copied());
             // The end of a look: the check once more, then the id and the
@@ -945,11 +1061,12 @@ mod tests {
             assert_eq!(source.cost(), Cost { reads, bytes }, "build {name}");
             assert!(source.cost().within(LOCATE_MOST), "build {name}");
             // The id, the name, the level and the silver: 4 + 32 + 4 + 4.
+            // Then the map: 8 + 4.
             source.count_anew();
             assert!(read_hero(&source, &located).is_some());
             let hero = Cost {
-                reads: 4,
-                bytes: 44,
+                reads: 6,
+                bytes: 56,
             };
             assert_eq!(source.cost(), hero, "build {name}");
             assert!(source.cost().within(READ_HERO_MOST), "build {name}");
@@ -1014,9 +1131,11 @@ mod tests {
                 character.level,
                 character.silver,
             ];
+            let fields = fields.iter().map(|field| field.size as usize);
+            // And two for the map: what tells its object, and the id.
             let hero = Cost {
-                reads: fields.len(),
-                bytes: fields.iter().map(|field| field.size as usize).sum(),
+                reads: fields.len() + 2,
+                bytes: fields.sum::<usize>() + 8 + build.map.id.size as usize,
             };
             hero_most.reads = hero_most.reads.max(hero.reads);
             hero_most.bytes = hero_most.bytes.max(hero.bytes);
@@ -1235,10 +1354,11 @@ mod tests {
                 }
                 mixed += usize::from(!whole);
             }
-            // The character is read twice, four reads each. A change before
-            // any of these eight reads but the first makes a mix of two
-            // characters. None of those looks was kept.
-            assert_eq!(mixed, 7, "build {}", build.name);
+            // The character is read twice, four reads each, and two for the
+            // map, which is the same for both. A change after the first of
+            // these reads and before the last of the second character's
+            // makes a mix. None of those looks was kept.
+            assert_eq!(mixed, 9, "build {}", build.name);
         }
     }
 
@@ -1446,8 +1566,8 @@ mod tests {
         assert_eq!(
             source.cost(),
             Cost {
-                reads: 3,
-                bytes: 40
+                reads: 5,
+                bytes: 52
             }
         );
         // The end of a look does not need the silver either.
@@ -1457,14 +1577,14 @@ mod tests {
         };
         assert!(same_hero(&source, &located, &said));
         let silver = world.record + u64::from(odd.character.silver.offset);
-        assert_eq!(source.asked().len(), 3 + 5);
+        assert_eq!(source.asked().len(), 3 + 2 + 5);
         for (addr, len) in source.asked() {
             assert!(addr + len as u64 <= silver || silver + 4 <= addr);
         }
         // The same client, its silver graded as on the real build: read.
         source.count_anew();
         assert_eq!(known(&source, newest, world.record), Some(alpha_read()));
-        assert_eq!(source.cost().reads, 4);
+        assert_eq!(source.cost().reads, 6);
         // The id, the name or the level only guessed: no character, and
         // nothing is read at all. With no character to read, there is none
         // to be the same as.
@@ -1544,10 +1664,11 @@ mod tests {
             name: "Alpha".to_string(),
             level: 255,
             silver: Some(65_535),
+            map_id: None,
         };
         assert_eq!(hero, Some(said.clone()));
         let lengths: Vec<usize> = asked.iter().map(|(_, len)| *len).collect();
-        assert_eq!(lengths, vec![8, 16, 1, 2]);
+        assert_eq!(lengths, vec![8, 16, 1, 2, 8, 4]);
         // The end of a look: the three addresses of the record's check,
         // then the id and the name at their sizes on this build.
         let again = |build: Build, world: &World, first: &Hero| {
@@ -1716,7 +1837,8 @@ mod tests {
             assert!(!same, "build {}", build.name);
         }
         // The same for each of the character's four fields alone. A made-up
-        // build keeps that one field 8 KiB into the record.
+        // build keeps that one field at the end of the 8 KiB that are looked
+        // at, less the 32 bytes of a name.
         let newest = table()[0];
         for which in 0..4 {
             let mut odd = newest;
@@ -1726,7 +1848,7 @@ mod tests {
                 2 => &mut odd.character.level,
                 _ => &mut odd.character.silver,
             };
-            field.offset = 0x2000;
+            field.offset = 0x1FE0;
             let build = keep(odd);
             // At an everyday address the character is read.
             let world = alpha(build);
@@ -1736,9 +1858,9 @@ mod tests {
             };
             let hero = read_hero(&world.source(), &located);
             assert_eq!(hero, Some(alpha_read()), "field {which}");
-            // With 8 KiB of the record below the end, only that field is
+            // With the record below the end up to there, only that field is
             // past it.
-            let (source, base) = at_the_end(build, 0x2000);
+            let (source, base) = at_the_end(build, 0x1FE0);
             let here = Located { build, base };
             assert!(still_there(&source, &here), "field {which}");
             assert_eq!(read_hero(&source, &here), None, "field {which}");
@@ -2113,7 +2235,186 @@ mod tests {
             name,
             level,
             silver: Some(silver),
+            map_id: plain_map(source, &located.build.map),
         })
+    }
+
+    /// The map that is loaded, in plain steps of their own.
+    fn plain_map(source: &FakeSource, map: &MapFields) -> Option<u32> {
+        let object = source.image_base().checked_add(u64::from(map.object))?;
+        let told =
+            source.read(object, 8)? == (source.image_base() + u64::from(map.tell)).to_le_bytes();
+        let id = plain_number(source.read(object + u64::from(map.id.offset), 4)?)?;
+        (told && id != 0 && id <= 0x7FFF_FFFF).then_some(id as u32)
+    }
+
+    #[test]
+    fn the_map_is_read_from_its_object() {
+        for build in table() {
+            let mut world = alpha(build);
+            let map = |world: &World, change: &dyn Fn(&mut FakeSource)| {
+                let mut source = world.source();
+                change(&mut source);
+                let located = locate(&source).unwrap();
+                read_hero(&source, &located).expect("a character").map_id
+            };
+            assert_eq!(map(&world, &|_| {}), None, "no map is loaded");
+            world.map_id = 1002;
+            assert_eq!(map(&world, &|_| {}), Some(1002), "build {}", build.name);
+            world.map_id = 0x7FFF_FFFF;
+            assert_eq!(map(&world, &|_| {}), Some(0x7FFF_FFFF));
+            world.map_id = 0x8000_0000;
+            assert_eq!(map(&world, &|_| {}), None);
+            // Another thing lies where the object should be, or nothing.
+            world.map_id = 1002;
+            let object = IMAGE_BASE + u64::from(build.map.object);
+            assert_eq!(map(&world, &|source| source.put(object, &[1])), None);
+            assert_eq!(map(&world, &|source| source.cut(object, 8)), None);
+            let id = object + u64::from(build.map.id.offset);
+            assert_eq!(map(&world, &|source| source.cut(id, 1)), None);
+        }
+    }
+
+    #[test]
+    fn the_limits_of_a_character() {
+        let hero = |uid, level| Hero {
+            uid,
+            level,
+            ..alpha_read()
+        };
+        assert!(hero(1_000_000, 0).possible());
+        assert!(!hero(999_999, 0).possible());
+        assert!(hero(1_000_000, 255).possible());
+        assert!(!hero(1_000_000, 256).possible());
+    }
+
+    #[test]
+    fn no_name_is_longer_than_31() {
+        // A made-up build with room for 40 characters.
+        let mut odd = table()[0];
+        odd.character.name.size = 40;
+        let build = keep(odd);
+        for (len, read) in [(31, true), (32, false), (39, false)] {
+            let mut world = World::new(build);
+            world.name = vec![b'n'; len];
+            let base = world.record;
+            let hero = read_hero(&world.source(), &Located { build, base });
+            assert_eq!(hero.is_some(), read, "{len}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_read_past_the_span() {
+        // The last place in the first 0x2000 bytes, and one byte further.
+        for (offset, read) in [(0x1FFC, true), (0x1FFD, false), (u32::MAX, false)] {
+            let mut odd = table()[0];
+            odd.character.level.offset = offset;
+            let build = keep(odd);
+            let mut world = World::new(build);
+            world.build.character.level.offset = offset.min(0x3000);
+            let base = world.record;
+            let source = world.source();
+            let hero = read_hero(&source, &Located { build, base });
+            assert_eq!(hero.is_some(), read, "{offset:#x}");
+            let inside =
+                |(addr, len): &(u64, usize)| *addr < base || addr + *len as u64 <= base + 0x2000;
+            assert!(source.asked().iter().all(inside), "{offset:#x}");
+        }
+        // The same for the places where the record holds its own address.
+        for (offset, there) in [(0x1FF8, true), (0x2000, false)] {
+            let mut odd = table()[0];
+            odd.self_ptrs = Box::leak(vec![0x08, offset].into_boxed_slice());
+            let build = keep(odd);
+            let world = World::new(build);
+            let base = world.record;
+            assert_eq!(
+                still_there(&world.source(), &Located { build, base }),
+                there
+            );
+        }
+    }
+
+    /// What [`find`] makes of a client whose header is read first, and every
+    /// range that was read for it.
+    fn found(source: &FakeSource, way: Way) -> (Place, Vec<(u64, usize)>) {
+        source.count_anew();
+        let header = builds::image_header(source);
+        (find(source, header, way), source.asked())
+    }
+
+    #[test]
+    fn a_known_build_matches_in_three_things() {
+        let newest = &table()[0];
+        let world = alpha(newest);
+        let base = world.record;
+        let record = Place::Record(Located {
+            build: newest,
+            base,
+        });
+        assert_eq!(found(&world.source(), Way::Ordinary).0, record);
+        // Another stamp or another size: nothing but the header is read.
+        let (stamp, size) = newest.image.unwrap();
+        for image in [(stamp ^ 1, size), (stamp, size + 0x1000), (0, 0)] {
+            let mut other = world.clone();
+            other.image = Some(image);
+            let (place, asked) = found(&other.source(), Way::Ordinary);
+            assert_eq!(place, Place::Unknown);
+            assert_eq!(asked.len(), 4);
+            assert!(asked.iter().all(|(addr, _)| *addr < IMAGE_BASE + 0x1000));
+            // A stand-in is not asked for either.
+            assert_eq!(found(&other.source(), Way::StandIn).0, record);
+        }
+        // Other first bytes: they are read, and nothing after them.
+        let mut source = world.source();
+        source.put(base, &[0x10]);
+        let (place, asked) = found(&source, Way::Ordinary);
+        assert_eq!(place, Place::Unknown);
+        assert_eq!(asked.len(), 4 + 3);
+        assert_eq!(asked.last(), Some(&(base, 8)));
+    }
+
+    #[test]
+    fn an_older_build_is_not_known() {
+        for build in &table()[1..] {
+            assert_eq!(build.image, None, "build {}", build.name);
+            let world = alpha(build);
+            let base = world.record;
+            // Its header has other numbers than the table's one line.
+            let mut other = world.clone();
+            other.image = Some((0x1234_5678, 0x100_0000));
+            assert_eq!(found(&other.source(), Way::Ordinary).0, Place::Unknown);
+            // The header of the newest build does not make it known either.
+            other.image = table()[0].image;
+            let place = found(&other.source(), Way::Ordinary).0;
+            assert_eq!(place, Place::NotYet(Some(&table()[0])));
+            let located = Located { build, base };
+            assert!(!builds::known(&located, table()[0].image, Way::Ordinary));
+            assert!(!builds::known(&located, None, Way::Ordinary));
+            let place = found(&world.source(), Way::StandIn).0;
+            assert_eq!(place, Place::Record(located));
+        }
+    }
+
+    #[test]
+    fn a_known_build_may_have_no_record_yet() {
+        let newest = &table()[0];
+        let world = alpha(newest);
+        let not_yet = Place::NotYet(Some(newest));
+        for (at, bytes) in [
+            (world.root_slot(), vec![0; 8]),
+            (world.holder, vec![0; 16]),
+            (world.record, vec![0; 8]),
+            (world.record + 8, vec![0; 8]),
+            (world.root_slot(), vec![1; 8]),
+        ] {
+            let mut source = world.source();
+            source.put(at, &bytes);
+            assert_eq!(found(&source, Way::Ordinary).0, not_yet, "{at:#x}");
+        }
+        // Without a header nothing can be told yet.
+        let mut source = world.source();
+        source.cut(IMAGE_BASE + 0x3C, 1);
+        assert_eq!(found(&source, Way::Ordinary).0, Place::NotYet(None));
     }
 
     /// The same check as [`same_hero`] for a build of the table, in plain
@@ -2150,6 +2451,7 @@ mod tests {
             name: String::from_utf8_lossy(&arbitrary_name(arbitrary)).into_owned(),
             level: arbitrary.below(256),
             silver: Some(arbitrary.next()),
+            map_id: None,
         };
         let Some(there) = there else { return any };
         let them = there.clone();
@@ -2252,6 +2554,7 @@ mod tests {
                     name,
                     level: 0,
                     silver: None,
+                    map_id: None,
                 });
                 for _ in 0..3 {
                     let first = arbitrary_first(&mut firsts, there.as_ref());
@@ -2294,6 +2597,7 @@ mod tests {
                 name,
                 level: 0,
                 silver: None,
+                map_id: None,
             });
             for _ in 0..2 {
                 let first = arbitrary_first(&mut firsts, held.as_ref());

@@ -258,6 +258,11 @@ pub mod testkit {
         pub level: u64,
         /// The silver the character carries.
         pub silver: u64,
+        /// The id of the map the character stands on, 0 for none.
+        pub map_id: u64,
+        /// The time stamp and the size of image in the program image's
+        /// header. `None`: the image has no header.
+        pub image: Option<(u32, u32)>,
         /// The items in the bag, first to last.
         pub bag: Vec<WorldItem>,
         /// Which entry of the bag's list leads to the first item.
@@ -335,6 +340,8 @@ pub mod testkit {
                 name: b"Alpha".to_vec(),
                 level: 120,
                 silver: 54_321,
+                map_id: 0,
+                image: build.image,
                 bag: Vec::new(),
                 bag_first: 0,
                 worn: [None; 8],
@@ -410,7 +417,9 @@ pub mod testkit {
                 (self.root_slot(), self.holder.to_le_bytes().to_vec()),
                 (self.holder, pair(self.record)),
                 (self.record, self.record_bytes()),
+                self.map_block(),
             ];
+            blocks.extend(self.header_blocks());
             let Build {
                 bag, item, worn, ..
             } = &self.build;
@@ -445,6 +454,33 @@ pub mod testkit {
             blocks
         }
 
+        /// The map object in the program image: what tells it, and the id.
+        fn map_block(&self) -> (u64, Vec<u8>) {
+            let map = &self.build.map;
+            let mut object = Vec::new();
+            let tell = self.image_base.wrapping_add(u64::from(map.tell));
+            lay(&mut object, 0, &tell.to_le_bytes());
+            lay_number(&mut object, &map.id, self.map_id);
+            let at = self.image_base.wrapping_add(u64::from(map.object));
+            (at, object)
+        }
+
+        /// The parts of the program image's header that tell a build.
+        fn header_blocks(&self) -> Vec<(u64, Vec<u8>)> {
+            let Some((stamp, size)) = self.image else {
+                return Vec::new();
+            };
+            let mut header = vec![0; 0x60];
+            lay(&mut header, 0, b"PE\0\0");
+            lay(&mut header, 0x08, &stamp.to_le_bytes());
+            lay(&mut header, 0x50, &size.to_le_bytes());
+            let place = 0x80_u32.to_le_bytes().to_vec();
+            vec![
+                (self.image_base.wrapping_add(0x3C), place),
+                (self.image_base.wrapping_add(0x80), header),
+            ]
+        }
+
         /// Lays the whole client into `source`, over whatever lay there.
         pub fn lay_into(&self, source: &mut FakeSource) {
             for (addr, bytes) in self.blocks() {
@@ -463,10 +499,12 @@ pub mod testkit {
         fn record_bytes(&self) -> Vec<u8> {
             let Build {
                 name: _,
+                image: _,
                 tell,
                 root: _,
                 self_ptrs,
                 character,
+                map: _,
                 bag,
                 item: _,
                 worn,
@@ -1116,8 +1154,8 @@ mod tests {
                 assert_eq!(world.bag_list_len(), 64);
             }
             if build.bag.is_none() && build.worn.is_none() {
-                // Only the way to the record and the record itself.
-                assert_eq!(world.blocks().len(), 3, "build {}", build.name);
+                // Only the way to the record, the record itself and the map.
+                assert_eq!(world.blocks().len(), 4, "build {}", build.name);
             }
             // No block lies over another, and the source holds each as laid.
             let mut blocks: Vec<(u64, usize)> = world
@@ -1206,8 +1244,9 @@ mod tests {
         let bag = newest.bag.expect("build 1108 has a bag");
         let world = World::new(newest);
         let source = world.source();
-        // Only the way to the record and the record itself.
-        assert_eq!(world.blocks().len(), 3);
+        // Only the way to the record, the record itself, the map and the two
+        // parts of the header.
+        assert_eq!(world.blocks().len(), 6);
         for field in [bag.list, bag.list_len, bag.first, bag.count] {
             let at = world.record + u64::from(field.offset);
             assert_eq!(held(&source, at, 8), 0);
@@ -1272,14 +1311,14 @@ mod tests {
         assert_eq!(numbers[0], 1_000_101);
         assert_eq!(bag, vec![70_001]);
         assert_eq!(worn, vec![0, 0, 0, 0, 70_002, 0, 0, 0]);
-        // The root is in the image. All else lies in one stretch from
-        // `start`.
+        // The root, the map and the header are in the image. All else lies
+        // in one stretch from `start`.
         assert_eq!(world.root_slot(), 0x7FF6_0000_0000 + u64::from(newest.root));
         let spans = source.spans();
         assert!(spans.contains(&(world.root_slot(), 8)));
         let mut others = 0;
         for (addr, len) in spans {
-            if addr != world.root_slot() {
+            if !(0x7FF6_0000_0000..0x7FF6_1000_0000).contains(&addr) {
                 assert!(addr >= start && addr + len as u64 <= start + 0x100_0000);
                 others += 1;
             }

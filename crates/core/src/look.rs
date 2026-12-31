@@ -33,8 +33,8 @@ use crate::items::{READ_BAG_MOST, READ_WORN_MOST, SAME_PLACES_MOST};
 use crate::json::Json;
 use crate::source::{Cost, Source};
 
-/// The most one [`look`] asks of a source, whatever the memory holds: 2072
-/// reads and 8496 bytes.
+/// The most one [`look`] asks of a source, whatever the memory holds: 2074
+/// reads and 8508 bytes.
 pub const LOOK_MOST: Cost = LOCATE_MOST
     .plus(READ_HERO_MOST)
     .plus(READ_BAG_MOST)
@@ -530,8 +530,8 @@ mod tests {
         assert_eq!(
             LOOK_MOST,
             Cost {
-                reads: 2072,
-                bytes: 8496
+                reads: 2074,
+                bytes: 8508
             }
         );
         let mut arbitrary = Arbitrary(0x5EED_0001);

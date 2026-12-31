@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "ccomem-reader"
 version = "0.1.0"
 dependencies = [
+ "ccomem-core",
  "ccomem-win-read",
  "embed-manifest",
  "windows-sys",

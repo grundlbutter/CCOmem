@@ -8,6 +8,9 @@
 //! table of running game clients ([`world`]), what is kept on disk ([`store`]), and the
 //! operations themselves ([`ops`]).
 //!
+//! What a client's memory means is in `ccomem-core`. Here is when it is looked at
+//! ([`client`]), and the way from there to a running process ([`source`]).
+//!
 //! The program reads its command line ([`args`]) and then runs in one of two ways: as a
 //! Windows service ([`service`]), or for tests ([`console`]). Both run the same loop
 //! ([`run`]).
@@ -25,6 +28,7 @@
 )]
 
 pub mod args;
+pub mod client;
 pub mod console;
 pub mod json;
 pub mod ops;
@@ -32,6 +36,7 @@ pub mod request;
 pub mod run;
 mod serve;
 pub mod service;
+pub mod source;
 pub mod store;
 pub mod world;
 

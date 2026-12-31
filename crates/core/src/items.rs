@@ -64,12 +64,12 @@
 //! written down next to it ([`READ_BAG_MOST`], [`READ_WORN_MOST`]). It does
 //! not depend on what the memory holds. With the bounds of [`crate::hero`],
 //! one whole look at a client (find the record, read the character, the bag
-//! and the worn pieces, end the look) asks for at most 2072 reads and 8496
+//! and the worn pieces, end the look) asks for at most 2074 reads and 8508
 //! bytes.
 //!
 //! Nothing here can panic, whatever the memory holds.
 
-use crate::builds::{BagFields, Field, ItemFields};
+use crate::builds::{BagFields, Field, ItemFields, ITEM_SPAN};
 use crate::hero::{address_at, number, Located, END, LOWEST};
 use crate::source::{Cost, Source};
 
@@ -202,7 +202,7 @@ pub fn read_bag(source: &dyn Source, located: &Located) -> Option<Bag> {
 pub(crate) fn read_bag_and_way(source: &dyn Source, located: &Located) -> Option<(Bag, BagWay)> {
     let (bag, fields) = (located.build.bag.as_ref()?, located.build.item.as_ref()?);
     let four = four_of(bag);
-    if !are_numbers(&four) || !are_numbers(&of_every_item(fields)) {
+    if !are_numbers(&four) || !are_item_numbers(&of_every_item(fields)) {
         return None;
     }
     let tell = source.image_base().checked_add(u64::from(fields.tell))?;
@@ -251,6 +251,27 @@ fn four_of(bag: &BagFields) -> [Field; 4] {
     [bag.list, bag.list_len, bag.first, bag.count]
 }
 
+/// The address of the bag's list and how many items the bag holds. When an
+/// item comes or goes, one of the two is another number. `None` when they
+/// could not be read.
+pub fn bag_head(source: &dyn Source, located: &Located) -> Option<[u64; 2]> {
+    let bag = located.build.bag.as_ref()?;
+    numbers(source, located.base, &[bag.list, bag.count])
+}
+
+/// The addresses that the eight worn places hold, in the order of
+/// [`crate::builds::WORN_PLACES`]. When a piece is put on or taken off, one of
+/// them is another number. `None` when they could not be read.
+pub fn worn_heads(source: &dyn Source, located: &Located) -> Option<[u64; 8]> {
+    numbers(source, located.base, located.build.worn.as_ref()?)
+}
+
+/// The most [`bag_head`] and [`worn_heads`] together ask of a source.
+pub const HEADS_MOST: Cost = Cost {
+    reads: 10,
+    bytes: 80,
+};
+
 /// Where the list of the bag with these four numbers says the record of the
 /// item in `slot` lies. After the list's last entry comes its first again.
 fn lead(source: &dyn Source, four: &[u64; 4], slot: u64) -> Option<u64> {
@@ -288,8 +309,8 @@ pub(crate) fn read_worn_and_way(
     located: &Located,
 ) -> Option<(Worn, [u64; 8])> {
     let (places, fields) = (located.build.worn.as_ref()?, located.build.item.as_ref()?);
-    let known = are_numbers(places) && are_numbers(&of_every_item(fields));
-    if !known || !are_numbers(&[fields.effect]) {
+    let item = [&of_every_item(fields)[..], &[fields.effect]].concat();
+    if !are_numbers(places) || !are_item_numbers(&item) {
         return None;
     }
     let tell = source.image_base().checked_add(u64::from(fields.tell))?;
@@ -353,6 +374,12 @@ fn of_every_item(fields: &ItemFields) -> [Field; 10] {
 fn are_numbers(fields: &[Field]) -> bool {
     let number = |field: &Field| matches!(field.span(), Some((_, 1 | 2 | 4 | 8)));
     fields.iter().all(number)
+}
+
+/// The same for the fields of an item's record. None of them may end past
+/// [`ITEM_SPAN`].
+fn are_item_numbers(fields: &[Field]) -> bool {
+    are_numbers(fields) && fields.iter().all(|field| field.ends_within(ITEM_SPAN))
 }
 
 /// The numbers that `fields` of the record at `base` hold, in the same
@@ -455,7 +482,7 @@ fn is_gear(type_id: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_gear, read_bag, read_worn, Bag, Item, Worn};
+    use super::{bag_head, is_gear, read_bag, read_worn, worn_heads, Bag, Item, Worn, HEADS_MOST};
     use super::{BAG_MOST, READ_BAG_MOST, READ_WORN_MOST, SAME_PLACES_MOST};
     use crate::builds::{
         self, BagFields, Build, Field, Grade, ItemFields, IMAGE_BASE, WORN_PLACES,
@@ -1978,8 +2005,8 @@ mod tests {
     /// this file gives it: the record is found, the character is read, then
     /// the bag and the worn pieces, and the look is ended.
     const LOOK_MOST: Cost = Cost {
-        reads: 2072,
-        bytes: 8496,
+        reads: 2074,
+        bytes: 8508,
     };
 
     /// The larger of two costs, in reads and in bytes.
@@ -2226,6 +2253,52 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_read_past_an_items_span() {
+        for (offset, read) in [(0xFF, true), (0x100, false)] {
+            let mut odd = *newest();
+            odd.item.as_mut().unwrap().plus.offset = offset;
+            let odd = keep(odd);
+            let mut world = World::new(odd);
+            world.bag = vec![WorldItem {
+                uid: 7,
+                type_id: 8,
+                ..WorldItem::default()
+            }];
+            let (source, located) = (world.source(), here(&world, odd));
+            assert_eq!(read_bag(&source, &located).is_some(), read);
+            assert_eq!(read_worn(&source, &located).is_some(), read);
+            assert_eq!(source.asked().is_empty(), !read);
+        }
+    }
+
+    #[test]
+    fn the_heads_tell_a_change() {
+        let mut world = World::new(newest());
+        world.bag = vec![WorldItem::default()];
+        let heads = |world: &World| {
+            let (source, located) = (world.source(), here(world, newest()));
+            let heads = (bag_head(&source, &located), worn_heads(&source, &located));
+            assert_eq!(source.cost(), HEADS_MOST);
+            heads
+        };
+        let (bag, worn) = heads(&world);
+        assert_eq!(bag, Some([world.bag_list(), 1]));
+        assert_eq!(worn, Some([0; 8]));
+        world.worn[3] = Some(WorldItem::default());
+        let (same, other) = heads(&world);
+        assert_eq!(same, bag);
+        assert_eq!(other.unwrap()[3], world.worn_item(3));
+        world.bag.push(WorldItem::default());
+        assert_ne!(heads(&world).0, bag);
+        // Nothing to read, or nothing that can be read.
+        let oldest = crate::builds::all().last().unwrap();
+        let world = World::new(oldest);
+        let (source, located) = (world.source(), here(&world, oldest));
+        assert_eq!(bag_head(&source, &located), None);
+        assert_eq!(worn_heads(&source, &located), None);
+    }
+
+    #[test]
     fn field_sizes_come_from_the_table() {
         // A made-up build whose numbers have other sizes than any real
         // build's, at other places. Its client lies low enough in memory
@@ -2248,17 +2321,17 @@ mod tests {
             .tell;
         odd.item = Some(ItemFields {
             tell,
-            uid: field(0x100, 8),
-            type_id: field(0x108, 8),
-            plus: field(0x110, 2),
-            dura: field(0x114, 4),
-            max_dura: field(0x118, 4),
-            socket1: field(0x11C, 2),
-            socket2: field(0x11E, 2),
-            enchant: field(0x120, 8),
-            legendary_mark: field(0x128, 4),
-            legendary: field(0x130, 8),
-            effect: field(0x138, 2),
+            uid: field(0xC0, 8),
+            type_id: field(0xC8, 8),
+            plus: field(0xD0, 2),
+            dura: field(0xD4, 4),
+            max_dura: field(0xD8, 4),
+            socket1: field(0xDC, 2),
+            socket2: field(0xDE, 2),
+            enchant: field(0xE0, 8),
+            legendary_mark: field(0xE8, 4),
+            legendary: field(0xF0, 8),
+            effect: field(0xF8, 2),
         });
         let mut places = odd.worn.expect("the newest build has worn places");
         for (index, place) in places.iter_mut().enumerate() {

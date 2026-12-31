@@ -7,6 +7,7 @@ repository.workspace = true
 default-run = "ccomem-reader"
 
 [dependencies]
+ccomem-core = { path = "../core" }
 ccomem-win-read = { path = "../win-read" }
 
 # For the stand-in game below, and for tests: one counts the handles and the threads of its
@@ -25,6 +26,10 @@ features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ]
+
+# With the made-up game clients that tests look at.
+[dev-dependencies]
+ccomem-core = { path = "../core", features = ["testkit"] }
 
 # Writes the manifest of the program when it is built. Nothing of it is in the program.
 [build-dependencies]

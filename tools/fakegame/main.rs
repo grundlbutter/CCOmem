@@ -8,6 +8,7 @@
 //!
 //! ```text
 //! alloc <bytes>                 makes a block that can be read and written; answers its address
+//! place <offset> <bytes>        makes such a block that far from its own program image
 //! write <address> <bytes>       puts bytes into blocks it made
 //! protect <address> none|read   makes the block at that address unreadable, or read-only
 //! refuse <rights>               makes Windows refuse these rights to whoever opens it from now on
@@ -15,7 +16,10 @@
 //! quit                          ends it
 //! ```
 //!
-//! An address, the rights and the bytes to write are hexadecimal without a prefix. A count
+//! `place` is for what a game keeps inside its program image: a test finds it by its distance
+//! from the image's start. The offset is a multiple of 10000.
+//!
+//! An address, an offset, the rights and the bytes to write are hexadecimal without a prefix. A count
 //! of bytes is decimal. An answer is the address asked for, or `ok`, or `err` and one word.
 //!
 //! It does nothing else. It opens no file and has no network code. It ends when its
@@ -34,6 +38,9 @@ use std::io::{self, BufRead, Write};
 
 /// A block is made of whole pages of this size.
 const PAGE: usize = 4096;
+
+/// A block starts at a multiple of this.
+const START: usize = 0x1_0000;
 
 /// No test needs a block larger than this.
 const MAX_BLOCK: usize = 64 << 20;
@@ -63,6 +70,7 @@ fn main() {
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Alloc(usize),
+    Place(usize, usize),
     Write(usize, Vec<u8>),
     Protect(usize, Protect),
     Refuse(u32),
@@ -91,6 +99,9 @@ impl Command {
         let mut words = line.split(' ');
         let command = match (words.next()?, words.next(), words.next()) {
             ("alloc", Some(bytes), None) => Command::Alloc(bytes.parse().ok()?),
+            ("place", Some(offset), Some(bytes)) => {
+                Command::Place(hex(offset)?, bytes.parse().ok()?)
+            }
             ("write", Some(address), Some(bytes)) => Command::Write(hex(address)?, unhex(bytes)?),
             ("protect", Some(address), Some("none")) => {
                 Command::Protect(hex(address)?, Protect::None)
@@ -145,6 +156,7 @@ impl Blocks {
     fn run(&mut self, command: &Command) -> Result<Answer, &'static str> {
         match command {
             Command::Alloc(bytes) => self.alloc(*bytes),
+            Command::Place(offset, bytes) => self.place(*offset, *bytes),
             Command::Write(address, bytes) => self.write(*address, bytes),
             Command::Protect(address, protect) => self.protect(*address, *protect),
             Command::Refuse(rights) => os::refuse(*rights).map(|()| Answer::Done),
@@ -154,10 +166,7 @@ impl Blocks {
     }
 
     fn alloc(&mut self, bytes: usize) -> Result<Answer, &'static str> {
-        if bytes == 0 || bytes > MAX_BLOCK {
-            return Err("bad-size");
-        }
-        let size = bytes.div_ceil(PAGE) * PAGE;
+        let size = block_size(bytes)?;
         // Right after the block before it when Windows allows, so that a test can ask for
         // two blocks that touch. Windows allows it when that address is free and a place
         // where a block may start (a multiple of 64 KiB).
@@ -165,12 +174,28 @@ impl Blocks {
         let base = os::alloc(after_last, size)
             .or_else(|| os::alloc(0, size))
             .ok_or("windows")?;
+        Ok(self.keep(base, size))
+    }
+
+    /// A block at exactly this distance from the program image. Windows refuses it when
+    /// something lies there already.
+    fn place(&mut self, offset: usize, bytes: usize) -> Result<Answer, &'static str> {
+        let size = block_size(bytes)?;
+        let at = os::image().checked_add(offset).ok_or("bad-address")?;
+        if !offset.is_multiple_of(START) {
+            return Err("bad-address");
+        }
+        let base = os::alloc(at, size).ok_or("windows")?;
+        Ok(self.keep(base, size))
+    }
+
+    fn keep(&mut self, base: usize, size: usize) -> Answer {
         self.0.push(Block {
             base,
             size,
             protect: Protect::ReadWrite,
         });
-        Ok(Answer::Address(base))
+        Answer::Address(base)
     }
 
     fn write(&self, address: usize, bytes: &[u8]) -> Result<Answer, &'static str> {
@@ -215,6 +240,14 @@ impl Blocks {
                 return true;
             }
         }
+    }
+}
+
+/// The size of a block that holds so many bytes: whole pages.
+fn block_size(bytes: usize) -> Result<usize, &'static str> {
+    match bytes {
+        1..=MAX_BLOCK => Ok(bytes.div_ceil(PAGE) * PAGE),
+        _ => Err("bad-size"),
     }
 }
 
@@ -393,6 +426,10 @@ mod tests {
     fn a_line_is_a_command() {
         assert_eq!(Command::parse("alloc 4096"), Some(Command::Alloc(4096)));
         assert_eq!(
+            Command::parse("place c90000 4096"),
+            Some(Command::Place(0xc90000, 4096))
+        );
+        assert_eq!(
             Command::parse("write 1f000 00ff7A"),
             Some(Command::Write(0x1f000, vec![0x00, 0xff, 0x7a]))
         );
@@ -418,6 +455,8 @@ mod tests {
             "alloc 1 2",
             "alloc  1",
             "ALLOC 1",
+            "place c90000",
+            "place c90000 x",
             "write 1f000",
             "write 1f000 ",
             "write 1f000 abc",
@@ -467,6 +506,9 @@ mod tests {
         let mut blocks = Blocks::default();
         assert_eq!(blocks.alloc(0), Err("bad-size"));
         assert_eq!(blocks.alloc(MAX_BLOCK + 1), Err("bad-size"));
+        assert_eq!(blocks.place(START, 0), Err("bad-size"));
+        assert_eq!(blocks.place(START + PAGE, 1), Err("bad-address"));
+        assert_eq!(blocks.place(usize::MAX, 1), Err("bad-address"));
         assert!(blocks.0.is_empty());
     }
 }

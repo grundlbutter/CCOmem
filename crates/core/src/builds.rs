@@ -4,8 +4,8 @@
 //!
 //! The game is updated from time to time. Each update is a new build, and a
 //! build may keep the same things at other places. This file holds those
-//! places for every build CCOmem knows, in one table. Nothing here reads
-//! memory: it is constants and two lookups.
+//! places for every build CCOmem knows, in one table. Next to it is what tells
+//! the build of a client: the header of its program image ([`image_header`]).
 //!
 //! On a build that is not in the table, CCOmem reads no record and does not
 //! guess. There is no "nearest build".
@@ -20,9 +20,19 @@
 //!   counts bytes from the record's first byte.
 //! - **Sizes**, in bytes. A number is stored low byte first.
 
+use crate::hero::Located;
+use crate::source::{number_at, Cost, Source};
+
 /// Rises whenever the table changes. A site is told this number with every
 /// batch, so it knows which table the batch was read with.
-pub const SERIAL: u64 = 1;
+pub const SERIAL: u64 = 2;
+
+/// The most bytes of a record that are ever looked at, counted from its first
+/// byte. A field that ends past this is not read, whatever the table says.
+pub const RECORD_SPAN: u32 = 0x2000;
+
+/// The same for the record of an item.
+pub const ITEM_SPAN: u32 = 0x100;
 
 /// Where the game's program image starts in the game's memory. The same on
 /// every build so far.
@@ -71,12 +81,23 @@ pub struct Field {
 
 impl Field {
     /// Where to read this field: its offset in the record and its length.
-    /// `None` for a guess, so that a guessed place is never read.
+    /// `None` for a guess, so that a guessed place is never read, and for a
+    /// field that ends past [`RECORD_SPAN`].
     pub fn span(&self) -> Option<(u64, usize)> {
+        if !self.ends_within(RECORD_SPAN) {
+            return None;
+        }
         match self.grade {
             Grade::Checked | Grade::Likely => Some((u64::from(self.offset), self.size as usize)),
             Grade::Guess => None,
         }
+    }
+
+    /// Whether the field ends within the first `most` bytes of its record.
+    pub fn ends_within(&self, most: u32) -> bool {
+        self.offset
+            .checked_add(self.size)
+            .is_some_and(|end| end <= most)
     }
 }
 
@@ -146,11 +167,30 @@ pub struct ItemFields {
     pub effect: Field,
 }
 
+/// The map the own character stands on. The game keeps it in one object of
+/// its program image. That object is always there, also while no map is
+/// loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapFields {
+    /// Image offset of the object's first byte.
+    pub object: u32,
+    /// What tells the object: its first eight bytes hold the address
+    /// `IMAGE_BASE + tell`.
+    pub tell: u32,
+    /// The id of the map, a number, counted from the object's first byte.
+    /// 0 while no map is loaded.
+    pub id: Field,
+}
+
 /// Everything the table knows about one build of the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Build {
     /// The game's own number for this build, as text.
     pub name: &'static str,
+    /// The time stamp and the size of image in the header of the build's
+    /// program file. `None` where nobody has measured them: such a build is
+    /// never taken for known in the ordinary way ([`known`]).
+    pub image: Option<(u32, u32)>,
     /// What tells this build: the first eight bytes of the own character's
     /// record hold an address in the program image, `IMAGE_BASE + tell`.
     pub tell: u32,
@@ -164,6 +204,8 @@ pub struct Build {
     pub self_ptrs: &'static [u32],
     /// The character's id, name, level and silver.
     pub character: CharacterFields,
+    /// The map the character stands on.
+    pub map: MapFields,
     /// The bag. `None` where it is not known on this build: it is not read.
     pub bag: Option<BagFields>,
     /// An item's record. `None` where it is not known on this build: then
@@ -188,6 +230,15 @@ const fn likely(offset: u32, size: u32) -> Field {
         offset,
         size,
         grade: Grade::Likely,
+    }
+}
+
+/// The map object at `object`, with the map's id `id` bytes into it.
+const fn map(object: u32, tell: u32, id: u32) -> MapFields {
+    MapFields {
+        object,
+        tell,
+        id: likely(id, 4),
     }
 }
 
@@ -258,6 +309,7 @@ const fn worn(at: u32, grade: Grade) -> Option<[Field; 8]> {
 static BUILDS: [Build; 8] = [
     Build {
         name: "1108",
+        image: Some((0x6B28_BC6D, 0x28C_C000)),
         tell: 0x9BCB08,
         root: 0xCA3C28,
         self_ptrs: &[0x08, 0xB30],
@@ -267,12 +319,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: likely(0xBC0, 4),
         },
+        map: map(0xC9F3D0, 0x9BE668, 0x250),
         bag: bag(0xCB8),
         item: item(0x9BD520),
         worn: worn(0xD18, Grade::Likely),
     },
     Build {
         name: "1106",
+        image: None,
         tell: 0x9BBAF8,
         root: 0xCA2F68,
         self_ptrs: &[0x08, 0xB30],
@@ -282,12 +336,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: likely(0xBC0, 4),
         },
+        map: map(0xC9E7D0, 0x9BD6B8, 0x250),
         bag: bag(0xCB8),
         item: item(0x9BC530),
         worn: worn(0xD18, Grade::Likely),
     },
     Build {
         name: "1105",
+        image: None,
         tell: 0x9A9338,
         root: 0xC82528,
         self_ptrs: &[0x08, 0xB30],
@@ -297,12 +353,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: likely(0xBE8, 4),
         },
+        map: map(0xC7DD90, 0x9AAE98, 0x250),
         bag: bag(0xCE0),
         item: item(0x9A9D50),
         worn: worn(0xD40, Grade::Likely),
     },
     Build {
         name: "1103",
+        image: None,
         tell: 0x98F728,
         root: 0xC65DE8,
         self_ptrs: &[0x08, 0xB30],
@@ -312,12 +370,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: likely(0xBE0, 4),
         },
+        map: map(0xC616D0, 0x9912E8, 0x250),
         bag: bag(0xCD8),
         item: item(0x990160),
         worn: worn(0xD38, Grade::Likely),
     },
     Build {
         name: "1101",
+        image: None,
         tell: 0x98F568,
         root: 0xC65718,
         self_ptrs: &[0x08, 0xB30],
@@ -327,12 +387,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: likely(0xC08, 4),
         },
+        map: map(0xC61010, 0x991068, 0x250),
         bag: bag(0xD00),
         item: item(0x98FF30),
         worn: worn(0xD60, Grade::Likely),
     },
     Build {
         name: "1098",
+        image: None,
         tell: 0x9672B8,
         root: 0xC0F9D8,
         self_ptrs: &[0x08, 0xB30],
@@ -342,12 +404,14 @@ static BUILDS: [Build; 8] = [
             level: likely(0x7E8, 4),
             silver: checked(0xBE8, 4),
         },
+        map: map(0xC0B310, 0x968D48, 0x230),
         bag: bag(0xCE0),
         item: item(0x967C08),
         worn: worn(0xD40, Grade::Likely),
     },
     Build {
         name: "1086",
+        image: None,
         tell: 0x6776D8,
         root: 0x74FFB0,
         self_ptrs: &[0x08, 0x270, 0x9F8],
@@ -357,12 +421,14 @@ static BUILDS: [Build; 8] = [
             level: checked(0x6F8, 4),
             silver: likely(0xA90, 4),
         },
+        map: map(0x74CC10, 0x675360, 0x200),
         bag: bag(0xB88),
         item: item(0x677978),
         worn: worn(0xBE8, Grade::Guess),
     },
     Build {
         name: "1083",
+        image: None,
         tell: 0x61BD18,
         root: 0x6F2770,
         self_ptrs: &[0x08, 0x270, 0x9F8],
@@ -372,6 +438,7 @@ static BUILDS: [Build; 8] = [
             level: checked(0x6F8, 4),
             silver: likely(0xAD0, 4),
         },
+        map: map(0x6EF3D0, 0x619998, 0x200),
         bag: None,
         item: None,
         worn: None,
@@ -390,13 +457,75 @@ pub fn by_tell(tell: u64) -> Option<&'static Build> {
     BUILDS.iter().find(|build| u64::from(build.tell) == tell)
 }
 
+/// The build whose program file has this time stamp and this size of image.
+/// `None` when the table has no such line. A build whose numbers nobody has
+/// measured is never found.
+pub fn by_image(header: (u32, u32)) -> Option<&'static Build> {
+    BUILDS.iter().find(|build| build.image == Some(header))
+}
+
+/// Which game clients are taken for known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// The real game: the program file's header and the record must both
+    /// match one line of the table.
+    Ordinary,
+    /// A stand-in game that a test started. Its program file is not the
+    /// game's, so its header is not asked for. The record must match.
+    StandIn,
+}
+
+/// Whether the build of a client is known. `located` is its record: that it
+/// starts as a record of its build does was checked when it was found.
+/// `header` is what [`image_header`] read.
+pub fn known(located: &Located, header: Option<(u32, u32)>, way: Way) -> bool {
+    match way {
+        Way::Ordinary => header.is_some() && located.build.image == header,
+        Way::StandIn => true,
+    }
+}
+
+/// The most [`image_header`] asks of a source: four numbers of four bytes.
+pub const IMAGE_HEADER_MOST: Cost = Cost {
+    reads: 4,
+    bytes: 16,
+};
+
+/// Where a program image holds the place of its header proper.
+const HEADER_PLACE: u64 = 0x3C;
+
+/// The header proper starts below this. Every program's does.
+const HEADER_BELOW: u32 = 0x1000;
+
+/// The four bytes that the header proper starts with.
+const SIGNATURE: u32 = u32::from_le_bytes(*b"PE\0\0");
+
+/// The time stamp and the size of image that a client's program image has in
+/// its header. The two together tell one build of the game from another.
+///
+/// Each number is read alone: where the header proper starts, its signature,
+/// then the two. `None` when one could not be read, when the header would
+/// start at 0x1000 or later, or when it has another signature.
+pub fn image_header(source: &dyn Source) -> Option<(u32, u32)> {
+    let number = |at: u64| {
+        let bytes = source.read(source.image_base().checked_add(at)?, 4)?;
+        u32::try_from(number_at(&bytes, 0, 4)?).ok()
+    };
+    let start = u64::from(number(HEADER_PLACE).filter(|start| *start < HEADER_BELOW)?);
+    if number(start)? != SIGNATURE {
+        return None;
+    }
+    Some((number(start + 0x08)?, number(start + 0x50)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::testkit::{FakeSource, World};
     use std::collections::BTreeSet;
 
     /// No field of a record may start or end past this many bytes into it.
-    const RECORD_LIMIT: u32 = 0x2000;
+    const RECORD_LIMIT: u32 = RECORD_SPAN;
     /// The only sizes a field may have: a number of 1, 2, 4 or 8 bytes, or
     /// the 32 bytes of a name.
     const SIZES: [u32; 5] = [1, 2, 4, 8, 32];
@@ -486,6 +615,7 @@ mod tests {
     /// Every field of both records on this build.
     fn fields(build: &Build) -> Vec<(String, Field)> {
         let mut out = character_record(build);
+        out.push(("map.id".to_string(), build.map.id));
         out.extend(item_record(build));
         out
     }
@@ -537,10 +667,12 @@ mod tests {
         for build in all() {
             let Build {
                 name,
+                image,
                 tell,
                 root,
                 self_ptrs,
                 character: _,
+                map,
                 bag,
                 item,
                 worn,
@@ -557,6 +689,10 @@ mod tests {
                 print.number(u64::from(known));
             }
             print.number(item.map_or(0, |item| u64::from(item.tell)));
+            let (stamp, size) = image.unwrap_or_default();
+            for number in [stamp, size, map.object, map.tell] {
+                print.number(u64::from(number));
+            }
             for (_, field) in fields(build) {
                 print.number(u64::from(field.offset));
                 print.number(u64::from(field.size));
@@ -574,7 +710,49 @@ mod tests {
     /// table's fingerprint at that serial. A change to the table changes the
     /// fingerprint. The test below then fails until `SERIAL` is raised and a
     /// line for it is added here. Lines are only ever added.
-    const SERIALS: [(u64, u64); 1] = [(1, 0xE71E_94DF_1ECA_E0A6)];
+    const SERIALS: [(u64, u64); 2] = [(1, 0xE71E_94DF_1ECA_E0A6), (2, 0x8F02_5228_A79E_739B)];
+
+    #[test]
+    fn a_header_is_read_in_four_numbers() {
+        let world = World::new(&all()[0]);
+        let source = world.source();
+        assert_eq!(image_header(&source), Some((0x6B28_BC6D, 0x28C_C000)));
+        assert_eq!(source.cost(), IMAGE_HEADER_MOST);
+        let at = |offset: u64| IMAGE_BASE + offset;
+        let changed = |at: u64, bytes: &[u8]| {
+            let mut source = world.source();
+            source.put(at, bytes);
+            (image_header(&source), source.cost().reads)
+        };
+        // The header proper starts below 0x1000.
+        assert_eq!(changed(at(0x3C), &0x1000_u32.to_le_bytes()), (None, 1));
+        assert_eq!(changed(at(0x3C), &[0xFF; 4]), (None, 1));
+        let mut source = world.source();
+        source.put(at(0x3C), &0xFFF_u32.to_le_bytes());
+        source.put(at(0xFFF), b"PE\0\0");
+        source.put(at(0xFFF + 0x08), &7_u32.to_le_bytes());
+        source.put(at(0xFFF + 0x50), &9_u32.to_le_bytes());
+        assert_eq!(image_header(&source), Some((7, 9)));
+        // Another signature.
+        assert_eq!(changed(at(0x81), b"X"), (None, 2));
+        // A part that cannot be read, and an image at the last address.
+        for part in [0x3C, 0x80, 0x88, 0xD0] {
+            let mut source = world.source();
+            source.cut(at(part), 1);
+            assert_eq!(image_header(&source), None);
+        }
+        assert_eq!(image_header(&FakeSource::new(u64::MAX)), None);
+    }
+
+    #[test]
+    fn only_a_measured_build_is_found_by_image() {
+        let measured: Vec<_> = table().iter().filter_map(|build| build.image).collect();
+        assert_eq!(measured, [(0x6B28_BC6D, 0x28C_C000)]);
+        assert_eq!(by_image(measured[0]).map(|build| build.name), Some("1108"));
+        for other in [(0, 0), (measured[0].0, 0), (0, measured[0].1)] {
+            assert_eq!(by_image(other), None);
+        }
+    }
 
     #[test]
     fn a_changed_table_needs_a_new_serial() {
@@ -627,6 +805,7 @@ mod tests {
         for build in table() {
             assert!(tells.insert(build.tell), "build {}", build.name);
             assert!(roots.insert(build.root), "build {}", build.name);
+            assert!(tells.insert(build.map.tell), "build {}'s map", build.name);
             if let Some(item) = build.item {
                 assert!(tells.insert(item.tell), "build {}'s item", build.name);
             }
@@ -636,7 +815,7 @@ mod tests {
     #[test]
     fn image_offsets_lie_in_the_image() {
         for build in table() {
-            let mut offsets = vec![build.tell, build.root];
+            let mut offsets = vec![build.tell, build.root, build.map.tell, build.map.object];
             offsets.extend(build.item.map(|item| item.tell));
             for offset in offsets {
                 // The image keeps an address at a multiple of eight bytes.

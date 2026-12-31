@@ -86,6 +86,12 @@ impl StandIn {
         self.address(&format!("alloc {bytes}"))
     }
 
+    /// A new block that starts exactly `offset` bytes from the start of the stand-in's own
+    /// program image. The offset is a multiple of 64 KiB.
+    pub fn place(&mut self, offset: u64, bytes: usize) -> u64 {
+        self.address(&format!("place {offset:x} {bytes}"))
+    }
+
     /// Two new blocks of the same size, the second starting where the first ends.
     pub fn alloc_touching(&mut self, bytes: usize) -> (u64, u64) {
         assert_eq!(bytes % STEP, 0, "blocks that touch are multiples of 64 KiB");
