@@ -289,7 +289,10 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     }
 
     // As the person. A failure here is said, and the install stands.
-    let mut said = vec![say::NOTHING_SENT_YET];
+    let mut said = vec![say::SENT_WHILE_LINKED];
+    if chosen.home_assistant {
+        said.push(say::SENT_TO_HOME_ASSISTANT);
+    }
     if status == Status::NoEntry {
         said.push(status.sentence());
     }

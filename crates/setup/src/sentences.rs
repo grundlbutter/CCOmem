@@ -78,10 +78,18 @@ pub const NOTHING_INSTALLED: &str = "Nothing was installed.";
 /// The large line of the last window of an install.
 pub const INSTALLED: &str = "CCOmem is installed.";
 
-/// The sentence under it.
-pub const NOTHING_SENT_YET: &str =
-    "Nothing is sent until you link this PC and say yes for a character. You can unlink and \
-     delete your data at any time, in your account on the site.";
+/// What stands under it. Setup does not look into the person's own files, so this has to be
+/// true for a person who is new to CCOmem and for one whose link from before still stands.
+pub const SENT_WHILE_LINKED: &str =
+    "CCOmem sends to the site only while this PC is linked, and only the characters you said \
+     yes to. If this PC was linked before, or Home Assistant was set up before, that goes on \
+     whenever CCOmem runs. You can unlink and delete your data at any time, in your account on \
+     the site.";
+
+/// Added to it for a person who ticked the box for Home Assistant.
+pub const SENT_TO_HOME_ASSISTANT: &str =
+    "Once you have set up Home Assistant, it gets the names, levels and silver of all your \
+     characters, who is online, and your totals. That needs no link and no yes for a character.";
 
 /// The button of the last window that starts the linking of this PC.
 pub const LINK_NOW_BUTTON: &str = "Link this PC now";
@@ -93,7 +101,7 @@ pub const CLOSE_BUTTON: &str = "Close";
 /// their settings. The install itself stands.
 pub const CHOICES_NOT_KEPT: &str =
     "Your choices could not be saved on this PC. CCOmem shows you the notice again before it \
-     sends anything.";
+     sends anything, unless you agreed to it before.";
 
 /// Added in the last window of an install when CCOmem could not be made to start when the
 /// person signs in. The install itself stands.
@@ -514,7 +522,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 49] = [
+    const OF_THE_WINDOWS: [(&str, &str); 50] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -539,16 +547,24 @@ mod tests {
         (NOTHING_INSTALLED, "Nothing was installed."),
         (INSTALLED, "CCOmem is installed."),
         (
-            NOTHING_SENT_YET,
-            "Nothing is sent until you link this PC and say yes for a character. You can \
-             unlink and delete your data at any time, in your account on the site.",
+            SENT_WHILE_LINKED,
+            "CCOmem sends to the site only while this PC is linked, and only the characters you \
+             said yes to. If this PC was linked before, or Home Assistant was set up before, \
+             that goes on whenever CCOmem runs. You can unlink and delete your data at any time, \
+             in your account on the site.",
+        ),
+        (
+            SENT_TO_HOME_ASSISTANT,
+            "Once you have set up Home Assistant, it gets the names, levels and silver of all \
+             your characters, who is online, and your totals. That needs no link and no yes for \
+             a character.",
         ),
         (LINK_NOW_BUTTON, "Link this PC now"),
         (CLOSE_BUTTON, "Close"),
         (
             CHOICES_NOT_KEPT,
             "Your choices could not be saved on this PC. CCOmem shows you the notice again \
-             before it sends anything.",
+             before it sends anything, unless you agreed to it before.",
         ),
         (
             SIGN_IN_NOT_SET,

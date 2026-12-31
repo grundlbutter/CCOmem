@@ -447,7 +447,7 @@ fn an_install_that_starts_with_windows() {
             kept_answer(false, SITE),
             kept_start("windows"),
             sign_in(Some(SIGN_IN_COMMAND)),
-            installed(&[say::NOTHING_SENT_YET]),
+            installed(&[say::SENT_WHILE_LINKED, say::SENT_TO_HOME_ASSISTANT]),
             in_a_console("link"),
             in_a_console("ha setup"),
             app_started(),
@@ -490,7 +490,7 @@ fn an_install_that_starts_when_asked() {
                 kept_answer(false, SITE),
                 kept_start("ask"),
                 sign_in(None),
-                installed(&[say::NOTHING_SENT_YET]),
+                installed(&[say::SENT_WHILE_LINKED]),
                 in_a_console("link"),
             ]
         );
@@ -519,7 +519,9 @@ fn closing_the_last_window_links_nothing() {
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        let mut last = vec![installed(&[say::NOTHING_SENT_YET])];
+        let mut said = vec![say::SENT_WHILE_LINKED];
+        said.extend(home_assistant.then_some(say::SENT_TO_HOME_ASSISTANT));
+        let mut last = vec![installed(&said)];
         last.extend(home_assistant.then(|| in_a_console("ha setup")));
         last.push(app_started());
         assert_eq!(calls[7..], last);
@@ -757,7 +759,7 @@ fn a_missing_entry_goes_on() {
             kept_answer(false, SITE),
             kept_start("windows"),
             sign_in(Some(SIGN_IN_COMMAND)),
-            installed(&[say::NOTHING_SENT_YET, Status::NoEntry.sentence()]),
+            installed(&[say::SENT_WHILE_LINKED, Status::NoEntry.sentence()]),
             in_a_console("link"),
             app_started(),
         ]
@@ -814,7 +816,8 @@ fn with_the_rights_no_program_is_started() {
 
         assert_eq!(status, Status::Done);
         let mut said = vec![
-            say::NOTHING_SENT_YET,
+            say::SENT_WHILE_LINKED,
+            say::SENT_TO_HOME_ASSISTANT,
             say::APP_NOT_STARTED_WITH_RIGHTS,
             say::HOME_ASSISTANT_YOURSELF,
         ];
@@ -892,7 +895,7 @@ fn what_could_not_be_kept_is_said() {
     no_store.store.fail_writes(true);
     let (status, calls) = no_store.install();
     assert_eq!(status, Status::Done);
-    let window = installed(&[say::NOTHING_SENT_YET, say::CHOICES_NOT_KEPT]);
+    let window = installed(&[say::SENT_WHILE_LINKED, say::CHOICES_NOT_KEPT]);
     assert_eq!(calls[7], window);
     assert_eq!(calls[8..], [in_a_console("link"), app_started()]);
 
@@ -910,7 +913,7 @@ fn what_could_not_be_kept_is_said() {
         };
         let (status, calls) = no_entry.install();
         assert_eq!(status, Status::Done);
-        assert_eq!(calls[7], installed(&[say::NOTHING_SENT_YET, sentence]));
+        assert_eq!(calls[7], installed(&[say::SENT_WHILE_LINKED, sentence]));
     }
 }
 
