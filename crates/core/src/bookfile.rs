@@ -38,8 +38,8 @@
 
 use crate::book::{
     possible_name, Amount, Bag, Book, Character, ComposeBank, Item, Piece, TreasureBank, Warehouse,
-    Worn, MAX_BAG, MAX_CHARACTERS, MAX_NAME, MAX_NUMBER, MAX_WAREHOUSES, MAX_WAREHOUSE_ITEMS,
-    WORN_PLACES,
+    Worn, MAX_BAG, MAX_CHARACTERS, MAX_NAME, MAX_NUMBER, MAX_STORED_ITEMS, MAX_WAREHOUSES,
+    MAX_WAREHOUSE_ITEMS, WORN_PLACES,
 };
 use crate::kinds::COMPOSE_CATEGORIES;
 
@@ -50,19 +50,20 @@ pub const MAGIC: [u8; 8] = *b"CCOMbook";
 /// categories, needs another one.
 pub const VERSION: u8 = 1;
 
-/// The size of the largest file that [`to_bytes`] can give, and that
-/// [`from_bytes`] looks at. It would need 64 characters with 16 full
-/// warehouses each, and the largest number in every place. A book of a real
-/// person is much smaller: 64 characters that each have 8 full warehouses of
-/// 80 items stay under 2 MiB.
-pub const MAX_FILE: usize = MAGIC.len() + 1 + 1 + MAX_CHARACTERS * CHARACTER + 4;
+/// No file of [`to_bytes`] is larger, and [`from_bytes`] looks at no larger
+/// one. It is less than 2 MiB. This is the size of 64 characters with
+/// everything that a book can hold of them, and the largest number in every
+/// place.
+pub const MAX_FILE: usize =
+    MAGIC.len() + 1 + 1 + MAX_CHARACTERS * CHARACTER + MAX_STORED_ITEMS * ITEM + 4;
 
 /// The most bytes of a number, and of one that fits into 32 bits.
 const NUMBER: usize = 8;
 const SMALL: usize = 5;
 const ITEM: usize = 9 * NUMBER;
-/// A map id, two times, a capacity, a length and the items.
-const WAREHOUSE: usize = 2 * SMALL + 2 * NUMBER + 2 + MAX_WAREHOUSE_ITEMS * ITEM;
+/// A map id, two times, a capacity and a length. The items are counted for
+/// all warehouses together.
+const WAREHOUSE: usize = 2 * SMALL + 2 * NUMBER + 2;
 /// The parts of a character in the order in which they are written.
 const CHARACTER: usize = NUMBER
     + (2 + 4 * MAX_NAME)
@@ -134,7 +135,7 @@ pub fn from_bytes(bytes: &[u8]) -> Option<Book> {
         last = character.uid;
         book.characters.insert(last, character);
     }
-    input.0.is_empty().then_some(book)
+    (input.0.is_empty() && book.stored_items() <= MAX_STORED_ITEMS).then_some(book)
 }
 
 struct Writer(Vec<u8>);
@@ -461,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn what_must_not_outlast_a_restart_is_not_written() {
+    fn what_a_restart_ends_is_not_written() {
         let mut book = two_characters();
         let plain = to_bytes(&book);
         // The skip list, a waiting first look, the open warehouse, the
@@ -746,8 +747,8 @@ mod tests {
             enchant: 255,
             ..record(1)
         };
-        let bytes = to_bytes(&full_book(8, 80, usual, "Charlie"));
-        assert!(bytes.len() < 2 * 1024 * 1024, "{}", bytes.len());
+        let bytes = to_bytes(&full_book(5, 60, usual, "Charlie"));
+        assert!(bytes.len() < 1024 * 1024, "{}", bytes.len());
         good(&bytes);
 
         // The largest number in every place, and the longest name.
@@ -765,8 +766,9 @@ mod tests {
         };
         let name = "\u{1F600}".repeat(MAX_NAME);
         let bytes = to_bytes(&full_book(16, 200, largest, &name));
-        assert_eq!(bytes.len(), MAX_FILE);
-        assert_eq!(MAX_FILE, 15_137_038);
+        assert!(bytes.len() <= MAX_FILE, "{}", bytes.len());
+        assert!(bytes.len() > MAX_FILE / 10 * 9, "{}", bytes.len());
+        const { assert!(MAX_FILE < 2 * 1024 * 1024) };
         good(&bytes);
         assert_eq!(from_bytes(&vec![0; MAX_FILE + 1]), None);
     }

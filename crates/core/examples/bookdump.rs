@@ -28,7 +28,7 @@
 //! |---|---|
 //! | `at <n>` | sets the time of the steps after it, 0 at the start |
 //! | `client <n>` | the looks after it are at this game client, 0 at the start |
-//! | `bag -` or `bag <item> ...` | what the looks after it find in the bag, `-` at the start; a `?` is a place that could not be read |
+//! | `bag -` or `bag <item> ...` | what the looks after it find in the bag, `-` at the start; a `?` stands for an item that nobody could read |
 //! | `worn -` or `worn` and 8 places | the same for the worn pieces: each is an item, `.` for an empty place, or `?` |
 //! | `look <uid> <level> <silver or -> <map or -> <name>` | a look; the name is the rest of the line |
 //! | `for <uid>` | the events after it are of this character; a look does the same |
@@ -310,8 +310,10 @@ mod tests {
         let steps = "
             client 4
             bag 31:480031 ?
-            worn 5:900 ? . . . . . .
+            worn 5:900 . . . . . . .
             look 7 20 - - Bravo the Second
+            look 7 20 - - Bravo the Second
+            worn ? 6:901 . . . . . .
             look 7 20 - - Bravo the Second
             backlog
             gold 1
@@ -340,6 +342,7 @@ mod tests {
         for part in [
             r#""name":"Bravo the Second""#,
             r#""pieces":[{"uid":5,"type":900,"#,
+            r#"{"uid":6,"type":901,"#,
             r#""warehouse_gold":{"ts":0,"amount":81000}"#,
             r#""items":[{"uid":8,"type":480008,"plus":0,"dura":0,"max_dura":0,"socket1":0,"socket2":0,"enchant":0,"legendary":0,"slot":0}]},"warehouse_gold""#,
             r#""meteors":5,"#,
@@ -353,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_that_is_no_step_is_named_by_its_number() {
+    fn a_wrong_line_is_named_by_its_number() {
         for bad in [
             "jump",
             "at",

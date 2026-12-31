@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn bytes_in_a_number_field_of_a_record_read_as_0() {
+    fn bytes_in_a_number_field_read_as_0() {
         let one = nested(&[
             (1, Number(7)),
             (2, Number(9)),
@@ -1782,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn one_character_more_or_less_is_not_the_sentence() {
+    fn almost_the_sentence_is_not_it() {
         // Each of these has one name without "s" and numbers of one digit,
         // so that no character of it can be left out.
         let whole = [
@@ -2166,7 +2166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_that_is_not_protobuf_gives_nothing() {
+    fn what_is_not_protobuf_gives_nothing() {
         // Each of these is a good message with one byte too many or too few.
         let good = [
             (
@@ -2485,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_warehouse_payloads_never_panic() {
+    fn any_warehouse_payload_never_panics() {
         let with_events = storm(1102, 1_102);
         assert!((500..9_500).contains(&with_events), "{with_events}");
     }
@@ -2497,7 +2497,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_attribute_payloads_never_panic() {
+    fn any_attribute_payload_never_panics() {
         let with_events = storm(1017, 1_017);
         assert!((500..9_500).contains(&with_events), "{with_events}");
     }

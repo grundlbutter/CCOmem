@@ -91,10 +91,10 @@ use crate::kinds::{Event, ItemRec, Treasure, COMPOSE_CATEGORIES};
 mod carried;
 
 pub use carried::Seen;
-use carried::{FirstLook, Notes};
+use carried::{LastLook, Notes};
 
-/// The most characters that one book holds. When one more comes in, another
-/// one leaves.
+/// The most characters that one book holds. When one more comes, one without
+/// a warehouse or a bank leaves, or the new one stays out.
 pub const MAX_CHARACTERS: usize = 64;
 
 /// The longest name that a character can have, counted in `char`s.
@@ -107,6 +107,12 @@ pub const MAX_WAREHOUSES: usize = 16;
 /// The most items that the book keeps of one warehouse. A list that is
 /// longer is cut at its end.
 pub const MAX_WAREHOUSE_ITEMS: usize = 200;
+
+/// The most items that the book keeps of all warehouses of all characters
+/// together. When there are more, the warehouse whose list is the oldest
+/// leaves. So the book always fits into one answer of the local API, and its
+/// file stays small.
+pub const MAX_STORED_ITEMS: usize = 20_000;
 
 /// The most items that the book keeps of a bag. A longer one is cut at its
 /// end.
@@ -279,14 +285,15 @@ pub(crate) fn possible_name(name: &str) -> bool {
 /// Which warehouse a deposit or a withdrawal changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Open {
-    /// No list has come yet. Then it is the warehouse that the book already
-    /// has for the map that the character stands on.
+    /// No list has come yet, or messages were missed since. Then it is the
+    /// warehouse that the book already has for the map that the character
+    /// stands on.
     #[default]
     NoList,
     /// The warehouse of this map: its list came last.
     On(u32),
-    /// A list came that could not be filed under a map. The open warehouse
-    /// is not in the book.
+    /// A list came that could not be filed under a map, or that was not
+    /// believed. The open warehouse is not in the book.
     NotKept,
 }
 
@@ -633,8 +640,8 @@ pub struct Book {
     rev: u64,
     /// The ids of the characters to skip.
     skipped: BTreeSet<u64>,
-    /// Not content: the first look of each client that waits for a second.
-    first_looks: BTreeMap<u32, FirstLook>,
+    /// Not content: the last look at each game client.
+    last_looks: BTreeMap<u32, LastLook>,
 }
 
 impl Book {
@@ -662,7 +669,8 @@ impl Book {
 
     /// Puts down who a believed look showed: the id, the name and the level,
     /// at the time `now`. A character that is not in the book yet is let in,
-    /// and when the book is full another one leaves.
+    /// and when the book is full another one leaves, or the new one stays
+    /// out.
     ///
     /// Gives `true` when the content of the book changed. A look that shows
     /// what the book holds moves only the time [`Character::seen`]. An id or
@@ -680,8 +688,8 @@ impl Book {
             character.name = name.to_owned();
             character.level = level;
         } else {
-            if self.characters.len() >= MAX_CHARACTERS {
-                self.make_room();
+            if self.characters.len() >= MAX_CHARACTERS && !self.make_room() {
+                return false;
             }
             self.characters
                 .insert(uid, Character::new(uid, name, level, now));
@@ -692,18 +700,39 @@ impl Book {
 
     /// Lets one character leave. What a look shows comes back with the next
     /// look. A warehouse or a bank comes back only when the person opens it
-    /// again. So a character without one leaves first, and among equals the
-    /// one that was not seen for the longest time.
-    fn make_room(&mut self) {
-        let worth = |character: &Character| {
-            let stored = !character.warehouses.is_empty()
-                || character.treasure_bank.is_some()
-                || character.compose_bank.is_some();
-            (stored, character.seen)
+    /// again. So only a character without one leaves: the one that was not
+    /// seen for the longest time. Gives `false` when there is none.
+    fn make_room(&mut self) -> bool {
+        let bare = |character: &&Character| {
+            character.warehouses.is_empty()
+                && character.treasure_bank.is_none()
+                && character.compose_bank.is_none()
         };
-        let leaves = self.characters.values().min_by_key(|kept| worth(kept));
-        if let Some(uid) = leaves.map(Character::uid) {
-            self.characters.remove(&uid);
+        let bare = self.characters.values().filter(bare);
+        let leaves = bare.min_by_key(|kept| kept.seen).map(Character::uid);
+        leaves.is_some_and(|uid| self.characters.remove(&uid).is_some())
+    }
+
+    /// How many items the warehouses of all characters hold together.
+    pub(crate) fn stored_items(&self) -> usize {
+        let characters = self.characters.values();
+        let warehouses = characters.flat_map(|character| character.warehouses.values());
+        warehouses.map(|warehouse| warehouse.items.len()).sum()
+    }
+
+    /// Keeps to [`MAX_STORED_ITEMS`]: the oldest lists leave.
+    fn drop_oldest_lists(&mut self) {
+        while self.stored_items() > MAX_STORED_ITEMS {
+            let lists = self.characters.values().flat_map(|character| {
+                let warehouses = character.warehouses.iter();
+                warehouses.map(|(&map, kept)| (kept.listed, character.uid, map))
+            });
+            let Some((_, uid, map)) = lists.min() else {
+                return;
+            };
+            if let Some(character) = self.characters.get_mut(&uid) {
+                character.warehouses.remove(&map);
+            }
         }
     }
 
@@ -713,14 +742,14 @@ impl Book {
     /// that the character stands on, when the caller knows it. With `None` it
     /// is the map of the last good look. Only the messages of a warehouse
     /// need it, and 0 is no map. `backlog` says that
-    /// the message sat in the game's buffer before the reader started.
+    /// the message is older than the reader's own start.
     ///
     /// Gives `true` when the content of the book changed.
     ///
     /// A backlog message changes nothing. Events for a character that is not
     /// in the book change nothing either, and nothing of them is kept for
     /// later. An event with a number above [`MAX_NUMBER`] is not believed:
-    /// it changes nothing at all.
+    /// it changes no content.
     ///
     /// What the events do:
     ///
@@ -729,15 +758,17 @@ impl Book {
     ///   [`MAX_WAREHOUSE_ITEMS`] items are kept. With no map known the list
     ///   has no place, and it is not kept: this program does not send what
     ///   it cannot place. The open warehouse is then one that the book does
-    ///   not have, until the next list. A character has at most
-    ///   [`MAX_WAREHOUSES`] warehouses. When one more comes, the one whose
-    ///   list is the oldest leaves.
+    ///   not have, until the next list. The same holds for a list that is
+    ///   not believed. A character has at most [`MAX_WAREHOUSES`] warehouses,
+    ///   and all of them together hold at most [`MAX_STORED_ITEMS`] items.
+    ///   When there are more, the one whose list is the oldest leaves.
     /// - **A deposit** puts its item at the end of the open warehouse. An
     ///   item with the same id that is there already is taken out first. A
     ///   full warehouse takes no further item.
     /// - **A withdrawal** takes every item with its id out of the open
     ///   warehouse. When there is none, nothing changes, and no time moves.
-    /// - **While no list has come**, the open warehouse is the one that the
+    /// - **While no list has come**, or none since messages were missed, the
+    ///   open warehouse is the one that the
     ///   book already has for `map_id`. When it has none there, a deposit
     ///   or a withdrawal changes nothing: one item is not a list, so the
     ///   book starts no warehouse from it.
@@ -777,6 +808,11 @@ impl Book {
         let mut changed = false;
         for event in events {
             if !believable(event) {
+                if matches!(event, Event::WarehouseListed { .. }) {
+                    // Another warehouse is open now, and the book does not
+                    // have its list.
+                    character.open = Open::NotKept;
+                }
                 continue;
             }
             character.note(event, now);
@@ -785,6 +821,9 @@ impl Book {
                 changed = true;
             }
         }
+        if changed {
+            self.drop_oldest_lists();
+        }
         changed
     }
 
@@ -792,10 +831,16 @@ impl Book {
     /// may have ended unseen. So the Treasure Bank's menu no longer goes on:
     /// a bare count is dropped until the menu's first line comes again.
     ///
-    /// The open warehouse stays the open one. This changes no content.
+    /// Another warehouse may have been opened unseen as well. Until the next
+    /// list, a deposit or a withdrawal belongs to the warehouse on the map
+    /// that the character stands on, when the book has one there. This
+    /// changes no content.
     pub fn messages_missed(&mut self, uid: u64) {
         if let Some(character) = self.characters.get_mut(&uid) {
             character.in_bank_menu = false;
+            if let Open::On(_) = character.open {
+                character.open = Open::NoList;
+            }
         }
     }
 
@@ -806,14 +851,16 @@ impl Book {
     /// first look that waits for its second, and what the game said about the
     /// bag and the silver.
     ///
-    /// This changes no content. The sections of the character stay.
+    /// This changes no content. The sections of the character stay. When a
+    /// second client was left open with the same character, it is not
+    /// believed now either: see [`Book::look_from`].
     pub fn client_gone(&mut self, uid: u64) {
+        self.forget_client(uid);
         if let Some(character) = self.characters.get_mut(&uid) {
             character.open = Open::NoList;
             character.in_bank_menu = false;
-            character.notes = Notes::default();
+            character.notes.end_client();
         }
-        self.forget_first(uid);
     }
 }
 
@@ -1119,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_waits_for_a_character_that_is_not_in() {
+    fn nothing_waits_for_an_unknown_character() {
         let mut book = Book::new();
         for event in one_of_each() {
             assert!(!feed(&mut book, ALPHA, event, T, MAP_A));
@@ -1316,7 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn a_withdrawal_of_an_item_that_is_not_there() {
+    fn a_withdrawal_of_an_unknown_item() {
         let mut book = alpha();
         let items = [record(501, 4_410), record(502, 7_020)];
         feed(&mut book, ALPHA, list(Some(40), &items), T, MAP_A);
@@ -1658,7 +1705,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_list_yet_the_map_says_which_warehouse() {
+    fn with_no_list_yet_the_map_decides() {
         let mut book = alpha();
         let here = [record(501, 4_410), record(502, 7_020)];
         feed(&mut book, ALPHA, list(Some(40), &here), T, MAP_A);
@@ -1801,7 +1848,7 @@ mod tests {
     }
 
     #[test]
-    fn of_lists_as_old_as_each_other_the_smallest_map_leaves() {
+    fn of_equally_old_lists_which_one_leaves() {
         let mut book = alpha();
         let one = |uid: u64| list(Some(40), &[record(uid, 4_410)]);
         for map in (2_000..2_016_u32).rev() {
@@ -1987,7 +2034,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_count_needs_the_menu_line_before_it() {
+    fn a_bare_count_needs_the_menu_line() {
         let both = [count(METEORS, 451), count(DRAGONBALLS, 12)];
         let orders: [&[Event]; 6] = [
             // No dialog and no menu.
@@ -2045,7 +2092,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_stop_where_the_dialog_ends_or_a_new_one_begins() {
+    fn counts_stop_with_the_dialog() {
         for cut in [Event::DialogBegins, Event::DialogEnds] {
             let mut book = alpha();
             let heard = [
@@ -2233,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn missed_messages_leave_the_open_warehouse() {
+    fn missed_messages_close_the_warehouse() {
         let mut book = alpha();
         feed(
             &mut book,
@@ -2243,20 +2290,22 @@ mod tests {
             MAP_A,
         );
         book.messages_missed(ALPHA);
-        // The warehouse whose list came last is still the open one,
-        // wherever the character stands.
-        assert!(feed(
-            &mut book,
-            ALPHA,
-            deposit(record(502, 7_020)),
-            T + 1,
-            MAP_C
-        ));
+        // The list of the warehouse on the other map may have been missed.
+        let item = deposit(record(502, 7_020));
+        assert!(!feed(&mut book, ALPHA, item.clone(), T + 1, MAP_C));
+        assert_eq!(ids(&book, ALPHA, MAP_A), [501]);
+        // Where the book has a warehouse, the map says which one it is.
+        assert!(feed(&mut book, ALPHA, item.clone(), T + 2, MAP_A));
         assert_eq!(ids(&book, ALPHA, MAP_A), [501, 502]);
+
+        // A list that had no place still has none.
+        book.feed(ALPHA, &[list(Some(40), &[])], T + 3, None, false);
+        book.messages_missed(ALPHA);
+        assert!(!feed(&mut book, ALPHA, withdraw(501), T + 4, MAP_A));
     }
 
     #[test]
-    fn a_client_that_is_gone_leaves_no_menu_and_no_open_warehouse() {
+    fn what_a_client_that_is_gone_leaves() {
         let mut book = book_with(&[(ALPHA, "Alpha"), (BRAVO, "Bravo")]);
         for uid in [ALPHA, BRAVO] {
             feed(
@@ -2390,7 +2439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_category_that_the_game_does_not_have_is_dropped() {
+    fn an_unknown_category_is_dropped() {
         let mut book = alpha();
         let pairs = [(118, 7), (119, 99), (0, 5), (4_000_000_000, 1), (1_118, 3)];
         assert!(feed(&mut book, ALPHA, compose(&pairs), T, MAP_A));
@@ -2538,7 +2587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_does_not_fit_is_not_believed() {
+    fn a_number_too_large_is_not_believed() {
         assert_eq!(MAX_NUMBER, 9_007_199_254_740_991);
         let large = MAX_NUMBER + 1;
         let good = record(501, 4_410);
@@ -2624,12 +2673,21 @@ mod tests {
         events.push(list(Some(40), &long));
 
         let before = book.clone();
+        let mut closed = false;
         for event in events {
             assert!(
                 !feed(&mut book, ALPHA, event.clone(), T + 9, MAP_B),
                 "{event:?}"
             );
-            assert_eq!(content_of(&book), content_of(&before), "{event:?}");
+            // A list closes the open warehouse, and that is all it does.
+            let mut after = content_of(&book);
+            if let Some(alpha) = after.characters.get_mut(&ALPHA) {
+                let open = std::mem::replace(&mut alpha.open, Open::On(MAP_A));
+                let listed = matches!(event, Event::WarehouseListed { .. });
+                assert_eq!(open == Open::NotKept, listed || closed, "{event:?}");
+                closed |= listed;
+            }
+            assert_eq!(after, content_of(&before), "{event:?}");
         }
 
         // The largest number itself is believed in every place.
@@ -2689,7 +2747,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_that_is_not_believed_opens_no_warehouse() {
+    fn a_list_not_believed_opens_another() {
         let mut book = alpha();
         feed(
             &mut book,
@@ -2709,8 +2767,8 @@ mod tests {
             T + 1,
             MAP_B
         ));
-        // The warehouse whose list was believed is still the open one.
-        assert!(feed(
+        // What goes in now goes into neither warehouse of the book.
+        assert!(!feed(
             &mut book,
             ALPHA,
             deposit(record(502, 7_020)),
@@ -2718,11 +2776,32 @@ mod tests {
             MAP_B
         ));
         assert_eq!(maps(&book, ALPHA), [MAP_A]);
-        assert_eq!(ids(&book, ALPHA, MAP_A), [501, 502]);
+        assert_eq!(ids(&book, ALPHA, MAP_A), [501]);
     }
 
     #[test]
-    fn a_time_that_does_not_fit_is_the_largest_number() {
+    fn all_warehouses_share_one_bound() {
+        let names: Vec<(u64, &str)> = (1..=8).map(|uid| (uid, "Charlie")).collect();
+        let mut book = book_with(&names);
+        let items: Vec<ItemRec> = (1..=200).map(|uid| record(uid, 4_410)).collect();
+        let full = list(Some(200), &items);
+        // 100 lists of 200 items are as many as fit.
+        for number in 0..100 {
+            let (uid, map) = (1 + number % 8, 1 + (number / 8) as u32);
+            assert!(feed(&mut book, uid, full.clone(), T + number, map));
+        }
+        assert_eq!(book.stored_items(), MAX_STORED_ITEMS);
+        assert!(book.character(1).is_some_and(|c| c.warehouse(1).is_some()));
+        // One item more, and the oldest list leaves.
+        let one = list(Some(200), &items[..1]);
+        assert!(feed(&mut book, 8, one, T + 100, 16));
+        assert_eq!(book.stored_items(), MAX_STORED_ITEMS - 199);
+        assert!(book.character(1).is_some_and(|c| c.warehouse(1).is_none()));
+        assert_eq!(ids(&book, 8, 16), [1]);
+    }
+
+    #[test]
+    fn a_time_too_large_is_the_largest_number() {
         for late in [MAX_NUMBER, MAX_NUMBER + 1, u64::MAX] {
             let mut book = Book::new();
             assert!(book.admit(ALPHA, "Alpha", 70, late));
@@ -2746,7 +2825,7 @@ mod tests {
     }
 
     #[test]
-    fn the_silver_and_the_bag_are_no_section_of_these() {
+    fn messages_fill_no_silver_and_no_bag() {
         let mut book = alpha();
         for event in one_of_each() {
             feed(&mut book, ALPHA, event, T, MAP_A);

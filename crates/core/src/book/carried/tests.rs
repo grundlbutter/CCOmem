@@ -147,7 +147,7 @@ fn two_looks_that_agree_let_a_character_in() {
 }
 
 #[test]
-fn looks_that_do_not_agree_or_not_in_a_row_let_nobody_in() {
+fn looks_that_let_nobody_in() {
     let first = who(ALPHA, "Alpha", 70);
     let others = [
         who(BRAVO, "Alpha", 70),
@@ -175,7 +175,7 @@ fn looks_that_do_not_agree_or_not_in_a_row_let_nobody_in() {
 }
 
 #[test]
-fn each_client_has_a_row_of_looks_of_its_own() {
+fn each_client_has_its_own_row_of_looks() {
     let mut book = Book::new();
     let (alpha, bravo) = (who(ALPHA, "Alpha", 70), who(BRAVO, "Bravo", 20));
     assert!(!book.look_from(11, &alpha, T));
@@ -198,7 +198,7 @@ fn few_first_looks_wait() {
     let mut book = Book::new();
     for client in 0..1_000 {
         book.look_from(client, &who(ALPHA, "Alpha", 70), T + u64::from(client));
-        assert!(book.first_looks.len() <= MAX_FIRST_LOOKS);
+        assert!(book.last_looks.len() <= MAX_LAST_LOOKS);
     }
     // The newest ones wait, the oldest ones left.
     assert!(!book.look_from(5, &who(ALPHA, "Alpha", 70), T + 1_000));
@@ -242,7 +242,7 @@ fn a_look_at_no_character_is_not_believed() {
 }
 
 #[test]
-fn the_65th_character_takes_the_place_of_another() {
+fn who_leaves_for_the_65th_character() {
     // 64 characters, each seen a little later than the one before.
     let full = || {
         let mut book = Book::new();
@@ -290,14 +290,70 @@ fn the_65th_character_takes_the_place_of_another() {
     comes(&mut book);
     assert_eq!(left(&book), [700_003]);
 
-    // When all have one, it is again the one unseen for the longest time.
+    // When all have one, nobody leaves and the new one stays out.
     let mut book = full();
     for uid in 700_000..700_064 {
         book.feed(uid, std::slice::from_ref(&list), T + 70, Some(1002), false);
     }
-    book.look(&who(700_000, "Bravo", 20), T + 80);
-    comes(&mut book);
-    assert_eq!(left(&book), [700_001]);
+    let rev = book.rev();
+    for now in [T + 900, T + 902, T + 904] {
+        assert!(!book.look(&who(ALPHA, "Alpha", 70), now));
+    }
+    assert_eq!((left(&book), book.rev()), (vec![], rev));
+    // Once the person skips one of them, there is room.
+    assert!(book.skip(700_005));
+    let new = who(ALPHA, "Alpha", 70);
+    assert!((906..912).any(|step| book.look(&new, T + step)));
+}
+
+/// Two clients show Alpha. The one that came later is believed, until
+/// something happens on the other one.
+#[test]
+fn of_two_clients_the_later_is_believed() {
+    let (old, new) = (bag(&[1, 2]), bag(&[3]));
+    let mut book = Book::new();
+    book.look_from(1, &old, T);
+    assert!(book.look_from(1, &old, T + 2));
+    assert!(book.look_from(2, &new, T + 4));
+    assert!(!book.look_from(1, &old, T + 4));
+    // The later one is closed. The other one still shows old things, or
+    // closes too.
+    book.client_gone(ALPHA);
+    let closing = Seen {
+        silver: Some(0),
+        ..bag(&[])
+    };
+    for (step, seen) in [&old, &old, &closing, &old].into_iter().enumerate() {
+        assert!(!book.look_from(1, seen, T + 6 + 2 * step as u64));
+    }
+    assert_eq!(bag_of(&book), (vec![3], T + 4));
+    // Something new is in its bag: the character plays there.
+    assert!(book.look_from(1, &bag(&[1, 2, 4]), T + 20));
+    assert_eq!(bag_of(&book).0, [1, 2, 4]);
+    // Now the second one is the one that was left open.
+    assert!(book.look_from(2, &new, T + 22));
+    assert!(!book.look_from(1, &bag(&[1, 2, 4]), T + 22));
+    // Another character was on the first one in between.
+    book.look_from(1, &who(BRAVO, "Bravo", 20), T + 24);
+    assert!(book.look_from(1, &old, T + 26));
+    assert_eq!(bag_of(&book).0, [1, 2]);
+}
+
+/// A new name on another client than before needs its two looks, and no
+/// more. The old client does not bring the old name back.
+#[test]
+fn a_new_name_on_another_client() {
+    let (old, new) = (who(ALPHA, "Alpha", 70), who(ALPHA, "Bravo", 70));
+    let mut book = Book::new();
+    book.look_from(1, &old, T);
+    book.look_from(1, &old, T + 2);
+    assert!(!book.look_from(2, &new, T + 4));
+    assert!(!book.look_from(1, &old, T + 5));
+    assert!(book.look_from(2, &new, T + 6));
+    for step in 4..20 {
+        assert!(!book.look_from(1, &old, T + 2 * step));
+    }
+    assert_eq!(alpha(&book).name(), "Bravo");
 }
 
 // ---- Names, levels, times, the map ----
@@ -342,7 +398,7 @@ fn a_new_level_is_taken_at_once() {
 }
 
 #[test]
-fn times_move_only_with_a_change_and_seen_with_every_look() {
+fn times_move_only_with_a_change() {
     let seen = Seen {
         silver: Some(250),
         ..worn([1, 2, 0, 0, 0, 0, 0, 3], &[31, 32])
@@ -442,7 +498,7 @@ fn an_item_of_the_bag_is_kept_whole() {
 }
 
 #[test]
-fn an_empty_bag_of_a_closing_game_is_not_believed() {
+fn a_closing_game_empties_no_bag() {
     let mut book = book_after(&bag(&[31, 32]));
     // Ten minutes of it make no difference.
     assert_eq!(looks(&mut book, &bag(&[]), T + 2, T + 600), []);
@@ -475,7 +531,7 @@ fn a_bag_that_the_game_emptied_is_stored() {
 }
 
 #[test]
-fn items_sold_one_by_one_leave_an_empty_bag() {
+fn items_sold_one_by_one() {
     let mut book = book_after(&bag(&[31, 32]));
     says(&mut book, Event::BagItemGone { uid: 31 }, T + 7);
     assert!(book.look(&bag(&[32]), T + 8));
@@ -485,7 +541,7 @@ fn items_sold_one_by_one_leave_an_empty_bag() {
 }
 
 #[test]
-fn an_emptying_that_the_messages_do_not_explain_is_not_believed() {
+fn an_emptying_with_no_word_of_the_game() {
     let gone = |uid| Event::BagItemGone { uid };
     // One item of two.
     let mut book = book_after(&bag(&[31, 32]));
@@ -566,8 +622,9 @@ fn the_items_that_left_are_few() {
 fn a_first_bag_is_stored_as_it_is() {
     // Empty, because nothing is kept that it would take the place of.
     assert_eq!(bag_of(&book_after(&bag(&[]))), (vec![], T));
-    // With a hole, at once.
+    // With a hole, at once. A record without an id is a hole too.
     assert_eq!(bag_of(&book_after(&bag_with_holes(&[31], 1))).0, [31]);
+    assert_eq!(bag_of(&book_after(&bag(&[0, 31]))).0, [31]);
 }
 
 #[test]
@@ -584,7 +641,7 @@ fn a_bag_with_holes_waits_for_10_seconds() {
 }
 
 #[test]
-fn the_wait_for_a_bag_with_holes_begins_again() {
+fn the_wait_for_a_bag_begins_again() {
     let holed = bag_with_holes(&[32], 1);
     // The bag shows something else, or another number of holes, or could not
     // be read at all, or no character was there, or another client's looks
@@ -603,7 +660,7 @@ fn the_wait_for_a_bag_with_holes_begins_again() {
         assert!(!book.look(&other, T + 11));
         assert_eq!(looks(&mut book, &holed, T + 12, T + 40), [T + 22]);
     }
-    // A break of 10 seconds, a clock that was set back, a client that went.
+    // A break of 10 seconds, a clock that goes back, a closed client.
     let mut book = book_after(&bag(&[31, 32]));
     assert!(!book.look(&holed, T + 2));
     assert!(!book.look(&holed, T + 12));
@@ -631,7 +688,7 @@ fn a_bag_is_64_items_at_most() {
 }
 
 #[test]
-fn a_number_that_does_not_fit_is_as_not_read() {
+fn a_number_too_large_is_as_not_read() {
     let mut book = book_after(&Seen {
         silver: Some(MAX_NUMBER),
         ..worn([1; WORN_PLACES], &[31])
@@ -655,7 +712,7 @@ fn a_number_that_does_not_fit_is_as_not_read() {
 // ---- The silver ----
 
 #[test]
-fn silver_0_without_the_games_word_is_not_believed() {
+fn silver_0_without_the_games_word() {
     let mut book = book_after(&silver(250));
     assert_eq!(looks(&mut book, &silver(0), T + 2, T + 600), []);
     // A word in the backlog does not count, and neither does another amount.
@@ -679,7 +736,7 @@ fn silver_0_that_the_game_said_is_stored() {
 }
 
 #[test]
-fn only_the_last_word_since_the_last_silver_counts() {
+fn only_the_last_word_on_silver_counts() {
     // 0 was said, and then something else.
     let mut book = book_after(&silver(250));
     says(&mut book, Event::Silver { amount: 0 }, T + 1);
@@ -718,18 +775,31 @@ fn worn_pieces_are_kept_by_their_places() {
 }
 
 #[test]
-fn a_worn_place_with_a_hole_keeps_its_piece() {
+fn worn_places_with_a_hole() {
     let mut book = book_after(&worn([1, 2, 0, 0, 0, 0, 0, 0], &[]));
     let mut seen = worn([0, 0, 0, 4, 0, 0, 0, 0], &[2]);
     seen.worn_holes[0] = true;
-    seen.worn_holes[6] = true;
     assert!(book.look(&seen, T + 2));
     // The first place keeps its piece. The second is empty now.
     assert_eq!(worn_of(&book).0, [1, 0, 0, 4, 0, 0, 0, 0]);
+    // A record without a type is a hole as well.
+    let mut seen = worn([1, 0, 0, 5, 0, 0, 0, 0], &[4]);
+    if let Some(Some(piece)) = seen.worn.as_mut().map(|worn| worn[0].as_mut()) {
+        piece.kind = 0;
+    }
+    assert!(book.look(&seen, T + 4));
+    assert_eq!(worn_of(&book).0, [1, 0, 0, 5, 0, 0, 0, 0]);
+    // The book has no piece for the seventh place, so it cannot say what is
+    // there. Nothing of the look at the worn pieces is taken.
+    let mut seen = worn([1, 0, 0, 6, 0, 0, 0, 0], &[4, 5]);
+    seen.worn_holes[6] = true;
+    assert_eq!(looks(&mut book, &seen, T + 6, T + 30), [T + 6]);
+    assert_eq!(bag_of(&book).0, [4, 5]);
+    assert_eq!(worn_of(&book), ([1, 0, 0, 5, 0, 0, 0, 0], T + 4));
 }
 
 #[test]
-fn a_piece_that_was_taken_off_or_changed_is_in_the_bag() {
+fn a_piece_taken_off_is_in_the_bag() {
     let mut book = book_after(&worn([1, 2, 0, 0, 0, 0, 0, 0], &[]));
     assert!(book.look(&worn([5, 2, 0, 0, 0, 0, 0, 0], &[1]), T + 2));
     assert!(book.look(&worn([5, 0, 0, 0, 0, 0, 0, 0], &[1, 2]), T + 4));
@@ -739,7 +809,7 @@ fn a_piece_that_was_taken_off_or_changed_is_in_the_bag() {
 }
 
 #[test]
-fn worn_pieces_that_are_suddenly_gone_are_not_believed() {
+fn worn_pieces_that_are_suddenly_gone() {
     // Some are gone, and they are not in the bag: 10 seconds.
     let mut book = book_after(&worn([1, 2, 0, 0, 0, 0, 0, 0], &[31]));
     let less = worn([1, 0, 0, 0, 0, 0, 0, 0], &[31]);
@@ -756,7 +826,7 @@ fn worn_pieces_that_are_suddenly_gone_are_not_believed() {
 // ---- Skipped characters ----
 
 #[test]
-fn a_skipped_character_is_dropped_and_not_looked_at() {
+fn a_skipped_character_is_dropped() {
     let mut book = book_after(&bag(&[31]));
     assert!(book.skip(ALPHA));
     assert_eq!(book.skipped().collect::<Vec<_>>(), [ALPHA]);
@@ -778,7 +848,7 @@ fn a_skipped_character_is_dropped_and_not_looked_at() {
 }
 
 #[test]
-fn a_character_can_be_skipped_before_it_was_seen() {
+fn a_character_skipped_before_it_was_seen() {
     let mut book = Book::new();
     book.look(&who(ALPHA, "Alpha", 70), T);
     assert!(book.skip(ALPHA));
@@ -892,7 +962,7 @@ impl Dice {
 fn check(book: &Book) {
     assert!(book.characters().count() <= MAX_CHARACTERS);
     assert!(book.skipped().count() <= MAX_SKIPPED);
-    assert!(book.first_looks.len() <= MAX_FIRST_LOOKS);
+    assert!(book.last_looks.len() <= MAX_LAST_LOOKS);
     let fits = |item: &Item| {
         let record = ItemRec {
             legendary: item.legendary,

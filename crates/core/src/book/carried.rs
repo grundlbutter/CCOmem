@@ -14,8 +14,8 @@ use super::{
 use crate::kinds::{Event, ItemRec};
 
 /// How long, in seconds, every look must show the same before an odd state is
-/// believed: a bag with a place that could not be read, or worn pieces that
-/// are gone and nowhere to be seen. A break of this length between two looks
+/// believed: a bag of which some items are unknown, or worn pieces that are
+/// gone and nowhere to be seen. A break of this length between two looks
 /// starts the wait again.
 const HOLD: u64 = 10;
 
@@ -27,8 +27,8 @@ const LAG: u64 = 2;
 /// Those that the kept bag holds always have room.
 const MAX_GONE: usize = 256;
 
-/// The most game clients with a first look that waits for its second.
-const MAX_FIRST_LOOKS: usize = 64;
+/// The most game clients whose last look is remembered.
+const MAX_LAST_LOOKS: usize = 64;
 
 /// One look at the memory of a game client, as the caller hands it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,13 +55,72 @@ pub struct Seen {
     pub worn_holes: [bool; WORN_PLACES],
 }
 
-/// Who a client's first look showed. It waits for a second one.
+/// What the last look at a game client showed. The next look at the same
+/// client is compared with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FirstLook {
+pub(super) struct LastLook {
     uid: u64,
     name: String,
     level: u32,
     at: u64,
+    /// The look showed a new character or a new name, and waits for a second
+    /// one that agrees with it.
+    waits: bool,
+    /// The silver and the map, when they were read and are not 0.
+    silver: Option<u64>,
+    map: Option<u32>,
+    /// The bag, when it holds something and every place of it was read.
+    bag: Option<Vec<ItemRec>>,
+}
+
+impl LastLook {
+    fn new(seen: &Seen, now: u64) -> LastLook {
+        let whole =
+            |bag: &&Vec<ItemRec>| seen.bag_holes == 0 && !bag.is_empty() && bag.iter().all(is_item);
+        let bag = seen.bag.as_ref().filter(whole);
+        LastLook {
+            uid: seen.uid,
+            name: seen.name.clone(),
+            level: seen.level,
+            at: now,
+            waits: false,
+            silver: seen.silver.filter(|&amount| amount != 0),
+            map: seen.map_id.filter(|&map| map != 0),
+            bag: bag.map(|bag| bag.iter().take(MAX_BAG).copied().collect()),
+        }
+    }
+
+    /// Whether this look is the second in a row after `before`: both show
+    /// the same new character or the same new name.
+    fn confirms(&self, before: &LastLook) -> bool {
+        before.waits
+            && in_a_row(before.at, self.at)
+            && (self.uid, &self.name, self.level) == (before.uid, &before.name, before.level)
+    }
+
+    /// Whether the character does something on this client: its silver, its
+    /// map or its bag is another one than in the look before.
+    fn moved_on(&self, before: &LastLook) -> bool {
+        fn differ<V: PartialEq>(one: &Option<V>, other: &Option<V>) -> bool {
+            one.is_some() && other.is_some() && one != other
+        }
+        differ(&self.silver, &before.silver)
+            || differ(&self.map, &before.map)
+            || differ(&self.bag, &before.bag)
+    }
+}
+
+/// Whether a record describes an item. Without an id or a type it does not:
+/// a game that loads or closes leaves such records behind, and nobody knows
+/// what belongs there.
+fn is_item(record: &ItemRec) -> bool {
+    record.uid != 0 && record.kind != 0
+}
+
+/// Whether a look at `now` still follows the one at `last`. After a longer
+/// break, or when the clock was set back, a new row begins.
+fn in_a_row(last: u64, now: u64) -> bool {
+    last <= now && now - last < HOLD
 }
 
 /// A bag with holes, and since when every look has shown it so.
@@ -72,21 +131,20 @@ struct BagWait {
     since: u64,
 }
 
-/// What the guards remember of one character. None of it is content, and
-/// none of it outlasts the game client.
+/// What the guards remember of one character. None of it is content. Only
+/// `client` outlasts the game client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Notes {
+    /// The game client whose looks at this character are believed.
+    client: Option<u32>,
     /// The map of the last good look that knew one.
     pub(super) map: Option<u32>,
     /// The items that the game itself took out of the bag, each with the
     /// time of the message.
     gone: BTreeMap<u64, u64>,
-    /// The last thing the game itself said of the silver, and when.
+    /// The last thing the game itself said of the silver, and when. A look
+    /// that shows silver ends it, unless it was said just before.
     silver_said: Option<Amount>,
-    /// When a look last showed silver above 0.
-    had_silver: Option<u64>,
-    /// The other name that the last look showed.
-    other_name: Option<String>,
     /// When the last good look was.
     looked: Option<u64>,
     bag_wait: Option<BagWait>,
@@ -97,9 +155,16 @@ pub(super) struct Notes {
 impl Notes {
     /// The row of like looks is broken. What waited begins again.
     fn end_waits(&mut self) {
-        self.other_name = None;
         self.bag_wait = None;
         self.worn_wait = None;
+    }
+
+    /// Forgets what holds only while the game client runs.
+    pub(super) fn end_client(&mut self) {
+        *self = Notes {
+            client: self.client,
+            ..Notes::default()
+        };
     }
 }
 
@@ -166,13 +231,11 @@ impl Character {
     /// Takes what a good look shows of the things that the character
     /// carries. The answer says whether the content changed.
     fn carry(&mut self, seen: &Seen, now: u64) -> bool {
-        let steady = |last: u64| last <= now && now - last < HOLD;
-        if !self.notes.looked.is_some_and(steady) {
+        if !self.notes.looked.is_some_and(|last| in_a_row(last, now)) {
             // Nothing was seen "on every look" over a break.
             self.notes.end_waits();
         }
         self.notes.looked = Some(now);
-        self.notes.other_name = None;
         if let Some(map) = seen.map_id.filter(|&map| map != 0) {
             self.notes.map = Some(map);
         }
@@ -191,19 +254,23 @@ impl Character {
         if !records.iter().all(record_fits) {
             return false;
         }
-        let items: Vec<Item> = records
-            .iter()
-            .take(MAX_BAG)
-            .map(|&record| Item::from(record))
-            .collect();
+        let shown = records.iter().filter(|record| is_item(record));
+        let items: Vec<Item> = shown.map(|&record| Item::from(record)).collect();
+        let holes = seen
+            .bag_holes
+            .saturating_add(records.len().saturating_sub(items.len()));
+        let items: Vec<Item> = items.into_iter().take(MAX_BAG).collect();
+        if items.is_empty() && holes > 0 {
+            // Something is in it, and none of it could be read.
+            return false;
+        }
         if let Some(kept) = &self.bag {
             let taken = |item: &Item| self.notes.gone.contains_key(&item.uid);
             if items.is_empty() && !kept.items.iter().all(taken) {
                 // Nothing is in it, and the game never took it all out.
                 return false;
             }
-            if seen.bag_holes > 0 {
-                let holes = seen.bag_holes;
+            if holes > 0 {
                 let since = wait
                     .filter(|wait| wait.items == items && wait.holes == holes)
                     .map_or(now, |wait| wait.since);
@@ -236,10 +303,15 @@ impl Character {
         let mut pieces = kept;
         for (place, piece) in pieces.iter_mut().enumerate() {
             let record = places[place];
-            // A piece that could not be read keeps what was known of it.
-            if !seen.worn_holes[place] && record.as_ref().is_none_or(record_fits) {
+            let readable = |record: &ItemRec| is_item(record) && record_fits(record);
+            if !seen.worn_holes[place] && record.as_ref().is_none_or(readable) {
                 *piece = record.map(Piece::from);
+            } else if piece.is_none() {
+                // Something is worn here, and nobody knows what. An empty
+                // place would be a false answer, so there is none.
+                return false;
             }
+            // Otherwise the unread piece keeps what was known of it.
         }
         let is_worn = |uid: u64| pieces.iter().flatten().any(|piece| piece.item.uid == uid);
         let in_bag = |uid: u64| seen.bag.iter().flatten().any(|record| record.uid == uid);
@@ -276,14 +348,14 @@ impl Character {
         };
         let kept = self.silver.map(|silver| silver.amount);
         if amount > 0 {
-            self.notes.had_silver = Some(now);
-        } else if kept.is_some_and(|kept| kept > 0) {
-            let had = self.notes.had_silver.unwrap_or(0).min(now);
-            let said = |said: Amount| said.amount == 0 && said.ts.saturating_add(LAG) >= had;
-            if !self.notes.silver_said.is_some_and(said) {
-                // The game's own last word is not 0.
-                return false;
-            }
+            // Only what was said just now can be ahead of memory.
+            let said = self.notes.silver_said;
+            self.notes.silver_said = said.filter(|said| just_said(said.ts, now));
+        } else if kept.is_some_and(|kept| kept > 0)
+            && self.notes.silver_said.is_none_or(|said| said.amount != 0)
+        {
+            // The game's own last word is not 0.
+            return false;
         }
         let changed = kept != Some(amount);
         if changed {
@@ -314,73 +386,91 @@ impl Book {
     ///   [`MAX_NUMBER`], or with a name that cannot be one: empty, blank,
     ///   longer than [`MAX_NAME`](super::MAX_NAME), or with a control
     ///   character in it.
-    /// - **A character that the book does not hold** is let in by the second
-    ///   of two looks in a row that agree in id, name and level. In a row
-    ///   means that no other look at the same client came between them. When
-    ///   the book is full, another character leaves: first one with no
-    ///   warehouse and nothing in the two banks, and of such the one that
-    ///   was not seen for the longest time.
-    /// - **Another name** of a character is taken from the second look in a
-    ///   row that shows it. Nothing else of the first one is taken.
-    /// - **An empty bag** takes the place of a bag with items only when the
-    ///   game's messages took out every one of them since the last look that
-    ///   had some.
-    /// - **Silver 0** takes the place of an amount only when 0 is also the
-    ///   last thing that the game's messages said of the silver, since the
-    ///   last look that had some.
-    /// - **A bag with a place that could not be read** is taken after every
-    ///   look for 10 seconds showed the same, or at once while no bag is
-    ///   kept.
-    /// - **A worn place that could not be read** keeps its piece.
-    /// - **A worn piece that is gone** was taken off when it is in the bag.
-    ///   Otherwise the look at the worn pieces is taken only after the same
-    ///   pieces were gone for 10 seconds, and never while nothing at all is
-    ///   worn.
+    /// - **A new character** needs two looks in a row that agree in id, name
+    ///   and level. In a row means: at the same client, less than 10 seconds
+    ///   apart, and with no other look at that client between them.
+    /// - **A new name** of a known character needs two such looks too. The
+    ///   first one changes nothing.
+    /// - **A full book** makes room for a new character only by dropping one
+    ///   with no warehouse and nothing in the two banks: of these, the one
+    ///   that was not seen for the longest time. When there is none, the new
+    ///   one stays out.
+    /// - **Two clients with the same character.** The game keeps only one of
+    ///   them connected, and the other one shows old things for as long as
+    ///   its window is open. The client that began to show the character
+    ///   last is believed. Another one is believed again when it showed
+    ///   something else in between, or when the silver, the map or the bag
+    ///   changes on it.
+    /// - **No items at all**, where the book has some: only when the game
+    ///   said of each of them that it went out of the bag.
+    /// - **Silver 0**, where the book has more: only when the game's own
+    ///   last word on the silver was 0, and no later look showed silver.
+    /// - **Unread places of the bag.** A record without an id or a type
+    ///   counts as one. The other items replace a known bag once all looks
+    ///   of 10 seconds agree. A first bag needs no such time. When not one
+    ///   item could be read, the look says nothing about the bag.
+    /// - **Unread worn pieces.** The piece that the book has for that place
+    ///   stays. When it has none, the look says nothing about any of the
+    ///   worn pieces.
+    /// - **Pieces no longer worn.** One that lies in the bag now is believed
+    ///   at once. If it is in neither place, all looks of 10 seconds must
+    ///   miss the same pieces. A character that wears nothing, with the
+    ///   pieces not in the bag, is never believed.
     /// - A bag or a silver with a number above [`MAX_NUMBER`] is taken as
     ///   not read, and so is such a worn piece.
     ///
     /// What is not believed leaves the kept things as they are, with their
-    /// old time, until a look that is believed changes them. The `ts` of the worn pieces, the
-    /// bag and the silver moves only when their content changes.
-    /// [`Character::seen`] moves with every look that is believed. That is no
-    /// change of content.
+    /// old time, until a look that is believed changes them. The `ts` of the
+    /// worn pieces, the bag and the silver moves only when their content
+    /// changes. [`Character::seen`] moves with every look that is believed.
+    /// That is no change of content.
     pub fn look_from(&mut self, client: u32, seen: &Seen, now: u64) -> bool {
-        let first = self.first_looks.remove(&client);
+        let before = self.last_looks.remove(&client);
         if self.skipped.contains(&seen.uid) {
             return false;
         }
         let good =
             seen.level != 0 && (1..=MAX_NUMBER).contains(&seen.uid) && possible_name(&seen.name);
         let now = time(now);
-        match self.characters.get_mut(&seen.uid) {
-            Some(character) if !good => {
+        let known = self.characters.get_mut(&seen.uid);
+        if !good {
+            if let Some(character) = known.filter(|known| known.notes.client == Some(client)) {
                 character.notes.end_waits();
-                return false;
             }
+            return false;
+        }
+        let mut look = LastLook::new(seen, now);
+        let confirmed = before.as_ref().is_some_and(|before| look.confirms(before));
+        let believed = match known {
+            None => confirmed,
             Some(character) => {
-                let notes = &mut character.notes;
-                if character.name != seen.name && notes.other_name.as_ref() != Some(&seen.name) {
-                    notes.end_waits();
-                    notes.other_name = Some(seen.name.clone());
-                    return false;
-                }
-            }
-            None if !good => return false,
-            None => {
-                let agrees = |first: FirstLook| {
-                    (first.uid, first.name.as_str(), first.level)
-                        == (seen.uid, seen.name.as_str(), seen.level)
+                let same_client = character.notes.client.is_none_or(|one| one == client);
+                // This client showed the character before, another one began
+                // to show it later, and nothing happens on this one.
+                let left_open = |before: &LastLook| {
+                    before.uid == look.uid && !before.waits && !look.moved_on(before)
                 };
-                if !first.is_some_and(agrees) {
-                    self.remember_first(client, seen, now);
+                if !same_client && before.as_ref().is_some_and(left_open) {
+                    self.remember(client, look);
                     return false;
                 }
+                let believed = confirmed || character.name == seen.name;
+                if !believed || !same_client {
+                    character.notes.end_waits();
+                }
+                believed
             }
+        };
+        look.waits = !believed;
+        self.remember(client, look);
+        if !believed {
+            return false;
         }
         let admitted = self.admit(seen.uid, &seen.name, seen.level, now);
         let Some(character) = self.characters.get_mut(&seen.uid) else {
             return false;
         };
+        character.notes.client = Some(client);
         let carried = character.carry(seen, now);
         if carried && !admitted {
             self.rev = self.rev.saturating_add(1);
@@ -388,25 +478,23 @@ impl Book {
         admitted || carried
     }
 
-    fn remember_first(&mut self, client: u32, seen: &Seen, now: u64) {
-        if self.first_looks.len() >= MAX_FIRST_LOOKS {
-            let oldest = self.first_looks.iter().min_by_key(|(_, first)| first.at);
+    fn remember(&mut self, client: u32, look: LastLook) {
+        if self.last_looks.len() >= MAX_LAST_LOOKS {
+            let oldest = self.last_looks.iter().min_by_key(|(_, last)| last.at);
             if let Some(oldest) = oldest.map(|(&client, _)| client) {
-                self.first_looks.remove(&oldest);
+                self.last_looks.remove(&oldest);
             }
         }
-        let first = FirstLook {
-            uid: seen.uid,
-            name: seen.name.clone(),
-            level: seen.level,
-            at: now,
-        };
-        self.first_looks.insert(client, first);
+        self.last_looks.insert(client, look);
     }
 
-    /// Forgets the first looks at this character.
-    pub(super) fn forget_first(&mut self, uid: u64) {
-        self.first_looks.retain(|_, first| first.uid != uid);
+    /// Forgets the last look at the client that shows this character. The
+    /// looks at another client that was left open with it are remembered: it
+    /// must not pass for one that shows the character anew.
+    pub(super) fn forget_client(&mut self, uid: u64) {
+        let client = self.character(uid).and_then(|known| known.notes.client);
+        self.last_looks
+            .retain(|&one, last| last.uid != uid || client.is_some_and(|client| client != one));
     }
 
     /// Puts the character `uid` on the list of those to skip. What the book
@@ -426,7 +514,7 @@ impl Book {
             return false;
         }
         self.skipped.insert(uid);
-        self.forget_first(uid);
+        self.last_looks.retain(|_, last| last.uid != uid);
         if self.characters.remove(&uid).is_some() {
             self.rev = self.rev.saturating_add(1);
         }

@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn messages_that_give_no_event_print_nothing() {
+    fn messages_with_no_event_print_nothing() {
         let gold = [(2, Value::Varint(12)), (5, Value::Varint(9))];
         let input = [
             // Other numbers, with a payload that is an event under 1009.
