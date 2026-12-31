@@ -7,10 +7,16 @@ repository.workspace = true
 build = "build.rs"
 
 [dependencies]
+ccomem-notice = { path = "../notice" }
+ccomem-ports = { path = "../ports" }
+ccomem-settings = { path = "../settings" }
 ccomem-win-setup = { path = "../win-setup" }
+ccomem-win-ui = { path = "../win-ui" }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 
 [build-dependencies]
 embed-manifest = "1"
 
 [dev-dependencies]
+ccomem-ports = { path = "../ports", features = ["testkit"] }
 ccomem-win-setup = { path = "../win-setup", features = ["testkit"] }

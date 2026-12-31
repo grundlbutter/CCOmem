@@ -112,7 +112,10 @@
     )
 )]
 
+pub mod choices;
+mod dialog;
 mod layout;
+pub mod message;
 mod window;
 
 use std::fmt;
@@ -121,6 +124,8 @@ use ccomem_notice::{Answer, Notice, NoticeUi};
 
 use crate::layout::{answer, layout, Layout, Pressed};
 
+pub use crate::choices::{show_choices, Choices, ChoicesWords, Start};
+pub use crate::message::{show_message, DefaultButton, Message, MessageAnswer};
 pub use crate::window::can_show_window;
 
 /// Why the window was not shown. None of these is an answer: nobody was asked.

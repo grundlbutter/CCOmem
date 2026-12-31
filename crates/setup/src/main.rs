@@ -8,8 +8,7 @@
 //! double-clicks it. The words that print still do so: into a pipe or a file when that is
 //! where the output goes, and into the console window that the program was started from.
 //!
-//! So far the program answers the words that only print, and takes the steps that need
-//! administrator rights when it has them. The words that open windows end with status 2.
+//! Without words it installs. What a person goes through then is in the library's `flows`.
 
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
@@ -28,12 +27,14 @@ use std::process::ExitCode;
 
 use ccomem_setup::answer::{answer, Answer, Pc};
 use ccomem_setup::carried::{carried, Carried};
-use ccomem_setup::elevated::{self, Step};
-use ccomem_setup::machine::{facts_of_this_pc, Places, WindowsMachine};
+use ccomem_setup::elevated::Step;
+use ccomem_setup::flows::Flow;
+use ccomem_setup::machine::facts_of_this_pc;
 use ccomem_setup::plan::Facts;
 use ccomem_setup::status::Status;
+use ccomem_setup::wiring;
 use ccomem_setup::words::parse_os;
-use ccomem_win_setup::{attach_parent_console, is_elevated, limit_library_search};
+use ccomem_win_setup::{attach_parent_console, limit_library_search};
 
 fn main() -> ExitCode {
     // First of all, before any other call: Windows loads libraries for this program from
@@ -53,10 +54,8 @@ fn main() -> ExitCode {
 struct ThisPc;
 
 impl Pc for ThisPc {
-    /// If Windows does not say whether this process has administrator rights, it counts as
-    /// having none: the steps that need them are then refused.
     fn has_rights(&self) -> bool {
-        is_elevated().unwrap_or(false)
+        wiring::has_rights()
     }
 
     fn facts(&self) -> Facts {
@@ -64,10 +63,11 @@ impl Pc for ThisPc {
     }
 
     fn take(&self, step: Step, carried: &[Carried]) -> Status {
-        match Places::of_this_pc() {
-            Some(places) => elevated::take(&mut WindowsMachine::new(places), carried, step),
-            None => step.without_places(),
-        }
+        wiring::take(step, carried)
+    }
+
+    fn go(&self, flow: Flow) -> Status {
+        wiring::go(flow)
     }
 }
 

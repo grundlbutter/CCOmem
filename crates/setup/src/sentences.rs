@@ -43,6 +43,10 @@ pub const NOTICE_NOT_SHOWN: &str = "The notice could not be shown, so nothing wa
 /// The question of the page with the choices.
 pub const HOW_TO_START: &str = "How should CCOmem start?";
 
+/// The question of that page when setup was started with `--no-service`: there is nothing to
+/// choose about the start then.
+pub const INSTALL_QUESTION: &str = "Install CCOmem on this PC?";
+
 /// The first choice of start. It is the one that is chosen at first.
 pub const START_WITH_WINDOWS: &str = "Start with Windows";
 
@@ -96,6 +100,11 @@ pub const CHOICES_NOT_KEPT: &str =
 pub const SIGN_IN_NOT_SET: &str =
     "CCOmem could not be set to start when you sign in to Windows. You can start it yourself.";
 
+/// Added in the last window when the entry that starts CCOmem at sign-in could not be removed.
+pub const SIGN_IN_NOT_REMOVED: &str =
+    "CCOmem may still start when you sign in to Windows, because its entry among your sign-in \
+     programs could not be removed.";
+
 /// Said when a program of CCOmem could not be started from the last window of an install.
 pub const APP_NOT_STARTED: &str =
     "CCOmem is installed, but it could not be started now. You can start it yourself.";
@@ -124,6 +133,14 @@ pub const NOT_REMOVED: &str = "CCOmem was not removed.";
 /// Said when the box was ticked and this PC could not be unlinked.
 pub const NOT_UNLINKED: &str =
     "This PC could not be unlinked from here. You can unlink it in your account on the site.";
+
+/// Added to a removal that ended early, when this PC was unlinked before that.
+pub const ALREADY_UNLINKED: &str =
+    "This PC is unlinked already. To send again, you have to link it again.";
+
+/// Added to a removal that ended early, when the sign-in entry was removed before that.
+pub const NO_LONGER_AT_SIGN_IN: &str =
+    "CCOmem no longer starts when you sign in to Windows. To change that, run setup again.";
 
 /// Said when the box was ticked and some of the person's own files could not be removed.
 pub const OWN_FILES_NOT_REMOVED: &str =
@@ -457,13 +474,14 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 37] = [
+    const OF_THE_WINDOWS: [(&str, &str); 41] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
             "The notice could not be shown, so nothing was installed.",
         ),
         (HOW_TO_START, "How should CCOmem start?"),
+        (INSTALL_QUESTION, "Install CCOmem on this PC?"),
         (START_WITH_WINDOWS, "Start with Windows"),
         (START_WHEN_ASKED, "Start when I ask"),
         (
@@ -498,6 +516,11 @@ mod tests {
              yourself.",
         ),
         (
+            SIGN_IN_NOT_REMOVED,
+            "CCOmem may still start when you sign in to Windows, because its entry among your \
+             sign-in programs could not be removed.",
+        ),
+        (
             APP_NOT_STARTED,
             "CCOmem is installed, but it could not be started now. You can start it yourself.",
         ),
@@ -519,6 +542,15 @@ mod tests {
             NOT_UNLINKED,
             "This PC could not be unlinked from here. You can unlink it in your account on \
              the site.",
+        ),
+        (
+            ALREADY_UNLINKED,
+            "This PC is unlinked already. To send again, you have to link it again.",
+        ),
+        (
+            NO_LONGER_AT_SIGN_IN,
+            "CCOmem no longer starts when you sign in to Windows. To change that, run setup \
+             again.",
         ),
         (
             OWN_FILES_NOT_REMOVED,
@@ -801,6 +833,14 @@ mod tests {
             );
             assert!(!sentence.contains("  "), "{sentence:?}");
             assert_eq!(sentence.trim(), sentence, "{sentence:?}");
+        }
+    }
+
+    /// In the words of a button, a choice or a box, Windows takes an `&` as the mark of a key.
+    #[test]
+    fn no_sentence_has_the_mark_of_a_key() {
+        for sentence in every_sentence() {
+            assert!(!sentence.contains('&'), "{sentence:?}");
         }
     }
 

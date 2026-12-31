@@ -1,10 +1,12 @@
-//! What the setup program answers to the words that only print: the lines it prints, and the
-//! status it ends with. Nothing here opens a window or changes anything.
+//! What the setup program does with the words it was given: the lines it prints, and the
+//! status it ends with. Whatever opens a window or changes something is behind the trait
+//! [`Pc`].
 
 #![forbid(unsafe_code)]
 
 use crate::carried::Carried;
 use crate::elevated::Step;
+use crate::flows::Flow;
 use crate::plan::{plan, Facts};
 use crate::sentences::{carried_line, version_line};
 use crate::status::Status;
@@ -47,6 +49,8 @@ pub trait Pc {
     fn facts(&self) -> Facts;
     /// Takes one of the steps that need administrator rights.
     fn take(&self, step: Step, carried: &[Carried]) -> Status;
+    /// Goes through one of the flows with the person, in windows.
+    fn go(&self, flow: Flow) -> Status;
 }
 
 /// The answer to the words that were given.
@@ -68,9 +72,17 @@ pub fn answer(words: Result<Command, BadWords>, carried: &[Carried], pc: &dyn Pc
         }
         Ok(Command::ElevatedUninstall) => return with_rights(pc, Step::Uninstall, carried),
         Ok(Command::ElevatedRaw(switch)) => return with_rights(pc, Step::Raw(switch), carried),
-        // The flows with windows are not built yet.
-        Ok(Command::Install | Command::InstallNoService | Command::Uninstall | Command::Raw(_))
-        | Err(BadWords) => return Status::BadWords.into(),
+        Ok(Command::Install) => return pc.go(Flow::Install { with_service: true }).into(),
+        Ok(Command::InstallNoService) => {
+            return pc
+                .go(Flow::Install {
+                    with_service: false,
+                })
+                .into()
+        }
+        Ok(Command::Uninstall) => return pc.go(Flow::Uninstall).into(),
+        Ok(Command::Raw(switch)) => return pc.go(Flow::Raw(switch)).into(),
+        Err(BadWords) => return Status::BadWords.into(),
     };
     Answer {
         status: Status::Done,
@@ -105,6 +117,7 @@ mod tests {
     use super::{answer, Answer, Pc};
     use crate::carried::Carried;
     use crate::elevated::Step;
+    use crate::flows::Flow;
     use crate::plan::{plan, Facts};
     use crate::status::Status;
     use crate::words::{parse, BadWords, Choice, Command, Service, Switch};
@@ -122,6 +135,9 @@ mod tests {
         fn take(&self, step: Step, _: &[Carried]) -> Status {
             panic!("these words must not take the step {step:?}")
         }
+        fn go(&self, flow: Flow) -> Status {
+            panic!("these words must not open the windows of {flow:?}")
+        }
     }
 
     /// A PC that only has facts.
@@ -136,6 +152,9 @@ mod tests {
         }
         fn take(&self, step: Step, carried: &[Carried]) -> Status {
             NotAsked.take(step, carried)
+        }
+        fn go(&self, flow: Flow) -> Status {
+            NotAsked.go(flow)
         }
     }
 
@@ -156,6 +175,28 @@ mod tests {
         fn take(&self, step: Step, carried: &[Carried]) -> Status {
             self.steps.borrow_mut().push((step, carried.len()));
             self.ends_with
+        }
+        fn go(&self, flow: Flow) -> Status {
+            NotAsked.go(flow)
+        }
+    }
+
+    /// A PC that notes the flow it is asked to go through.
+    struct WithFlows(Status, RefCell<Vec<Flow>>);
+
+    impl Pc for WithFlows {
+        fn has_rights(&self) -> bool {
+            NotAsked.has_rights()
+        }
+        fn facts(&self) -> Facts {
+            NotAsked.facts()
+        }
+        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+            NotAsked.take(step, carried)
+        }
+        fn go(&self, flow: Flow) -> Status {
+            self.1.borrow_mut().push(flow);
+            self.0
         }
     }
 
@@ -327,19 +368,24 @@ mod tests {
         }
     }
 
-    /// The words that open windows are not built yet.
+    /// The words that open windows lead to their flow, once, and the program ends the way
+    /// the flow ends.
     #[test]
-    fn the_flows_are_not_there_yet() {
-        for command in [
-            Command::Install,
-            Command::InstallNoService,
-            Command::Uninstall,
-            Command::Raw(Switch::On),
-            Command::Raw(Switch::Off),
+    fn each_flow_has_its_words() {
+        let with_service = |with_service| Flow::Install { with_service };
+        for (command, flow) in [
+            (Command::Install, with_service(true)),
+            (Command::InstallNoService, with_service(false)),
+            (Command::Uninstall, Flow::Uninstall),
+            (Command::Raw(Switch::On), Flow::Raw(Switch::On)),
+            (Command::Raw(Switch::Off), Flow::Raw(Switch::Off)),
         ] {
-            let given = answer(Ok(command), &[], &NotAsked);
+            for status in Status::ALL {
+                let pc = WithFlows(status, RefCell::default());
 
-            assert_eq!(given, ends_with(Status::BadWords), "{command:?}");
+                assert_eq!(answer(Ok(command), &[], &pc), ends_with(status));
+                assert_eq!(pc.1.take(), [flow]);
+            }
         }
     }
 

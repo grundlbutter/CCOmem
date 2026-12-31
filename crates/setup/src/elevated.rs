@@ -28,6 +28,18 @@ pub enum Step {
 }
 
 impl Step {
+    /// The words that setup starts itself with for this step.
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            Step::Install(Service::Auto) => &["elevated", "install", "service=auto"],
+            Step::Install(Service::Manual) => &["elevated", "install", "service=manual"],
+            Step::Install(Service::NoService) => &["elevated", "install", "service=none"],
+            Step::Uninstall => &["elevated", "uninstall"],
+            Step::Raw(Switch::On) => &["elevated", "raw", "on"],
+            Step::Raw(Switch::Off) => &["elevated", "raw", "off"],
+        }
+    }
+
     /// How the step ends when Windows does not name the folders that setup works in. Nothing
     /// was done then.
     pub fn without_places(self) -> Status {

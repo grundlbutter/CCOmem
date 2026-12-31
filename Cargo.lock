@@ -33,8 +33,13 @@ dependencies = [
 name = "ccomem-setup"
 version = "0.1.0"
 dependencies = [
+ "ccomem-notice",
+ "ccomem-ports",
+ "ccomem-settings",
  "ccomem-win-setup",
+ "ccomem-win-ui",
  "embed-manifest",
+ "serde_json",
 ]
 
 [[package]]

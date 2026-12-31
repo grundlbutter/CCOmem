@@ -175,7 +175,7 @@ impl Places {
 }
 
 /// A folder that Windows named, when its path is one that setup takes.
-fn taken(folder: Outcome<PathBuf>) -> Option<FolderPath> {
+pub(crate) fn taken(folder: Outcome<PathBuf>) -> Option<FolderPath> {
     FolderPath::new(folder.ok()?.to_str()?)
 }
 

@@ -15,6 +15,9 @@ pub const READER_FOLDER: &str = "reader";
 /// The reader's program file.
 pub const READER_FILE: &str = "ccomem-reader.exe";
 
+/// The app's program file.
+pub const APP_FILE: &str = "ccomem.exe";
+
 /// The app's program file without a console window: the one that starts at sign-in.
 pub const QUIET_APP_FILE: &str = "ccomemw.exe";
 
@@ -156,10 +159,19 @@ pub(crate) const UNINSTALL_WORD: &str = "uninstall";
 /// The word that the app is started with at sign-in.
 pub(crate) const RUN_WORD: &str = "run";
 
+/// The word that the app is started with to link this PC to an account.
+pub(crate) const LINK_WORD: &str = "link";
+
+/// The word that the app is started with to end that link.
+pub(crate) const UNLINK_WORD: &str = "unlink";
+
+/// The words that the app is started with to set up Home Assistant.
+pub(crate) const HOME_ASSISTANT_WORDS: [&str; 2] = ["ha", "setup"];
+
 #[cfg(test)]
 mod tests {
     use super::{
-        reader_command, sign_in_command, uninstall_command, FolderPath, ENTRY, FOLDER,
+        reader_command, sign_in_command, uninstall_command, FolderPath, APP_FILE, ENTRY, FOLDER,
         QUIET_APP_FILE, READER_FILE, READER_FOLDER, SERVICE, SETTINGS_FILE, SETUP_FILE, START_KEY,
     };
     use crate::carried::NAMES;
@@ -169,6 +181,7 @@ mod tests {
         assert_eq!(FOLDER, "CCOmem");
         assert_eq!(READER_FOLDER, "reader");
         assert_eq!(READER_FILE, "ccomem-reader.exe");
+        assert_eq!(APP_FILE, "ccomem.exe");
         assert_eq!(QUIET_APP_FILE, "ccomemw.exe");
         assert_eq!(SETUP_FILE, "ccomem-setup.exe");
         assert_eq!(SERVICE, "CCOmemReader");
@@ -181,6 +194,7 @@ mod tests {
     #[test]
     fn the_named_programs_are_carried() {
         assert!(NAMES.contains(&READER_FILE));
+        assert!(NAMES.contains(&APP_FILE));
         assert!(NAMES.contains(&QUIET_APP_FILE));
         assert!(!NAMES.contains(&SETUP_FILE));
     }
