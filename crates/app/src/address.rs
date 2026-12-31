@@ -120,7 +120,7 @@ impl fmt::Display for Origin {
 
 /// Splits `host` or `host:port`. A colon inside square brackets belongs to
 /// the host.
-fn host_and_port(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn host_and_port(text: &str) -> (&str, Option<&str>) {
     let after_brackets = text.rfind(']').map_or(0, |at| at + 1);
     match text[after_brackets..].split_once(':') {
         Some((between, port)) => (&text[..after_brackets + between.len()], Some(port)),
@@ -252,6 +252,11 @@ impl Site {
     /// after the site's own path, if the site has one.
     pub fn at(&self, path: &str) -> Result<Address, AddressError> {
         address(&self.origin, &self.path, path)
+    }
+
+    /// The host alone, as the notice names a site.
+    pub fn host(&self) -> &str {
+        &self.origin.host
     }
 
     /// The page where the person approves the link of this PC

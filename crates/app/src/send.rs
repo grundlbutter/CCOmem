@@ -166,7 +166,16 @@ impl<'a> Sender<'a> {
         }
         let key_id = self.signed.key_id().to_owned();
         let kept = self.unsaved.clone();
-        let mut last = kept.unwrap_or_else(|| self.home.last(&key_id));
+        let mut last = match kept.map_or_else(|| self.home.last(&key_id), Ok) {
+            Ok(last) => last,
+            Err(error) => {
+                if self.wrong(format!("Nothing is sent: {error}.")) {
+                    let code = error.code.unsigned_abs().into();
+                    self.note("file-trouble", error.name, code);
+                }
+                return Ok(Vec::new());
+            }
+        };
         if let Some(end) = End::kept(&last) {
             return Err(end);
         }

@@ -3,12 +3,14 @@
 //! use, and a flood at the listener. The web, the clock, the person and the
 //! key are played by the test; the files are real.
 
+mod common;
+
 use ccomem_app::address::{site_address, upload_address, Address, Page};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::door::SignedDoor;
 use ccomem_app::listener::{Answer, Limits, Listener};
 use ccomem_app::outside::{
-    Browser, Clock, Console, Heard, KeptAnswer, KeyStore, Outside, PcKey, Stop, WindowsRandom,
+    Browser, Clock, Console, Heard, KeyStore, Outside, PcKey, Stop, WindowsRandom,
 };
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
@@ -154,9 +156,8 @@ impl Pc {
     }
 
     fn agree(&self) {
-        let mut settings = self.home().settings().unwrap();
-        settings.set("consent", json!({"agreed": true, "site": SITE}));
-        self.home().save_settings(&settings).unwrap();
+        let site = site_address(SITE).unwrap();
+        common::set(&self.home(), "consent", common::agreed_to(site.host()));
     }
 
     fn home(&self) -> Home {
@@ -166,13 +167,14 @@ impl Pc {
     fn outside(&self) -> Outside<'_> {
         Outside {
             web: self,
+            ha_web: &common::NoHa,
             clock: self,
             console: self,
             keys: self,
             browser: self,
             random: &WindowsRandom,
             readers: self,
-            notice: &KeptAnswer,
+            window: &common::NoWindow,
             stop: self,
         }
     }
@@ -301,6 +303,14 @@ impl Console for Pc {
                 Heard::Nothing
             }
         }
+    }
+
+    fn hear_secret(&self, _most: Duration) -> Heard {
+        panic!("no secret is asked for here");
+    }
+
+    fn attended(&self) -> bool {
+        false
     }
 }
 

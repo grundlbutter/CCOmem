@@ -1,7 +1,8 @@
 //! The Windows calls of the CCOmem app, each behind a safe function: hashing,
 //! random bytes, the key of a PC, protected storage, the person's own folder
-//! for application data, requests over HTTPS, opening their browser, asking
-//! the reader over its pipe, and hearing Ctrl+C.
+//! for application data, the machine's program folder, requests over HTTPS,
+//! opening their browser, asking the reader over its pipe, reading what is
+//! typed, and hearing Ctrl+C.
 //!
 //! Nothing here needs administrator rights, and no window opens but
 //! the browser that [`open_browser`] is asked for.
@@ -13,20 +14,24 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod browser;
+mod console;
 mod folder;
 mod hash;
 mod http;
 mod key;
+mod own_process;
 mod pipe;
 mod protect;
 mod random;
 mod stop;
 
 pub use browser::open_browser;
-pub use folder::local_app_data;
+pub use console::{input_is_console, read_hidden_line, read_line};
+pub use folder::{local_app_data, program_files};
 pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
+pub use own_process::{is_elevated, limit_library_search};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use protect::{protect, unprotect};
 pub use random::random;

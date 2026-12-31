@@ -9,7 +9,20 @@ repository.workspace = true
 name = "ccomem"
 path = "src/main.rs"
 
+[features]
+# A build for development and tests, never for a release. It asks a stand-in for the reader
+# and keeps its files in a folder that is named to it.
+stand-in = ["ccomem-win-user/stand-in"]
+
 [dependencies]
+ccomem-ha = { path = "../ha" }
+ccomem-notice = { path = "../notice" }
+ccomem-ports = { path = "../ports" }
+ccomem-settings = { path = "../settings" }
+ccomem-win-ui = { path = "../win-ui" }
 ccomem-win-user = { path = "../win-user" }
 httparse = "1"
 serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ccomem-ports = { path = "../ports", features = ["testkit"] }

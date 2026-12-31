@@ -8,7 +8,9 @@
 use crate::{last_error, Error};
 use std::ffi::c_void;
 use std::fmt;
+#[cfg(any(test, feature = "stand-in"))]
 use std::os::windows::ffi::OsStringExt;
+#[cfg(any(test, feature = "stand-in"))]
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -28,10 +30,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_WRITE_DATA, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     SYNCHRONIZE,
 };
+#[cfg(any(test, feature = "stand-in"))]
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+#[cfg(any(test, feature = "stand-in"))]
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -62,7 +66,9 @@ pub enum Trust {
     /// nobody without those rights make such a pipe.
     Administrators,
     /// The program in this file, given by its full path. It is for tests and
-    /// for development builds, where the pipe belongs to a plain account.
+    /// for development builds, where the pipe belongs to a plain account. A
+    /// released program does not have it.
+    #[cfg(any(test, feature = "stand-in"))]
     Program(PathBuf),
 }
 
@@ -154,6 +160,7 @@ pub fn connect(name: &str, trust: &Trust) -> Result<Pipe, PipeError> {
     };
     let trusted = match trust {
         Trust::Administrators => belongs_to_administrators(&handle)?,
+        #[cfg(any(test, feature = "stand-in"))]
         Trust::Program(path) => is_program(&handle, path)?,
     };
     if !trusted {
@@ -276,6 +283,7 @@ fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Error> {
 }
 
 /// Whether the program that made the pipe is the one in this file.
+#[cfg(any(test, feature = "stand-in"))]
 fn is_program(pipe: &Handle, path: &Path) -> Result<bool, Error> {
     let mut id = 0;
     // SAFETY: the pipe is open, and `id` is a place for one number.

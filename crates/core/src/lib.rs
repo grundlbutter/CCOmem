@@ -15,7 +15,7 @@ mod tests {
     use super::version;
 
     #[test]
-    fn version_is_the_one_the_workspace_declares() {
+    fn version_is_what_the_workspace_declares() {
         // The workspace manifest sits three folders above this file.
         let manifest = include_str!("../../../Cargo.toml");
         let declared = manifest

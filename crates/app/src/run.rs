@@ -1,6 +1,7 @@
 //! `ccomem run`: reads and sends until the person ends it.
 
 use crate::door::SignedDoor;
+use crate::gate;
 use crate::outside::Outside;
 use crate::reader::{Book, Reader, ReaderError};
 use crate::send::{seconds, End, Sender};
@@ -21,23 +22,20 @@ const SLICE: Duration = Duration::from_millis(500);
 /// has no use for it any more. `true` when the person ended it.
 pub fn run(outside: &Outside, home: &Home) -> bool {
     let say = |text: &str| outside.console.say(text);
-    let (settings, link) = match (home.settings(), home.link()) {
-        (Ok(settings), Ok(link)) => (settings, link),
-        (Err(error), _) | (_, Err(error)) => {
+    let link = match home.link() {
+        Ok(link) => link,
+        Err(error) => {
             say(&format!("{error}."));
             return false;
         }
     };
-    let site = link.as_ref().map_or(settings.site(), |link| &link.site);
-    if !outside.notice.agreed(&settings, site) {
-        say("Read the notice first: ccomem consent");
-        return false;
-    }
     let Some(link) = link else {
         say("This PC is not linked. Link it first: ccomem link");
         return false;
     };
-    if let Some(end) = End::kept(&home.last(&link.key_id)) {
+    // A file that cannot be read is said when something is to be sent.
+    let last = home.last(&link.key_id);
+    if let Some(end) = last.ok().as_ref().and_then(End::kept) {
         say(&end.to_string());
         return false;
     }
@@ -124,6 +122,10 @@ impl Round<'_> {
     /// Goes on until the person asks for the end, or something ends it.
     fn go(&mut self) -> Result<(), End> {
         while !self.outside.stop.asked() {
+            if !self.agreed()? {
+                self.pause(LOOK);
+                continue;
+            }
             let pause = match self.look() {
                 Ok(()) => {
                     self.back();
@@ -138,6 +140,29 @@ impl Round<'_> {
             self.pause(pause);
         }
         Ok(())
+    }
+
+    /// Whether the reader may be asked and something may be sent. The settings
+    /// are read each time, for another command may have changed them. While
+    /// they cannot be read, neither is done.
+    fn agreed(&mut self) -> Result<bool, End> {
+        match self.home.store() {
+            Ok(store) if gate::agreed(&store, &self.link.site) => {
+                self.broken = None;
+                Ok(true)
+            }
+            Ok(_) => Err(End::NotAgreed),
+            Err(error) => {
+                if self.broken.replace(error) != Some(error) {
+                    let text = format!("Nothing is sent: {error}.");
+                    self.outside.console.say(&text);
+                    let code = error.code.unsigned_abs().into();
+                    self.home
+                        .note(seconds(self.outside), "file-trouble", error.name, code);
+                }
+                Ok(false)
+            }
+        }
     }
 
     /// Lets time go by, and notices in between that the program should end.
@@ -189,24 +214,7 @@ impl Round<'_> {
         let Some(book) = &self.book else {
             return Ok(());
         };
-        // Both files are read each time: another command may have changed them.
-        let settings = match self.home.settings() {
-            Ok(settings) => settings,
-            Err(error) => {
-                if self.broken.replace(error) != Some(error) {
-                    let text = format!("Nothing is sent: {error}.");
-                    self.outside.console.say(&text);
-                    let code = error.code.unsigned_abs().into();
-                    self.home
-                        .note(seconds(self.outside), "file-trouble", error.name, code);
-                }
-                return Ok(());
-            }
-        };
-        self.broken = None;
-        if !self.outside.notice.agreed(&settings, &self.link.site) {
-            return Err(End::NotAgreed);
-        }
+        // The file is read each time: another command may have changed it.
         let link = match self.home.link() {
             Ok(link) => link.filter(|link| link.key_id == self.link.key_id),
             // The sender finds the same trouble, and says so.

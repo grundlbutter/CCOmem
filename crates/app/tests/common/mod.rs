@@ -1,10 +1,14 @@
-//! What two test programs share: a site with its upload door on 127.0.0.1,
+//! What the test programs share: a site with its upload door on 127.0.0.1,
 //! which checks each request as PROTOCOL 4 says.
 
-// Each of the two uses its own part of this.
+// Each of them uses its own part of this.
 #![allow(dead_code)]
 
+use ccomem_app::outside::Window;
 use ccomem_app::proto::{b64u_decode, b64u_encode, signed_text};
+use ccomem_app::state::Home;
+use ccomem_notice::{Answer, Notice, NOTICE_VERSION};
+use ccomem_ports::{Store, WebFailure};
 use ccomem_win_user::{sha256, verify};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -23,6 +27,35 @@ pub const NOW: u64 = 1_798_700_000;
 pub fn random_text() -> String {
     let random = ccomem_win_user::random(8).unwrap();
     random.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The answer of a person who agreed to the notice for this host, as the
+/// notice keeps it.
+pub fn agreed_to(host: &str) -> Value {
+    json!({"agreed": true, "share": false, "version": NOTICE_VERSION, "at": NOW, "site": host})
+}
+
+/// Keeps one setting, as the program does.
+pub fn set(home: &Home, key: &str, value: Value) {
+    home.store().unwrap().set(key, Some(value)).unwrap();
+}
+
+/// A PC where no window can be shown.
+pub struct NoWindow;
+
+impl Window for NoWindow {
+    fn show(&self, _: &Notice, _: bool, _: bool) -> Option<Answer> {
+        None
+    }
+}
+
+/// A Home Assistant that nothing may be sent to.
+pub struct NoHa;
+
+impl ccomem_ports::Web for NoHa {
+    fn post_json(&self, _: &str, _: &[u8], _: u32) -> Result<(u16, Vec<u8>), WebFailure> {
+        panic!("something was sent to Home Assistant");
+    }
 }
 
 // ---- The site and its upload door ----

@@ -7,6 +7,7 @@
 
 use crate::address::{upload_address, AddressError, Door, Site};
 use crate::door::{DoorError, NextNumber, SignedDoor};
+use crate::gate;
 use crate::kept::Last;
 use crate::listener::{Answer, Limits, Listener};
 use crate::outside::{Heard, Outside, PcKey};
@@ -15,6 +16,7 @@ use crate::send::End;
 use crate::state::{Home, Link, StateError, KEY_NAME_START};
 use crate::web::WebError;
 use ccomem_win_user::{sha256, Error};
+use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
@@ -166,7 +168,8 @@ pub fn link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<
         Ok(()) => {
             outside.console.say("This PC is linked.");
             if let Ok(Some(link)) = home.link() {
-                if let Some(end) = End::kept(&home.last(&link.key_id)) {
+                let last = home.last(&link.key_id);
+                if let Some(end) = last.ok().as_ref().and_then(End::kept) {
                     outside.console.say(&end.to_string());
                 }
             }
@@ -227,7 +230,16 @@ fn try_link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<
     let mut random = [0u8; 4];
     outside.random.fill(&mut random)?;
     let key_name = format!("{KEY_NAME_START}{:08x}", u32::from_be_bytes(random));
-    let key = outside.keys.create(&key_name)?;
+    // The name is kept first, so that the key is found again when the
+    // program is ended in the middle.
+    home.name_new_key(&key_name)?;
+    let key = match outside.keys.create(&key_name) {
+        Ok(key) => key,
+        Err(error) => {
+            forget_new_key(outside, home);
+            return Err(error.into());
+        }
+    };
     let attempt = Attempt {
         outside,
         home,
@@ -236,17 +248,50 @@ fn try_link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<
         found: &found,
         key_name: &key_name,
         key: &*key,
+        unanswered: Cell::new(false),
     };
     let done = attempt.run();
     drop(key);
-    if done.is_err() {
-        if let Err(error) = outside.keys.delete(&key_name) {
-            say(format!(
-                "The new key {key_name} could not be deleted from Windows' key store: {error}."
-            ));
-        }
+    match done {
+        Ok(()) => forget_new_key(outside, home),
+        Err(_) => delete_new_key(outside, home, &key_name),
     }
     done
+}
+
+/// Deletes a key that no link came of, and then forgets its name. A key that
+/// cannot be deleted keeps its place in the file, so that it is tried again.
+fn delete_new_key(outside: &Outside, home: &Home, key_name: &str) {
+    match outside.keys.delete(key_name) {
+        Ok(_) => forget_new_key(outside, home),
+        Err(error) => outside.console.say(&format!(
+            "The new key {key_name} could not be deleted from Windows' key store: {error}. \
+             It is tried again the next time."
+        )),
+    }
+}
+
+fn forget_new_key(outside: &Outside, home: &Home) {
+    if let Err(error) = home.forget_new_key() {
+        outside.console.say(&format!("{error}."));
+    }
+}
+
+/// Deletes the key of an attempt to link that was broken off: the program was
+/// ended, or the PC went off. Only one who holds [`Home::only_app`] may call
+/// this, for the attempt of another program may still be going on.
+pub(crate) fn delete_unfinished(outside: &Outside, home: &Home) {
+    let key_name = match home.new_key() {
+        Ok(Some(key_name)) => key_name,
+        Ok(None) => return,
+        Err(error) => return outside.console.say(&format!("{error}.")),
+    };
+    match home.link() {
+        Ok(Some(link)) if link.key_name == key_name => forget_new_key(outside, home),
+        Ok(_) => delete_new_key(outside, home, &key_name),
+        // Nobody knows whether the link needs this key.
+        Err(_) => {}
+    }
 }
 
 /// One attempt to link, from the new key on.
@@ -258,6 +303,9 @@ struct Attempt<'a> {
     found: &'a Found,
     key_name: &'a str,
     key: &'a dyn PcKey,
+    /// Whether the site may know of the person's yes although its answer
+    /// never came.
+    unanswered: Cell<bool>,
 }
 
 impl Attempt<'_> {
@@ -294,7 +342,12 @@ impl Attempt<'_> {
         let standing = match standing {
             Ok(standing) => standing,
             Err(why) => {
-                self.take_back(&signed, "/v1/link/undo", &mut next);
+                // A yes that got through made it a link, which is ended in another way.
+                let ways: &[&str] = match self.unanswered.get() {
+                    true => &["/v1/link/undo", "/v1/unlink"],
+                    false => &["/v1/link/undo"],
+                };
+                self.take_back(&signed, ways, &mut next);
                 return Err(why);
             }
         };
@@ -310,13 +363,13 @@ impl Attempt<'_> {
             skip: Vec::new(),
             allowed: Vec::new(),
             refused: Vec::new(),
-            sightings: false,
+            sightings: gate::shares(self.home, self.site),
             other: Default::default(),
         };
         link.remember_skip(&standing.skip);
         if let Err(error) = self.home.save_link(&link) {
             let mut next = |clock_ms: u64| Ok(proto::next_number(number, clock_ms));
-            self.take_back(&signed, "/v1/unlink", &mut next);
+            self.take_back(&signed, &["/v1/unlink"], &mut next);
             return Err(error.into());
         }
         // The answer to the yes is the first set of standing instructions.
@@ -458,7 +511,8 @@ impl Attempt<'_> {
     }
 
     /// Tells the site the person's yes, again and again while it has not
-    /// seen the browser come back.
+    /// seen the browser come back, gives no answer, or cannot take anything
+    /// now. A site that has taken the yes already answers it as it did before.
     fn confirm(&self, signed: &SignedDoor, next: &mut NextNumber) -> Result<Standing, NotLinked> {
         // Another attempt may have linked this PC while this one waited.
         if self.home.link()?.is_some() {
@@ -468,17 +522,23 @@ impl Attempt<'_> {
         let started = clock.running();
         let mut told = false;
         loop {
-            let (status, answer) = signed.post("/v1/link/confirm", b"{}", next)?;
-            if status == 200 {
-                return match proto::standing(&answer) {
-                    Ok(standing) if standing.linked => Ok(standing),
-                    _ => Err(NotLinked::NotUnderstood),
-                };
-            }
-            let (pause, why) = match refused(status, &answer) {
-                NotLinked::Refused(Refusal::NotSeen) => (SEEN_AGAIN, NotLinked::NotSeen),
-                why @ NotLinked::Refused(Refusal::TryLater) => (LATER, why),
-                other => return Err(other),
+            let (pause, why) = match signed.post("/v1/link/confirm", b"{}", next) {
+                Ok((200, answer)) => {
+                    return match proto::standing(&answer) {
+                        Ok(standing) if standing.linked => Ok(standing),
+                        _ => Err(NotLinked::NotUnderstood),
+                    };
+                }
+                Ok((503, _)) => (LATER, NotLinked::Refused(Refusal::TryLater)),
+                Ok((status, answer)) => match refused(status, &answer) {
+                    NotLinked::Refused(Refusal::NotSeen) => (SEEN_AGAIN, NotLinked::NotSeen),
+                    other => return Err(other),
+                },
+                Err(error @ DoorError::Web(WebError::Failed { .. })) => {
+                    self.unanswered.set(true);
+                    (SEEN_AGAIN, NotLinked::Door(error))
+                }
+                Err(error) => return Err(error.into()),
             };
             if clock.running().saturating_sub(started) >= SEEN {
                 return Err(why);
@@ -491,10 +551,14 @@ impl Attempt<'_> {
         }
     }
 
-    /// Tells the site to forget the key, and the person when that failed.
-    fn take_back(&self, signed: &SignedDoor, path: &str, next: &mut NextNumber) {
-        let answer = signed.post(path, b"{}", next);
-        if !matches!(answer, Ok((200, body)) if proto::done(&body)) {
+    /// Tells the site to forget the key, in the first of these ways that it
+    /// takes, and the person when it took none.
+    fn take_back(&self, signed: &SignedDoor, ways: &[&str], next: &mut NextNumber) {
+        let taken = ways.iter().any(|path| {
+            let answer = signed.post(path, b"{}", next);
+            matches!(answer, Ok((200, body)) if proto::done(&body))
+        });
+        if !taken {
             self.say(
                 "The site could not be told that this link is off. If it lists this PC, \
                  remove it there.",

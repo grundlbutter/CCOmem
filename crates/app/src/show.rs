@@ -2,6 +2,7 @@
 //! `characters`, `status`, `preview` and `sent`.
 
 use crate::batch::{self, BODY_MOST};
+use crate::gate;
 use crate::outside::{Heard, Outside};
 use crate::proto::shown;
 use crate::reader::{Book, Reader, ReaderError};
@@ -53,7 +54,13 @@ pub fn preview(outside: &Outside, home: &Home) -> bool {
     let Some((_, book)) = reader_and_book(outside) else {
         return false;
     };
-    let last = home.last(&link.key_id);
+    let last = match home.last(&link.key_id) {
+        Ok(last) => last,
+        Err(error) => {
+            say(&format!("Nothing is sent: {error}."));
+            return false;
+        }
+    };
     match batch::next(&book, &link, &last, true, BODY_MOST, &sha256) {
         Ok(Some(batch)) => outside.console.show(&batch.body(seconds(outside))),
         Ok(None) => say("There is nothing to send now."),
@@ -139,19 +146,29 @@ fn result(word: &str) -> &'static str {
 pub fn status(outside: &Outside, home: &Home) -> bool {
     let say = |text: String| outside.console.say(&text);
     say(format!("CCOmem {}", crate::version()));
-    let (settings, link) = match (home.settings(), home.link()) {
-        (Ok(settings), Ok(link)) => (settings, link),
-        (Err(error), _) | (_, Err(error)) => {
+    if let Some(what) = crate::DEVELOPMENT {
+        say(what.to_owned());
+    }
+    let (settings, store, link) = match (home.settings(), home.store(), home.link()) {
+        (Ok(settings), Ok(store), Ok(link)) => (settings, store, link),
+        (Err(error), ..) | (_, Err(error), _) | (.., Err(error)) => {
             say(format!("{error}."));
             return false;
         }
     };
     let site = link.as_ref().map_or(settings.site(), |link| &link.site);
-    say(match outside.notice.agreed(&settings, site) {
+    say(match gate::agreed(&store, site) {
         true => String::from("Notice: you agreed to it."),
-        false => String::from("Notice: not agreed to yet. Read it: ccomem consent"),
+        false => String::from("Notice: not agreed yet. Read it: ccomem consent"),
     });
     let last = link.as_ref().map(|link| home.last(&link.key_id));
+    let last = match last.transpose() {
+        Ok(last) => last,
+        Err(error) => {
+            say(format!("Nothing is sent: {error}."));
+            None
+        }
+    };
     let end = last.as_ref().and_then(End::kept);
     say(match &link {
         Some(link) if end.is_some() => format!(
@@ -192,8 +209,10 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             None
         }
     };
-    let (Some(link), Some(last)) = (link, last) else {
-        return true;
+    let (link, last) = match (link, last) {
+        (Some(link), Some(last)) => (link, last),
+        // A link whose last batch cannot be told is not in order.
+        (link, _) => return link.is_none(),
     };
     say(match last.time {
         0 => String::from("Last batch: none yet."),

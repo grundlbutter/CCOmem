@@ -14,15 +14,19 @@ pub mod address;
 pub mod batch;
 pub mod commands;
 pub mod door;
+pub mod gate;
 pub mod kept;
 pub mod link;
 pub mod listener;
 pub mod outside;
+pub mod ports;
 pub mod proto;
 pub mod reader;
 pub mod run;
 pub mod send;
 pub mod show;
+#[cfg(feature = "stand-in")]
+pub mod stand_in;
 pub mod state;
 pub mod web;
 
@@ -30,6 +34,14 @@ pub mod web;
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+
+/// What a build that is not for a release says of itself, first of all and
+/// in `ccomem status`. `None` in a release.
+pub const DEVELOPMENT: Option<&str> = if cfg!(feature = "stand-in") {
+    Some("DEVELOPMENT BUILD: this program is for tests. Do not use it with your account.")
+} else {
+    None
+};
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,7 @@
 //! numbers and never a text from outside.
 
 use crate::proto::{self, Standing};
-use crate::state::{failed, Home, Keys, StateError, Trouble, LAST, SENT};
+use crate::state::{broken, failed, Home, Keys, StateError, Trouble, LAST, SENT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -116,17 +116,20 @@ fn hashes(value: &Value) -> Option<Hashes> {
 }
 
 impl Home {
-    /// What is kept about the batches of this key. A file that is missing,
-    /// broken or about another key counts as nothing: then all is sent again,
-    /// which does no harm.
-    pub fn last(&self, key_id: &str) -> Last {
-        let kept = self.read(LAST).ok().flatten();
-        let last = kept.and_then(|keys| Last::read(&keys));
-        last.filter(|last| last.key_id == key_id)
-            .unwrap_or_else(|| Last {
-                key_id: key_id.to_owned(),
-                ..Last::default()
-            })
+    /// What is kept about the batches of this key. When there is no such file,
+    /// or it is about another key, nothing was said to this key yet. A file
+    /// that is there and cannot be used is an error: the site may have ended
+    /// the link in it, so nothing may be sent.
+    pub fn last(&self, key_id: &str) -> Result<Last, StateError> {
+        let last = match self.read(LAST)? {
+            Some(keys) => Some(Last::read(&keys).ok_or(broken(LAST))?),
+            None => None,
+        };
+        let same = last.filter(|last| last.key_id == key_id);
+        Ok(same.unwrap_or_else(|| Last {
+            key_id: key_id.to_owned(),
+            ..Last::default()
+        }))
     }
 
     /// Keeps it, as long as this PC is linked with this key.
@@ -243,20 +246,29 @@ mod tests {
         home.save_last(&last).unwrap();
         assert!(!folder.0.join(LAST).exists());
         home.write(LAST, &last.write()).unwrap();
-        assert_eq!(home.last("one"), last);
+        assert_eq!(home.last("one"), Ok(last));
         let none = Last {
             key_id: String::from("two"),
             ..Last::default()
         };
-        assert_eq!(home.last("two"), none);
+        assert_eq!(home.last("two"), Ok(none.clone()));
         // What an older program was refused may be sent by this one.
         let file = folder.0.join(LAST);
         let text = fs::read_to_string(&file).unwrap();
         fs::write(&file, text.replace(crate::version(), "0.0.1")).unwrap();
-        assert_eq!(home.last("one").refused, Hashes::new());
-        assert_eq!(home.last("one").accepted, some_hashes(1));
+        assert_eq!(home.last("one").unwrap().refused, Hashes::new());
+        assert_eq!(home.last("one").unwrap().accepted, some_hashes(1));
+        // Only a file that is not there says that nothing was said yet.
+        for text in ["", "{", "{}", r#"{"key_id": "two"}"#] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(home.last("two"), Err(broken(LAST)), "{text}");
+        }
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert_eq!(home.last("two").unwrap_err().trouble, Trouble::Read);
+        fs::remove_dir(&file).unwrap();
+        assert_eq!(home.last("two"), Ok(none));
         fs::write(&file, "{").unwrap();
-        assert_eq!(home.last("two"), none);
         home.remove_sent().unwrap();
         assert!(!file.exists());
     }

@@ -5,30 +5,34 @@
 
 mod common;
 
-use ccomem_app::address::{site_address, Page, Site};
+use ccomem_app::address::{site_address, Address, Page, Site};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::link::{link, unlink, NotLinked};
 use ccomem_app::outside::{
-    Browser, Clock, Console, CtrlC, Heard, KeptAnswer, KeyStore, Outside, PcKey, WindowsKeys,
+    Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
     WindowsRandom,
 };
 use ccomem_app::proto::{check_code, check_text, Refusal};
 use ccomem_app::reader::InstalledReader;
 use ccomem_app::state::{Home, Trouble};
-use ccomem_app::web::WinHttp;
+use ccomem_app::web::{Step, Web, WebError, WinHttp};
 use ccomem_win_user::{sha256, Error};
-use common::{random_text, Door, Server, CODE, NOW};
+use common::{agreed_to, random_text, set, Door, NoHa, NoWindow, Server, CODE, NOW};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 const QUESTION: &str = "Start? (yes/no)";
+
+/// The file that keeps the name of a key while its link is being made.
+const NEW_KEY: &str = "new-key.json";
 
 // ---- The PC: its clock, its key store, the person and their browser ----
 
@@ -102,15 +106,21 @@ impl Pc {
     fn outside(&self) -> Outside<'_> {
         Outside {
             web: &WinHttp,
+            ha_web: &NoHa,
             clock: self,
             console: self,
             keys: self,
             browser: self,
             random: &WindowsRandom,
             readers: &InstalledReader,
-            notice: &KeptAnswer,
+            window: &NoWindow,
             stop: &CtrlC,
         }
+    }
+
+    /// The person agreed to the notice for the site of this test.
+    fn agree(&self) {
+        set(&self.home(), "consent", agreed_to(self.site().host()));
     }
 
     fn link(&self) -> Result<(), NotLinked> {
@@ -263,6 +273,14 @@ impl Console for Pc {
         }
         self.wait(most);
         Heard::Nothing
+    }
+
+    fn hear_secret(&self, _most: Duration) -> Heard {
+        panic!("no secret is asked for here");
+    }
+
+    fn attended(&self) -> bool {
+        false
     }
 }
 
@@ -552,11 +570,141 @@ fn a_yes_that_is_refused_undoes_the_link() {
 #[test]
 fn a_link_that_cannot_be_kept_is_ended() {
     let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
-    // The name of the program's folder is taken by a file.
-    std::fs::write(&pc.folder, "").unwrap();
+    // Another program holds the lock of link.json all the time.
+    std::fs::create_dir_all(&pc.folder).unwrap();
+    let _held = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(pc.folder.join("link.lock"))
+        .unwrap();
     assert!(matches!(pc.link(), Err(NotLinked::State(error)) if error.trouble == Trouble::Write));
     assert_eq!(pc.paths(), ["/v1/link", "/v1/link/confirm", "/v1/unlink"]);
-    assert!(!pc.has_key());
+    pc.check_nothing_left();
+    assert!(!pc.folder.join(NEW_KEY).exists());
+}
+
+#[test]
+fn without_a_place_for_its_name_no_key() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    // The name of the program's folder is taken by a file.
+    std::fs::write(&pc.folder, "").unwrap();
+    assert!(matches!(pc.link(), Err(NotLinked::State(error)) if error.name == NEW_KEY));
+    assert!(pc.paths().is_empty() && pc.keys.borrow().is_empty());
+}
+
+/// A web that loses the answers to the first yeses after they were given.
+struct Loses {
+    left: Cell<usize>,
+}
+
+impl Web for Loses {
+    fn send(
+        &self,
+        method: &str,
+        to: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        let answer = WinHttp.send(method, to, headers, body);
+        if to.path() == "/v1/link/confirm" && self.left.get() > 0 {
+            self.left.set(self.left.get() - 1);
+            let (step, code) = (Step::Receive, 12030);
+            return Err(WebError::Failed { step, code });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_lost_answer_is_asked_for_again() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    let web = Loses { left: Cell::new(2) };
+    let mut outside = pc.outside();
+    outside.web = &web;
+    assert_eq!(link(&outside, &pc.home(), &pc.site(), "My PC"), Ok(()));
+    pc.browser_is_done();
+    assert_eq!(pc.paths()[1..], ["/v1/link/confirm"; 3]);
+    assert!(!pc.folder.join(NEW_KEY).exists());
+    assert!(unlink(&pc.outside(), &pc.home()));
+}
+
+#[test]
+fn without_any_answer_the_link_is_undone() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    let left = Cell::new(usize::MAX);
+    let web = Loses { left };
+    // The site knows the link by then, and does not take an undo for it.
+    let refusal = (
+        "/v1/link/undo",
+        403,
+        json!({"ok": false, "error": "not-confirmed"}),
+    );
+    pc.door.lock().unwrap().instead.push_back(refusal);
+    let mut outside = pc.outside();
+    outside.web = &web;
+    let done = link(&outside, &pc.home(), &pc.site(), "My PC");
+    pc.browser_is_done();
+    assert!(matches!(done, Err(NotLinked::Door(_))), "{done:?}");
+    let waited = pc.running();
+    assert!((Duration::from_secs(120)..Duration::from_secs(130)).contains(&waited));
+    let paths = pc.paths();
+    assert!(paths.len() > 50 && paths.ends_with(&["/v1/unlink".to_owned()]));
+    assert!(!pc.door.lock().unwrap().linked);
+    pc.check_nothing_left();
+}
+
+/// Leaves a key behind, as a program does that is ended while it links.
+fn break_off(pc: &Pc, name: &str) {
+    drop(pc.create(name).unwrap());
+    std::fs::create_dir_all(&pc.folder).unwrap();
+    let kept = json!({"key_name": name}).to_string();
+    std::fs::write(pc.folder.join(NEW_KEY), kept).unwrap();
+}
+
+#[test]
+fn the_key_of_a_broken_link_goes_later() {
+    let name = format!("ccomem-device-{}", &random_text()[..8]);
+    for command in [Command::Run, Command::Unlink, Command::Link { site: None }] {
+        let mut pc = Pc::new(Plays::Nothing, &[]);
+        pc.home().save_site(&pc.site()).unwrap();
+        pc.agree();
+        pc.server.take();
+        break_off(&pc, &name);
+        // While another attempt or an app may need the key, it stays.
+        if command != (Command::Link { site: None }) {
+            let held = pc.home().only_app().unwrap();
+            commands::run(command.clone(), &pc.outside(), &pc.home());
+            assert!(pc.has_key());
+            drop(held);
+        }
+        commands::run(command.clone(), &pc.outside(), &pc.home());
+        assert!(!pc.has_key(), "{command:?}");
+        assert!(!pc.folder.join(NEW_KEY).exists());
+    }
+}
+
+#[test]
+fn the_key_of_the_link_itself_stays() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    assert_eq!(pc.link(), Ok(()));
+    assert!(!pc.folder.join(NEW_KEY).exists());
+    let kept = json!({"key_name": pc.home().link().unwrap().unwrap().key_name});
+    std::fs::write(pc.folder.join(NEW_KEY), kept.to_string()).unwrap();
+    pc.agree();
+    let mut stopped = pc.outside();
+    stopped.stop = &Stopped;
+    assert!(commands::run(Command::Run, &stopped, &pc.home()));
+    assert!(pc.has_key() && !pc.folder.join(NEW_KEY).exists());
+}
+
+/// A person who pressed Ctrl+C at once.
+struct Stopped;
+
+impl Stop for Stopped {
+    fn asked(&self) -> bool {
+        true
+    }
 }
 
 #[test]
@@ -697,6 +845,7 @@ fn unlinking_ends_a_running_app_first() {
         drop(running);
         linked
     });
+    pc.agree();
     assert!(commands::run(Command::Unlink, &pc.outside(), &pc.home()));
     assert!(app.join().unwrap());
     assert!(pc.said("It is ended first.") && pc.said("It has ended."));
@@ -707,10 +856,8 @@ fn unlinking_ends_a_running_app_first() {
 fn an_app_that_goes_on_stops_linking() {
     let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
     let running = pc.home().only_app().unwrap();
-    let mut settings = pc.home().settings().unwrap();
     let site = pc.site();
-    settings.set("consent", json!({"agreed": true, "site": site.to_string()}));
-    pc.home().save_settings(&settings).unwrap();
+    pc.agree();
     let link = Command::Link { site: Some(site) };
     assert!(!commands::run(link, &pc.outside(), &pc.home()));
     assert!(pc.said("It did not end in time."));
@@ -720,4 +867,32 @@ fn an_app_that_goes_on_stops_linking() {
     assert!(!pc.has_key());
     drop(running);
     pc.check_nothing_left_of_the_app();
+}
+
+/// `--no-browser` of a development build: nothing is opened, and the address
+/// of the page is shown to be opened by hand.
+#[cfg(feature = "stand-in")]
+#[test]
+fn no_browser_shows_the_address_alone() {
+    use ccomem_app::stand_in::NoBrowser;
+    let pc = Pc::new(Plays::NoBrowser, &[(QUESTION, "yes")]);
+    let mut outside = pc.outside();
+    outside.browser = &NoBrowser;
+    let done = link(&outside, &pc.home(), &pc.site(), "My PC");
+    pc.browser_is_done();
+    assert_eq!(done, Ok(()));
+    assert!(pc.opened.borrow().is_empty());
+    assert!(pc.said(&format!("{}/link#v=1&key=", pc.site())));
+    assert!(!pc.said("back="));
+
+    // With a code that was typed in, only a browser could take the value of
+    // the way back. It is not shown, so the link ends there.
+    let replies = [("paste the code", CODE), (QUESTION, "yes")];
+    let pc = Pc::new(Plays::ApproveOnly, &replies);
+    let mut outside = pc.outside();
+    outside.browser = &NoBrowser;
+    let done = link(&outside, &pc.home(), &pc.site(), "My PC");
+    assert!(done.is_err());
+    assert!(pc.opened.borrow().is_empty() && !pc.said("back="));
+    pc.check_nothing_left();
 }

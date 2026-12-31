@@ -211,7 +211,9 @@ Two things are held by tests on the built files: the reader imports no network l
    - **A plain yes or no.** The app asks:
      `This PC will send your characters to the account <name> at <site name>. Start?`
      After a yes it confirms the link with the site. The site takes that only once the link is seen; until
-     then the app tries again every 2 s, for up to 2 minutes. After a no, after 10 minutes without an answer,
+     then the app tries again every 2 s, for up to 2 minutes. An answer that is lost on the way, or that says
+     that the site cannot take anything now, is asked for again within the same 2 minutes, and the site
+     answers a repeated yes as it did the first one. After a no, after 10 minutes without an answer,
      or when the link is not seen after those 2 minutes, the app undoes the link: the key is deleted on both
      sides. In the last case it says that the browser did not come back signed in to the account that
      approved. Nothing but the requests of linking is sent before that yes.

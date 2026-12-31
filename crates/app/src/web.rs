@@ -4,10 +4,13 @@
 //! place, so no test of the logic needs a network. [`WinHttp`] is the real
 //! thing: it passes each request on to Windows' own HTTP client.
 
-use crate::address::Address;
+use crate::address::{host_and_port, Address};
 use crate::outside::Stop;
+use ccomem_ha::HaAddress;
+use ccomem_ports::WebFailure;
 use ccomem_win_user::{request_unless, Error, HttpError, Limits, Response};
 use std::fmt;
+use std::time::{Duration, Instant};
 
 pub use ccomem_win_user::Step;
 
@@ -128,6 +131,80 @@ impl Web for WinHttp {
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), WebError> {
         send(method, address, headers, body, &|| false)
+    }
+}
+
+/// The way to the person's own Home Assistant. It goes the way of every
+/// request: through no proxy, after no redirect, and over `https` only to a
+/// server whose certificate Windows accepts.
+///
+/// Whatever address it is given, it looks at that address itself. Plain
+/// `http` goes only to a host that is local by its form, or to this PC.
+/// The address can hold a key, so no error holds any of it.
+pub struct HaWeb;
+
+/// The number Windows gives when a step of a request took too long.
+const TIMED_OUT: u32 = 12002;
+
+/// The parts of an address that a message may go to. `None` for any other.
+fn allowed(address: &str) -> Option<(bool, String, u16, &str)> {
+    let (scheme, rest) = address.split_once("://")?;
+    let (authority, _) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = rest.strip_prefix(authority)?;
+    // The rule for hosts is the one that a typed address is held to.
+    let origin = HaAddress::parse(&format!("{scheme}://{authority}")).ok()?;
+    let (scheme, host) = origin.as_str().split_once("://")?;
+    let secure = scheme == "https";
+    let (host, port) = host_and_port(host);
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None if secure => 443,
+        None => 80,
+    };
+    Some((secure, host.to_owned(), port, path))
+}
+
+impl ccomem_ports::Web for HaWeb {
+    fn post_json(
+        &self,
+        address: &str,
+        body: &[u8],
+        time_limit_ms: u32,
+    ) -> Result<(u16, Vec<u8>), WebFailure> {
+        let (secure, host, port, path) = allowed(address).ok_or(WebFailure::Other)?;
+        let to = ccomem_win_user::Address {
+            secure,
+            host: &host,
+            port,
+            path,
+        };
+        let whole = Duration::from_millis(time_limit_ms.into());
+        let limits = Limits {
+            resolve: whole,
+            connect: whole,
+            send: whole,
+            receive: whole,
+            ..Limits::default()
+        };
+        let headers = [("Content-Type", "application/json")];
+        let started = Instant::now();
+        let over = || started.elapsed() >= whole;
+        let answer = request_unless("POST", &to, &headers, body, &limits, &over);
+        match answer.map_err(WebError::from) {
+            Ok(Response { status, body }) => Ok((status, body)),
+            Err(error) => Err(match error {
+                WebError::Stopped
+                | WebError::Failed {
+                    code: TIMED_OUT, ..
+                } => WebFailure::TimedOut,
+                WebError::Failed {
+                    step: Step::Resolve | Step::Connect,
+                    ..
+                } => WebFailure::NoConnection,
+                WebError::TooLarge => WebFailure::TooLarge,
+                WebError::NotSent | WebError::Failed { .. } => WebFailure::Other,
+            }),
+        }
     }
 }
 
@@ -308,5 +385,45 @@ mod tests {
             WebError::TooLarge.to_string(),
             "too large: the body of the answer is over the limit"
         );
+    }
+
+    #[test]
+    fn plain_http_stays_at_home() {
+        let far = ["example", "com"].join(".");
+        let v4 = |parts: [u8; 4]| parts.map(|part| part.to_string()).join(".");
+        let path = "/api/webhook/made-up";
+        let near = [
+            v4([127, 0, 0, 1]),
+            v4([192, 168, 1, 2]),
+            v4([10, 1, 2, 3]),
+            String::from("localhost"),
+            ["homeassistant", "local"].join("."),
+            String::from("[::1]"),
+        ];
+        for host in near {
+            let address = format!("http://{host}:8123{path}");
+            let expected = Some((false, host.clone(), 8123, path));
+            assert_eq!(allowed(&address), expected, "{host}");
+            let address = format!("HTTPS://{host}{path}");
+            assert_eq!(allowed(&address), Some((true, host, 443, path)));
+        }
+        let address = format!("https://{far}{path}");
+        assert_eq!(allowed(&address), Some((true, far.clone(), 443, path)));
+        for host in [
+            far.clone(),
+            v4([8, 8, 8, 8]),
+            v4([172, 32, 0, 1]),
+            format!("127.0.0.1.{far}"),
+            format!("127.0.0.1@{far}"),
+            format!("{far}#.local"),
+            format!("{far}?.local"),
+            String::from("[::]"),
+            String::new(),
+        ] {
+            assert_eq!(allowed(&format!("http://{host}{path}")), None, "{host}");
+        }
+        for address in ["", "localhost/a", "ftp://localhost/a", "file:///a"] {
+            assert_eq!(allowed(address), None, "{address}");
+        }
     }
 }

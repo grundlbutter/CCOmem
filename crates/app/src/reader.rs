@@ -7,9 +7,28 @@ use ccomem_win_user::{connect, Pipe, PipeError, Trust};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// The name of the reader's data pipe.
 const PIPE: &str = "ccomem-data";
+
+/// Who must have made that pipe. It does not matter where the reader's file
+/// lies, or where this program was started from: only a program with
+/// administrator rights, or a part of Windows, can make a pipe that belongs
+/// to the administrators.
+const TRUST: Trust = Trust::Administrators;
+
+/// The folder of this program inside the machine's program folder, and the
+/// reader's file in it.
+const FOLDER: &str = "CCOmem";
+const READER_FILE: &str = "ccomem-reader.exe";
+
+/// The file of the installed reader, in the machine's program folder. That is
+/// the only reader the program ever starts, wherever it was started from
+/// itself.
+pub fn installed_reader(program_files: &Path) -> PathBuf {
+    program_files.join(FOLDER).join(READER_FILE)
+}
 
 /// The version of the local API that this program knows.
 const API: u64 = 1;
@@ -23,6 +42,8 @@ pub enum ReaderError {
     NotUnderstood,
     /// The reader refused, with this error word.
     Refused(&'static str),
+    /// The reader was not asked, for the person did not agree to the notice.
+    NotAgreed,
 }
 
 impl ReaderError {
@@ -34,6 +55,7 @@ impl ReaderError {
             ReaderError::Pipe(_) => "pipe",
             ReaderError::NotUnderstood => "not-understood",
             ReaderError::Refused(word) => word,
+            ReaderError::NotAgreed => "not-agreed",
         }
     }
 }
@@ -46,6 +68,9 @@ impl fmt::Display for ReaderError {
                 f.write_str("the reader gave an answer that this program does not understand")
             }
             ReaderError::Refused(word) => write!(f, "the reader refused (\"{word}\")"),
+            ReaderError::NotAgreed => {
+                f.write_str("it is not asked before you agreed to the notice")
+            }
         }
     }
 }
@@ -121,7 +146,25 @@ pub struct InstalledReader;
 
 impl Readers for InstalledReader {
     fn connect(&self) -> Result<Box<dyn Reader>, ReaderError> {
-        Ok(Box::new(connect(PIPE, &Trust::Administrators)?))
+        Ok(Box::new(connect(PIPE, &TRUST)?))
+    }
+}
+
+/// A reader that a development build asks in the real one's place.
+#[cfg(feature = "stand-in")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandInReader {
+    /// The name of its data pipe.
+    pub pipe: String,
+    /// The program that must be at the other end of that pipe.
+    pub program: PathBuf,
+}
+
+#[cfg(feature = "stand-in")]
+impl Readers for StandInReader {
+    fn connect(&self) -> Result<Box<dyn Reader>, ReaderError> {
+        let trust = Trust::Program(self.program.clone());
+        Ok(Box::new(connect(&self.pipe, &trust)?))
     }
 }
 
@@ -295,6 +338,28 @@ mod tests {
             json!(null),
             json!(1u64 << 53),
         ]
+    }
+
+    #[test]
+    fn other_players_in_a_book_are_left_there() {
+        let answer = br#"{"ok": true, "rev": 1, "builds": {"serial": 1}, "online": [],
+            "sightings": [{"name": "Charlie", "level": 70}],
+            "characters": [{"uid": 1000001, "name": "Alpha", "level": 70, "seen": 5,
+                "sections": {}}]}"#;
+        let book = read_book(answer).unwrap();
+        assert_eq!(book.characters.len(), 1);
+        assert!(!format!("{book:?}").contains("Charlie"));
+    }
+
+    #[test]
+    fn only_the_installed_reader_is_trusted() {
+        assert_eq!((PIPE, TRUST), ("ccomem-data", Trust::Administrators));
+        for (folder, file) in [
+            (r"X:\Programs", r"X:\Programs\CCOmem\ccomem-reader.exe"),
+            (r"Y:\Other one\", r"Y:\Other one\CCOmem\ccomem-reader.exe"),
+        ] {
+            assert_eq!(installed_reader(Path::new(folder)), Path::new(file));
+        }
     }
 
     #[test]

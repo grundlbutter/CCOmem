@@ -6,6 +6,11 @@ version = 4
 name = "ccomem-app"
 version = "0.1.0"
 dependencies = [
+ "ccomem-ha",
+ "ccomem-notice",
+ "ccomem-ports",
+ "ccomem-settings",
+ "ccomem-win-ui",
  "ccomem-win-user",
  "httparse",
  "serde_json",

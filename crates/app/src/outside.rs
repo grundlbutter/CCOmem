@@ -1,29 +1,35 @@
 //! What the logic needs from the PC around it: the time, a person to talk
 //! to, the key store, the browser and random bytes. Each is a small trait
 //! here, with the real thing next to it. The web has a file of its own,
-//! [`crate::web`].
+//! [`crate::web`], and what the other crates of this program want to have
+//! from outside is made of these in [`crate::ports`].
 
-use crate::address::{Page, Site};
+use crate::address::Page;
 use crate::reader::Readers;
-use crate::state::{Home, Settings};
+use crate::state::Home;
 use crate::web::Web;
+use ccomem_notice::{Answer, Notice, NoticeUi};
+use ccomem_win_ui::WinNoticeUi;
 use ccomem_win_user::{Error, Key};
 use std::cell::RefCell;
-use std::io::{BufRead, Read, Write};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::io::Write;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Everything outside of the logic, as one value to pass on.
 #[derive(Clone, Copy)]
 pub struct Outside<'a> {
+    /// The way to the site.
     pub web: &'a dyn Web,
+    /// The way to the person's own Home Assistant.
+    pub ha_web: &'a dyn ccomem_ports::Web,
     pub clock: &'a dyn Clock,
     pub console: &'a dyn Console,
     pub keys: &'a dyn KeyStore,
     pub browser: &'a dyn Browser,
     pub random: &'a dyn Random,
     pub readers: &'a dyn Readers,
-    pub notice: &'a dyn Notice,
+    pub window: &'a dyn Window,
     pub stop: &'a dyn Stop,
 }
 
@@ -83,42 +89,87 @@ pub trait Console {
     fn show(&self, bytes: &[u8]);
     /// Waits for the next line, at most this long.
     fn hear(&self, most: Duration) -> Heard;
+    /// The same for a secret, which is not shown while it is typed.
+    fn hear_secret(&self, most: Duration) -> Heard;
+    /// Whether a person can type here. Input that comes from a file or from
+    /// another program is no person.
+    fn attended(&self) -> bool;
 }
 
 /// The most bytes of one typed line that are kept.
 const LINE_MOST: u64 = 4096;
 
-/// The program's own console. A thread reads what is typed from the first
-/// time somebody wants to hear it, and ends with the program.
+/// The program's own console. A thread reads what is typed, one line each
+/// time somebody wants to hear one, and ends with the program.
 #[derive(Default)]
 pub struct Terminal {
-    lines: RefCell<Option<Receiver<String>>>,
+    typing: RefCell<Option<Typing>>,
 }
 
-/// Passes on line after line of what is typed, until nobody listens or
-/// nothing more can come.
-fn read_lines(mut from: impl BufRead + Send + 'static) -> Receiver<String> {
-    let (pass_on, lines) = channel();
-    std::thread::spawn(move || loop {
-        let mut line = Vec::new();
-        match from.by_ref().take(LINE_MOST).read_until(b'\n', &mut line) {
-            Ok(1..) => {}
-            Ok(0) | Err(_) => return,
-        }
-        let line = String::from_utf8_lossy(&line).trim().to_owned();
-        if pass_on.send(line).is_err() {
-            return;
-        }
-    });
-    lines
+/// The thread that reads, as the program talks to it.
+struct Typing {
+    /// Asks for one line. `true` when it must not be shown.
+    ask: Sender<bool>,
+    /// The lines that were asked for. `None` when no more can come.
+    lines: Receiver<Option<String>>,
+    /// Whether a line was asked for that did not come yet.
+    waiting: bool,
 }
 
-/// Waits for the next line that such a thread passes on.
-fn next_line(lines: &Receiver<String>, most: Duration) -> Heard {
-    match lines.recv_timeout(most) {
-        Ok(line) => Heard::Line(line),
-        Err(RecvTimeoutError::Timeout) => Heard::Nothing,
-        Err(RecvTimeoutError::Disconnected) => Heard::Closed,
+impl Typing {
+    fn start(mut read: impl FnMut(bool) -> Option<String> + Send + 'static) -> Typing {
+        let (ask, asked) = channel();
+        let (pass_on, lines) = channel();
+        std::thread::spawn(move || {
+            for hidden in asked {
+                let line = read(hidden);
+                let over = line.is_none();
+                if pass_on.send(line).is_err() || over {
+                    return;
+                }
+            }
+        });
+        Typing {
+            ask,
+            lines,
+            waiting: false,
+        }
+    }
+
+    /// Waits for the next line. The wait for an earlier line goes on when
+    /// that one did not come in its time. A secret does not take part in
+    /// such a wait, for the console already shows what is typed for it.
+    fn next(&mut self, hidden: bool, most: Duration) -> Heard {
+        if self.waiting && hidden {
+            return Heard::Closed;
+        }
+        if !self.waiting && self.ask.send(hidden).is_err() {
+            return Heard::Closed;
+        }
+        self.waiting = true;
+        match self.lines.recv_timeout(most) {
+            Ok(Some(line)) => {
+                self.waiting = false;
+                Heard::Line(line.trim().to_owned())
+            }
+            Err(RecvTimeoutError::Timeout) => Heard::Nothing,
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => Heard::Closed,
+        }
+    }
+}
+
+impl Terminal {
+    fn next(&self, hidden: bool, most: Duration) -> Heard {
+        let read = |hidden: bool| {
+            let line = match hidden {
+                true => ccomem_win_user::read_hidden_line(LINE_MOST),
+                false => ccomem_win_user::read_line(LINE_MOST),
+            };
+            line.ok().flatten()
+        };
+        let mut typing = self.typing.borrow_mut();
+        let typing = typing.get_or_insert_with(|| Typing::start(read));
+        typing.next(hidden, most)
     }
 }
 
@@ -135,9 +186,20 @@ impl Console for Terminal {
     }
 
     fn hear(&self, most: Duration) -> Heard {
-        let mut lines = self.lines.borrow_mut();
-        let from = || read_lines(std::io::BufReader::new(std::io::stdin()));
-        next_line(lines.get_or_insert_with(from), most)
+        self.next(false, most)
+    }
+
+    fn hear_secret(&self, most: Duration) -> Heard {
+        let heard = self.next(true, most);
+        if self.attended() {
+            // The Enter at its end was not shown either.
+            self.say("");
+        }
+        heard
+    }
+
+    fn attended(&self) -> bool {
+        ccomem_win_user::input_is_console()
     }
 }
 
@@ -216,31 +278,19 @@ impl Random for WindowsRandom {
     }
 }
 
-/// Whether the person agreed to the notice about their data.
-pub trait Notice {
-    /// Whether they agreed to the notice that named this site. An answer for
-    /// one site does not count for another.
-    fn agreed(&self, settings: &Settings, site: &Site) -> bool;
+/// The notice as a window.
+pub trait Window {
+    /// Shows the notice and waits for the answer. `None` when no window can
+    /// be shown, so that nobody was asked.
+    fn show(&self, notice: &Notice, share_now: bool, again: bool) -> Option<Answer>;
 }
 
-/// The answer to the notice as `settings.json` holds it, under the key
-/// `consent`. Whatever is not a clear yes for this site counts as a no.
-pub struct KeptAnswer;
+/// The window that `ccomem-win-ui` opens.
+pub struct NoticeWindow;
 
-impl Notice for KeptAnswer {
-    fn agreed(&self, settings: &Settings, site: &Site) -> bool {
-        let site = site.to_string();
-        let Some(answer) = settings.get("consent") else {
-            return false;
-        };
-        let named = answer.get("site").and_then(|named| named.as_str());
-        // The notice shows a site without the `https://` in front of it.
-        let same = |named: &str| {
-            named.eq_ignore_ascii_case(&site)
-                || Some(named.to_ascii_lowercase().as_str()) == site.strip_prefix("https://")
-        };
-        answer.get("agreed").and_then(|agreed| agreed.as_bool()) == Some(true)
-            && named.is_some_and(same)
+impl Window for NoticeWindow {
+    fn show(&self, notice: &Notice, share_now: bool, again: bool) -> Option<Answer> {
+        WinNoticeUi::new().show(notice, share_now, again)
     }
 }
 
@@ -271,47 +321,40 @@ impl Stop for CtrlCOrCommand<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address::site_address;
-    use serde_json::json;
-
-    #[test]
-    fn only_a_clear_yes_for_the_site_counts() {
-        let nowhere = std::env::temp_dir().join("ccomem-test-no-such-folder");
-        let mut settings = Home::new(nowhere).settings().unwrap();
-        let site = site_address("https://example.com").unwrap();
-        assert!(!KeptAnswer.agreed(&settings, &site));
-        for (answer, agreed) in [
-            (json!({"agreed": true, "site": "example.com"}), true),
-            (json!({"agreed": true, "site": "https://example.com"}), true),
-            (json!({"agreed": false, "site": "example.com"}), false),
-            (json!({"agreed": "true", "site": "example.com"}), false),
-            (json!({"agreed": true, "site": "other.example.com"}), false),
-            (json!({"agreed": true}), false),
-            (json!(true), false),
-        ] {
-            settings.set("consent", answer.clone());
-            assert_eq!(KeptAnswer.agreed(&settings, &site), agreed, "{answer}");
-        }
-    }
 
     const LONG: Duration = Duration::from_secs(20);
 
     #[test]
     fn typed_lines_come_one_by_one() {
-        let typed = format!("yes\r\n\n  no \n\u{fc}\n{}", "a".repeat(5000));
-        let lines = read_lines(std::io::Cursor::new(typed.into_bytes()));
-        let next = || next_line(&lines, LONG);
-        for line in ["yes", "", "no", "\u{fc}", &"a".repeat(4096)] {
-            assert_eq!(next(), Heard::Line(line.to_owned()));
+        let mut typed = vec!["yes", "", " no "].into_iter();
+        let mut typing = Typing::start(move |_| typed.next().map(str::to_owned));
+        for line in ["yes", "", "no"] {
+            assert_eq!(typing.next(false, LONG), Heard::Line(line.to_owned()));
         }
-        assert_eq!(next(), Heard::Line("a".repeat(904)));
-        assert_eq!(next(), Heard::Closed);
+        assert_eq!(typing.next(false, LONG), Heard::Closed);
+        assert_eq!(typing.next(false, LONG), Heard::Closed);
+        assert_eq!(typing.next(true, LONG), Heard::Closed);
     }
 
     #[test]
-    fn a_wait_without_a_line_ends() {
-        let (_kept_open, lines) = channel();
-        assert_eq!(next_line(&lines, Duration::ZERO), Heard::Nothing);
+    fn a_secret_is_read_as_one() {
+        // What is read says how it was read.
+        let mut typing = Typing::start(|hidden| Some(hidden.to_string()));
+        assert_eq!(typing.next(false, LONG), Heard::Line("false".to_owned()));
+        assert_eq!(typing.next(true, LONG), Heard::Line("true".to_owned()));
+        assert_eq!(typing.next(false, LONG), Heard::Line("false".to_owned()));
+    }
+
+    #[test]
+    fn a_wait_without_a_line_ends_and_goes_on() {
+        let (typed, lines) = channel::<String>();
+        let mut typing = Typing::start(move |_| lines.recv().ok());
+        assert_eq!(typing.next(false, Duration::ZERO), Heard::Nothing);
+        // A secret typed now would be shown, so nobody is asked for one.
+        assert_eq!(typing.next(true, LONG), Heard::Closed);
+        typed.send("late".to_owned()).unwrap();
+        assert_eq!(typing.next(false, LONG), Heard::Line("late".to_owned()));
+        assert_eq!(typing.next(false, Duration::ZERO), Heard::Nothing);
     }
 
     #[test]

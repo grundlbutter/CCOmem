@@ -9,8 +9,7 @@ use ccomem_app::address::{site_address, upload_address, Page};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::door::SignedDoor;
 use ccomem_app::outside::{
-    Browser, Clock, Console, Heard, KeptAnswer, KeyStore, Outside, PcKey, Stop, WindowsKeys,
-    WindowsRandom,
+    Browser, Clock, Console, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys, WindowsRandom,
 };
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
@@ -18,7 +17,7 @@ use ccomem_app::send::{End, Sender};
 use ccomem_app::state::{Choice, Home, Link};
 use ccomem_app::web::WinHttp;
 use ccomem_win_user::{sha256, Error, PipeError};
-use common::{random_text, Server, NOW};
+use common::{agreed_to, random_text, set, NoHa, NoWindow, Server, NOW};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -176,14 +175,12 @@ impl Pc {
             other: Default::default(),
         };
         pc.home().save_link(&link).unwrap();
-        pc.answer_notice(json!({"agreed": true, "site": site.to_string()}));
+        pc.answer_notice(agreed_to(site.host()));
         pc
     }
 
     fn answer_notice(&self, answer: Value) {
-        let mut settings = self.home().settings().unwrap();
-        settings.set("consent", answer);
-        self.home().save_settings(&settings).unwrap();
+        set(&self.home(), "consent", answer);
     }
 
     fn home(&self) -> Home {
@@ -203,13 +200,14 @@ impl Pc {
     fn outside(&self) -> Outside<'_> {
         Outside {
             web: &WinHttp,
+            ha_web: &NoHa,
             clock: self,
             console: self,
             keys: self,
             browser: self,
             random: &WindowsRandom,
             readers: self,
-            notice: &KeptAnswer,
+            window: &NoWindow,
             stop: self,
         }
     }
@@ -362,6 +360,14 @@ impl Console for Pc {
         let typed = self.typed.borrow_mut().pop_front();
         typed.map_or(Heard::Closed, |line| Heard::Line(line.to_owned()))
     }
+
+    fn hear_secret(&self, _most: Duration) -> Heard {
+        panic!("no secret is asked for here");
+    }
+
+    fn attended(&self) -> bool {
+        false
+    }
 }
 
 impl Browser for Pc {
@@ -428,12 +434,9 @@ fn a_start_sends_once_even_without_news() {
 #[test]
 fn without_a_yes_no_pipe_is_opened() {
     let pc = Pc::new();
-    let site = pc.link().site.to_string();
-    for answer in [
-        json!(null),
-        json!({"agreed": false, "site": site}),
-        json!({"agreed": true, "site": "https://example.com"}),
-    ] {
+    let mut no = agreed_to("127.0.0.1");
+    no["agreed"] = json!(false);
+    for answer in [json!(null), no, agreed_to("example.com")] {
         pc.answer_notice(answer);
         assert!(!pc.run(600));
     }
@@ -471,9 +474,7 @@ fn a_run_needs_a_link_and_its_key() {
     assert_eq!(pc.said("The key of this link is not on this PC"), 2);
     let site = pc.link().site;
     pc.home().remove_link().unwrap();
-    let mut settings = pc.home().settings().unwrap();
-    settings.set_site(&site);
-    pc.home().save_settings(&settings).unwrap();
+    pc.home().save_site(&site).unwrap();
     assert!(!pc.run(600));
     assert_eq!(pc.said("This PC is not linked"), 1);
     assert_eq!(pc.has.borrow().connects, 0);
@@ -589,7 +590,7 @@ fn a_skipped_character_is_dropped() {
     let bodies = pc.bodies();
     assert!(bodies[0].to_string().contains("Bravo"));
     assert!(!bodies[1].to_string().contains("Bravo"));
-    let last = pc.home().last(&pc.link().key_id);
+    let last = pc.home().last(&pc.link().key_id).unwrap();
     assert!(last.accepted.contains_key(&ALPHA) && !last.accepted.contains_key(&BRAVO));
 }
 
@@ -761,7 +762,8 @@ fn an_answer_beyond_its_sizes_is_void() {
         assert!(after.number > before.number);
         after.number = before.number;
         assert_eq!(after, before);
-        assert!(pc.home().last(&before.key_id).accepted.is_empty());
+        let last = pc.home().last(&before.key_id).unwrap();
+        assert!(last.accepted.is_empty());
         assert!(pc.has.borrow().skipped.is_empty());
         assert_eq!(pc.times(), [0]);
         // It counts as "try later": the same batch goes again after a minute.
@@ -952,7 +954,7 @@ fn a_skip_that_waits_outlives_the_program() {
     });
     // As if the file had been held when the answer came.
     pc.home().save_link(&link).unwrap();
-    let mut last = pc.home().last(&link.key_id);
+    let mut last = pc.home().last(&link.key_id).unwrap();
     last.skip = vec![ALPHA];
     pc.home().save_last(&last).unwrap();
     pc.wait_seconds(120);
@@ -998,6 +1000,66 @@ fn broken_settings_are_said_once() {
     assert_eq!(pc.said("Nothing is sent: settings.json is broken"), 1);
     assert!(pc.log().contains(" file-trouble settings.json 0\n"));
     assert_eq!(pc.times(), [0, 200]);
+}
+
+/// What the site said last may have ended the link. So a file that does not
+/// tell keeps everything here.
+#[test]
+fn a_broken_last_json_stops_the_sending() {
+    let pc = Pc::new();
+    let file = pc.folder.join("last.json");
+    std::fs::write(&file, "{").unwrap();
+    let there = file.clone();
+    pc.at(200, move |_| std::fs::remove_file(&there).unwrap());
+    assert!(pc.run(100));
+    assert!(pc.times().is_empty());
+    let text = "Nothing is sent: last.json is broken";
+    assert_eq!(pc.said(text), 1);
+    assert!(pc.log().contains(" file-trouble last.json 0\n"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    assert!(!pc.command(Command::Preview) && !pc.command(Command::Status));
+    assert_eq!(pc.said(text), 3);
+    assert!(pc.shown.borrow().is_empty());
+    assert!(pc.run(300));
+    assert_eq!(pc.times(), [200]);
+}
+
+/// The person may share what is seen of other players and the site may ask
+/// for it: this version of the program has nothing of the kind in a batch.
+#[test]
+fn nothing_of_other_players_is_ever_sent() {
+    let pc = Pc::new();
+    let mut shares = agreed_to("127.0.0.1");
+    shares["share"] = json!(true);
+    pc.answer_notice(shares);
+    pc.change(|link| link.sightings = true);
+    pc.door().standing["players"] = json!(true);
+    pc.at(30, |pc| pc.set_silver(6));
+    assert!(pc.run(180));
+    assert_eq!(pc.bodies().len(), 2);
+    for (_, _, body) in &pc.door().batches {
+        assert!(!String::from_utf8_lossy(body).contains("sightings"));
+    }
+    // A book in which a character carries such a section is not sent at all.
+    let mut has = pc.has.borrow_mut();
+    let sections = &mut has.book.characters[0].sections;
+    sections.insert(String::from("sightings"), json!([{"name": "Charlie"}]));
+    has.book.rev += 1;
+    drop(has);
+    assert!(pc.run(400));
+    assert_eq!(pc.bodies().len(), 2);
+}
+
+/// While nobody knows whether the person agrees, the reader is not asked.
+#[test]
+fn without_the_yes_the_pipe_is_left_alone() {
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.at(30, |pc| pc.answer_notice(json!(null)));
+    assert!(!pc.run(600));
+    // At the start, and after 15 seconds. The third look finds no yes.
+    assert_eq!(pc.has.borrow().connects, 2);
+    assert_eq!(pc.said("do not agree to the notice any more"), 1);
 }
 
 // ---- The commands ----
