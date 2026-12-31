@@ -262,7 +262,7 @@ fn an_unknown_record_is_not_read() {
 
 /// A game client whose memory was made to cost a search as much time as it can.
 #[test]
-fn a_costly_client_does_not_keep_the_reader() {
+fn a_costly_client_holds_nobody_up() {
     if refused_as_administrator() {
         return;
     }

@@ -371,7 +371,7 @@ fn at_most_sixteen_of_one_user_are_open() {
 }
 
 #[test]
-fn one_that_has_ended_counts_while_it_is_followed() {
+fn an_ended_one_counts_while_followed() {
     let (list, now) = (List::default(), Instant::now());
     let world = list.world();
     let mut games: Vec<_> = (0..MAX_CLIENTS).map(|_| game()).collect();

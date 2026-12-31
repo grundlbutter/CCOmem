@@ -197,7 +197,7 @@ fn a_block_of_false_starts_costs_little() {
 }
 
 #[test]
-fn an_end_is_noticed_between_two_false_starts() {
+fn an_end_is_noticed_between_two() {
     let shape = RingShape::default();
     let mut memory = costly();
     let inside = BASE + SIZE as u64 - 900;
@@ -212,7 +212,7 @@ fn an_end_is_noticed_between_two_false_starts() {
 }
 
 #[test]
-fn places_that_all_read_as_frames_cost_little() {
+fn frames_everywhere_cost_little() {
     // Every second place is the start of a frame of 3,848 bytes that is a
     // message. Before there are enough of them in a row, one is broken.
     let mut bytes = [0x08, 0x0F].repeat(SIZE / 2);
