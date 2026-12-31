@@ -24,6 +24,7 @@
 )]
 
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 
 /// The size of a page of memory, in bytes. Windows decides page by page
 /// whether memory can be read.
@@ -46,6 +47,106 @@ pub const MEM_MAPPED: u32 = 0x4_0000;
 
 /// A kind of region: part of a program file that was loaded to be run.
 pub const MEM_IMAGE: u32 = 0x100_0000;
+
+/// Bytes that were read from a game client's memory. What the game received
+/// lies there, chat among it, so the bytes do not outlast their use: they are
+/// overwritten with zeros before the memory they lie in is given back.
+///
+/// It reads as a slice of bytes. Printing it shows only how many there are.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Wiped(Vec<u8>);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a value that went away was wiped on this thread.
+    static WIPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Wiped {
+    /// No bytes yet, and room for `len` of them.
+    pub fn with_room(len: usize) -> Wiped {
+        Wiped(Vec::with_capacity(len))
+    }
+
+    /// `len` zeros, to be filled.
+    pub fn zeros(len: usize) -> Wiped {
+        Wiped(vec![0; len])
+    }
+
+    /// Adds bytes at the end.
+    pub fn add(&mut self, bytes: &[u8]) {
+        let len = self.0.len().saturating_add(bytes.len());
+        if len > self.0.capacity() {
+            // The vector would move by itself and leave the bytes behind.
+            // The old place is wiped here instead.
+            let mut larger = Wiped::with_room(len.max(self.0.capacity().saturating_mul(2)));
+            larger.0.extend_from_slice(&self.0);
+            std::mem::swap(self, &mut larger);
+        }
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// Adds `count` zeros at the end.
+    fn add_zeros(&mut self, count: usize) {
+        self.add(&Wiped::zeros(count));
+    }
+
+    /// Overwrites all of the memory that it holds with zeros, also what lies
+    /// after its last byte.
+    pub fn wipe(&mut self) {
+        self.0.clear();
+        self.0.resize(self.0.capacity(), 0);
+        // Nobody reads the zeros. This keeps the compiler from leaving them
+        // out for that.
+        std::hint::black_box(self.0.as_mut_slice());
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        self.wipe();
+        #[cfg(test)]
+        WIPES.with(|wipes| wipes.set(wipes.get() + 1));
+    }
+}
+
+impl From<Vec<u8>> for Wiped {
+    fn from(bytes: Vec<u8>) -> Wiped {
+        Wiped(bytes)
+    }
+}
+
+impl From<&[u8]> for Wiped {
+    fn from(bytes: &[u8]) -> Wiped {
+        Wiped(bytes.to_vec())
+    }
+}
+
+impl Deref for Wiped {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl DerefMut for Wiped {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl PartialEq<Vec<u8>> for Wiped {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl fmt::Debug for Wiped {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} bytes", self.0.len())
+    }
+}
 
 /// Why memory could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +247,7 @@ pub trait Memory {
     /// - [`MemError::TooLarge`] when `len` is more than one read gives. A
     ///   read of up to [`MAX_READ`] bytes must not be refused for its
     ///   length.
-    fn read(&self, addr: u64, len: usize) -> Result<Vec<u8>, MemError>;
+    fn read(&self, addr: u64, len: usize) -> Result<Wiped, MemError>;
 
     /// The regions that are in use and can be read, and that pass the
     /// filter, in the order of their addresses.
@@ -158,12 +259,12 @@ pub trait Memory {
 /// bytes, one after the other, from the lowest address up.
 ///
 /// An answer of the wrong length counts as [`MemError::Unreadable`].
-pub fn read_whole(memory: &dyn Memory, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
-    let mut out = Vec::with_capacity(len.min(MAX_READ));
+pub fn read_whole(memory: &dyn Memory, addr: u64, len: usize) -> Result<Wiped, MemError> {
+    let mut out = Wiped::with_room(len.min(MAX_READ));
     while out.len() < len {
         let want = (len - out.len()).min(MAX_READ);
         let at = address(addr, out.len()).ok_or(MemError::Unreadable)?;
-        out.extend_from_slice(&read_exactly(memory, at, want)?);
+        out.add(&read_exactly(memory, at, want)?);
     }
     Ok(out)
 }
@@ -178,7 +279,7 @@ pub fn read_whole(memory: &dyn Memory, addr: u64, len: usize) -> Result<Vec<u8>,
 /// call.
 ///
 /// The errors [`MemError::Gone`] and [`MemError::TooLarge`] are passed on.
-pub fn read_filled(memory: &dyn Memory, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
+pub fn read_filled(memory: &dyn Memory, addr: u64, len: usize) -> Result<Wiped, MemError> {
     read_filled_counted(memory, addr, len).map(|(bytes, _)| bytes)
 }
 
@@ -189,19 +290,19 @@ pub fn read_filled_counted(
     memory: &dyn Memory,
     addr: u64,
     len: usize,
-) -> Result<(Vec<u8>, usize), MemError> {
-    let mut out = Vec::with_capacity(len.min(MAX_READ));
+) -> Result<(Wiped, usize), MemError> {
+    let mut out = Wiped::with_room(len.min(MAX_READ));
     let mut missing = 0;
     while out.len() < len {
         let want = (len - out.len()).min(MAX_READ);
         let Some(at) = address(addr, out.len()) else {
             // Past the last address there is nothing to read.
             missing += len - out.len();
-            out.resize(len, 0);
+            out.add_zeros(len - out.len());
             break;
         };
         match read_exactly(memory, at, want) {
-            Ok(bytes) => out.extend_from_slice(&bytes),
+            Ok(bytes) => out.add(&bytes),
             Err(MemError::Unreadable) => {
                 missing += fill_page_by_page(memory, at, want, &mut out)?;
             }
@@ -218,14 +319,14 @@ fn fill_page_by_page(
     memory: &dyn Memory,
     addr: u64,
     len: usize,
-    out: &mut Vec<u8>,
+    out: &mut Wiped,
 ) -> Result<usize, MemError> {
     let mut done = 0;
     let mut missing = 0;
     while done < len {
         let left = len - done;
         let Some(at) = address(addr, done) else {
-            out.resize(out.len() + left, 0);
+            out.add_zeros(left);
             missing += left;
             break;
         };
@@ -233,9 +334,9 @@ fn fill_page_by_page(
         let step =
             usize::try_from(PAGE - at % PAGE).map_or(left, |to_page_end| to_page_end.min(left));
         match read_exactly(memory, at, step) {
-            Ok(bytes) => out.extend_from_slice(&bytes),
+            Ok(bytes) => out.add(&bytes),
             Err(MemError::Unreadable) => {
-                out.resize(out.len() + step, 0);
+                out.add_zeros(step);
                 missing += step;
             }
             Err(other) => return Err(other),
@@ -246,7 +347,7 @@ fn fill_page_by_page(
 }
 
 /// One call of [`Memory::read`], with the answer held to its length.
-fn read_exactly(memory: &dyn Memory, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
+fn read_exactly(memory: &dyn Memory, addr: u64, len: usize) -> Result<Wiped, MemError> {
     let bytes = memory.read(addr, len)?;
     if bytes.len() == len {
         Ok(bytes)
@@ -266,7 +367,7 @@ pub mod testkit {
     //! A stand-in for a game client's memory, for tests.
 
     use super::{
-        MemError, Memory, Region, RegionFilter, MAX_READ, MEM_PRIVATE, PAGE, PAGE_READWRITE,
+        MemError, Memory, Region, RegionFilter, Wiped, MAX_READ, MEM_PRIVATE, PAGE, PAGE_READWRITE,
     };
     use std::cell::{Cell, RefCell};
 
@@ -540,11 +641,11 @@ pub mod testkit {
     }
 
     impl Memory for FakeMemory {
-        fn read(&self, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
+        fn read(&self, addr: u64, len: usize) -> Result<Wiped, MemError> {
             self.log.borrow_mut().push((addr, len));
             let answer = self.answer(addr, len);
             self.after_a_read();
-            answer
+            answer.map(Wiped::from)
         }
 
         fn regions(&self, want: RegionFilter) -> Result<Vec<Region>, MemError> {
@@ -605,18 +706,60 @@ mod tests {
     // ---- The stand-in memory ----
 
     #[test]
+    fn what_was_read_is_wiped() {
+        // A live buffer: every byte of its room is 0 afterwards.
+        let mut bytes = Wiped::with_room(16);
+        bytes.add(b"what somebody said"); // it had to move for this
+        assert_eq!(&bytes[..4], b"what");
+        bytes.0.truncate(4);
+        bytes.wipe();
+        assert!(bytes.len() >= 18 && bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(format!("{bytes:?}"), format!("{} bytes", bytes.len()));
+    }
+
+    #[test]
+    fn a_buffer_that_goes_away_is_wiped() {
+        let wipes = || WIPES.with(std::cell::Cell::get);
+        let before = wipes();
+        drop(Wiped::from(vec![1, 2, 3]));
+        assert_eq!(wipes(), before + 1);
+        // One that has to move wipes the place it leaves.
+        let mut bytes = Wiped::with_room(2);
+        bytes.add(&[1, 2]);
+        assert_eq!(wipes(), before + 1);
+        bytes.add(&[3]);
+        assert_eq!(wipes(), before + 2);
+        assert_eq!(bytes, vec![1, 2, 3]);
+        // Every piece of a long read, and the whole.
+        let memory = FakeMemory::new();
+        memory.map(0x10_0000, &vec![7; 3 * MAX_READ]);
+        let before = wipes();
+        let whole = read_whole(&memory, 0x10_0000, 3 * MAX_READ).unwrap();
+        assert!(wipes() >= before + 3);
+        let before = wipes();
+        drop(whole);
+        assert_eq!(wipes(), before + 1);
+    }
+
+    #[test]
     fn what_is_mapped_can_be_read_back() {
         let memory = FakeMemory::new();
         let bytes = pattern(7, 3 * PAGE_SIZE);
         assert!(memory.map(0x40_0000, &bytes));
-        assert_eq!(memory.read(0x40_0000, bytes.len()), Ok(bytes.clone()));
+        assert_eq!(
+            memory.read(0x40_0000, bytes.len()),
+            Ok(bytes.clone().into())
+        );
         assert_eq!(
             memory.read(0x40_0000 + 100, 50),
-            Ok(bytes[100..150].to_vec())
+            Ok(bytes[100..150].to_vec().into())
         );
         // The last byte, alone.
         let last = 0x40_0000 + bytes.len() as u64 - 1;
-        assert_eq!(memory.read(last, 1), Ok(vec![bytes[bytes.len() - 1]]));
+        assert_eq!(
+            memory.read(last, 1),
+            Ok(vec![bytes[bytes.len() - 1]].into())
+        );
     }
 
     #[test]
@@ -637,8 +780,8 @@ mod tests {
     #[test]
     fn a_read_of_no_bytes_gives_no_bytes() {
         let memory = FakeMemory::new();
-        assert_eq!(memory.read(0x10_0000, 0), Ok(Vec::new()));
-        assert_eq!(memory.read(u64::MAX, 0), Ok(Vec::new()));
+        assert_eq!(memory.read(0x10_0000, 0), Ok(Vec::new().into()));
+        assert_eq!(memory.read(u64::MAX, 0), Ok(Vec::new().into()));
     }
 
     #[test]
@@ -765,12 +908,12 @@ mod tests {
         let memory = FakeMemory::new();
         assert!(memory.map(0x40_0000, &[0; 64]));
         assert!(memory.write(0x40_0010, b"Alpha"));
-        assert_eq!(memory.read(0x40_0010, 5), Ok(b"Alpha".to_vec()));
-        assert_eq!(memory.read(0x40_000F, 7), Ok(b"\0Alpha\0".to_vec()));
+        assert_eq!(memory.read(0x40_0010, 5), Ok(b"Alpha".to_vec().into()));
+        assert_eq!(memory.read(0x40_000F, 7), Ok(b"\0Alpha\0".to_vec().into()));
         // A write that does not fit changes nothing, not even the part that
         // would fit.
         assert!(!memory.write(0x40_0000 + PAGE - 2, b"Bravo"));
-        assert_eq!(memory.read(0x40_0000 + PAGE - 2, 2), Ok(vec![0, 0]));
+        assert_eq!(memory.read(0x40_0000 + PAGE - 2, 2), Ok(vec![0, 0].into()));
         assert!(!memory.write(0x10_0000, b"Bravo"));
         assert!(!memory.write(u64::MAX, b"Bravo"));
         // A write of no bytes is fine anywhere.
@@ -778,7 +921,10 @@ mod tests {
         // Across two regions that touch.
         assert!(memory.map(0x40_0000 + PAGE, &[0; 8]));
         assert!(memory.write(0x40_0000 + PAGE - 2, b"Bravo"));
-        assert_eq!(memory.read(0x40_0000 + PAGE - 2, 5), Ok(b"Bravo".to_vec()));
+        assert_eq!(
+            memory.read(0x40_0000 + PAGE - 2, 5),
+            Ok(b"Bravo".to_vec().into())
+        );
     }
 
     #[test]
@@ -789,12 +935,12 @@ mod tests {
         // Any address inside names the region.
         assert!(memory.unmap(0x40_0000 + PAGE + 5));
         assert_eq!(memory.read(0x40_0000, 1), Err(MemError::Unreadable));
-        assert_eq!(memory.read(0x80_0000, 1), Ok(vec![9]));
+        assert_eq!(memory.read(0x80_0000, 1), Ok(vec![9].into()));
         assert!(!memory.unmap(0x40_0000));
         assert!(!memory.write(0x40_0000, &[1]));
         // The pages are free again.
         assert!(memory.map(0x40_0000, &[5]));
-        assert_eq!(memory.read(0x40_0000, 1), Ok(vec![5]));
+        assert_eq!(memory.read(0x40_0000, 1), Ok(vec![5].into()));
     }
 
     #[test]
@@ -806,7 +952,7 @@ mod tests {
         assert_eq!(memory.read(0x10_0000, 3), Err(MemError::Gone));
         assert_eq!(memory.regions(RegionFilter::default()), Err(MemError::Gone));
         memory.set_gone(false);
-        assert_eq!(memory.read(0x40_0000, 3), Ok(vec![1, 2, 3]));
+        assert_eq!(memory.read(0x40_0000, 3), Ok(vec![1, 2, 3].into()));
     }
 
     #[test]
@@ -886,20 +1032,20 @@ mod tests {
         memory.write_after(2, 0x40_0004, &[8]);
         memory.write_after(3, 0x40_0000, &[9]);
         // The first read and the second still see the old bytes.
-        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![0, 0, 0, 0, 0, 0]));
-        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![0, 0, 0, 0, 0, 0]));
+        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![0, 0, 0, 0, 0, 0].into()));
+        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![0, 0, 0, 0, 0, 0].into()));
         // Both writes that waited for two reads are done now.
-        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![7, 7, 0, 0, 8, 0]));
-        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![9, 7, 0, 0, 8, 0]));
+        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![7, 7, 0, 0, 8, 0].into()));
+        assert_eq!(memory.read(0x40_0000, 6), Ok(vec![9, 7, 0, 0, 8, 0].into()));
         // A read that fails counts as a read. Waiting for no read is now.
         memory.write_after(1, 0x40_0008, &[5]);
         assert_eq!(memory.read(0x10_0000, 1), Err(MemError::Unreadable));
-        assert_eq!(memory.read(0x40_0008, 1), Ok(vec![5]));
+        assert_eq!(memory.read(0x40_0008, 1), Ok(vec![5].into()));
         memory.write_after(0, 0x40_0009, &[6]);
-        assert_eq!(memory.read(0x40_0009, 1), Ok(vec![6]));
+        assert_eq!(memory.read(0x40_0009, 1), Ok(vec![6].into()));
         // A later write that does not fit is dropped.
         memory.write_after(1, 0x10_0000, &[1]);
-        assert_eq!(memory.read(0x40_0009, 1), Ok(vec![6]));
+        assert_eq!(memory.read(0x40_0009, 1), Ok(vec![6].into()));
         assert_eq!(memory.read(0x10_0000, 1), Err(MemError::Unreadable));
     }
 
@@ -984,7 +1130,7 @@ mod tests {
         assert!(memory.map(0x40_0000, &bytes));
         assert_eq!(
             read_whole(&memory, 0x40_0000, bytes.len()),
-            Ok(bytes.clone())
+            Ok(bytes.clone().into())
         );
         let at = |offset: usize| 0x40_0000 + offset as u64;
         assert_eq!(
@@ -998,17 +1144,23 @@ mod tests {
         memory.clear_log();
         assert_eq!(
             read_filled(&memory, 0x40_0000, bytes.len()),
-            Ok(bytes.clone())
+            Ok(bytes.clone().into())
         );
         assert_eq!(memory.reads().len(), 3);
         // A short range is one read, and no bytes are no read at all.
         memory.clear_log();
-        assert_eq!(read_whole(&memory, at(10), 20), Ok(bytes[10..30].to_vec()));
-        assert_eq!(read_filled(&memory, at(10), 20), Ok(bytes[10..30].to_vec()));
+        assert_eq!(
+            read_whole(&memory, at(10), 20),
+            Ok(bytes[10..30].to_vec().into())
+        );
+        assert_eq!(
+            read_filled(&memory, at(10), 20),
+            Ok(bytes[10..30].to_vec().into())
+        );
         assert_eq!(memory.reads(), [(at(10), 20), (at(10), 20)]);
         memory.clear_log();
-        assert_eq!(read_whole(&memory, at(10), 0), Ok(Vec::new()));
-        assert_eq!(read_filled(&memory, 0x10_0000, 0), Ok(Vec::new()));
+        assert_eq!(read_whole(&memory, at(10), 0), Ok(Vec::new().into()));
+        assert_eq!(read_filled(&memory, 0x10_0000, 0), Ok(Vec::new().into()));
         assert!(memory.reads().is_empty());
         assert_eq!(MAX_READ, 65536);
     }
@@ -1056,13 +1208,16 @@ mod tests {
         assert_eq!(got, expected);
 
         // A range with nothing in it at all reads as zeros.
-        assert_eq!(read_filled(&memory, 0x10_0000, 100), Ok(vec![0; 100]));
+        assert_eq!(
+            read_filled(&memory, 0x10_0000, 100),
+            Ok(vec![0; 100].into())
+        );
         // So does a range at the last address there is.
-        assert_eq!(read_filled(&memory, u64::MAX - 3, 8), Ok(vec![0; 8]));
+        assert_eq!(read_filled(&memory, u64::MAX - 3, 8), Ok(vec![0; 8].into()));
         // A range that starts and ends inside one page of a region.
         assert_eq!(
             read_filled(&memory, 0x40_0000 + 10, 20),
-            Ok(low[10..30].to_vec())
+            Ok(low[10..30].to_vec().into())
         );
     }
 
@@ -1077,7 +1232,7 @@ mod tests {
 
         // All of the range can be read.
         let whole = read_filled_counted(&memory, 0x40_0000, 2 * PAGE_SIZE);
-        assert_eq!(whole, Ok((low.clone(), 0)));
+        assert_eq!(whole, Ok((low.clone().into(), 0)));
         // Half a page before the first region, the page between the two,
         // and half a page after the second cannot.
         let start = 0x40_0000 - half as u64;
@@ -1088,11 +1243,11 @@ mod tests {
         // Nothing of the range can be read.
         assert_eq!(
             read_filled_counted(&memory, 0x10_0000, 3 * PAGE_SIZE + 5),
-            Ok((vec![0; 3 * PAGE_SIZE + 5], 3 * PAGE_SIZE + 5))
+            Ok((vec![0; 3 * PAGE_SIZE + 5].into(), 3 * PAGE_SIZE + 5))
         );
         assert_eq!(
             read_filled_counted(&memory, u64::MAX - 3, 8),
-            Ok((vec![0; 8], 8))
+            Ok((vec![0; 8].into(), 8))
         );
         // A range longer than one read gives, with a hole in its middle.
         let big = FakeMemory::new();
@@ -1109,7 +1264,7 @@ mod tests {
         // No bytes asked for: none missing.
         assert_eq!(
             read_filled_counted(&memory, 0x10_0000, 0),
-            Ok((Vec::new(), 0))
+            Ok((Vec::new().into(), 0))
         );
         // The other errors are passed on.
         memory.set_gone(true);
@@ -1164,8 +1319,8 @@ mod tests {
     struct ShortAnswers;
 
     impl Memory for ShortAnswers {
-        fn read(&self, _addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
-            Ok(vec![0xAA; len / 2])
+        fn read(&self, _addr: u64, len: usize) -> Result<Wiped, MemError> {
+            Ok(vec![0xAA; len / 2].into())
         }
 
         fn regions(&self, _want: RegionFilter) -> Result<Vec<Region>, MemError> {
@@ -1180,7 +1335,10 @@ mod tests {
             Err(MemError::Unreadable)
         );
         // The filled read gives zeros in its place, and the right length.
-        assert_eq!(read_filled(&ShortAnswers, 0x40_0000, 64), Ok(vec![0; 64]));
+        assert_eq!(
+            read_filled(&ShortAnswers, 0x40_0000, 64),
+            Ok(vec![0; 64].into())
+        );
         assert_eq!(
             read_filled(&ShortAnswers, 0x40_0000, 3 * PAGE_SIZE + 5).map(|bytes| bytes.len()),
             Ok(3 * PAGE_SIZE + 5)
@@ -1286,8 +1444,11 @@ mod tests {
                     }
                     1 | 2 => {
                         let expected = model.strict(addr, len);
-                        assert_eq!(memory.read(addr, len).ok(), expected);
-                        assert_eq!(read_whole(&memory, addr, len).ok(), expected);
+                        assert_eq!(memory.read(addr, len).ok().as_deref(), expected.as_deref());
+                        assert_eq!(
+                            read_whole(&memory, addr, len).ok().as_deref(),
+                            expected.as_deref()
+                        );
                         if expected.is_some() {
                             strict_ok += 1;
                         } else {

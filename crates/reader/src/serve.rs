@@ -8,6 +8,7 @@
 use crate::json::{self, ErrorWord, Json};
 use crate::request::{parse, Request};
 use crate::world::lock;
+use ccomem_core::mem::Wiped;
 use ccomem_win_read::{Caller, Connection, Kind, PipeError, PipeServer, StopFlag, MAX_CONNECTIONS};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
@@ -18,8 +19,9 @@ use std::time::Duration;
 pub enum Answer {
     /// A JSON value. An error is one of these: see [`Answer::error`].
     Json(Json),
-    /// Bytes as they are. Only the raw pipe gives such an answer.
-    Bytes(Vec<u8>),
+    /// Bytes as they are. Only the raw pipe gives such an answer. They are from a game
+    /// client's memory, so they are wiped when they were sent.
+    Bytes(Wiped),
 }
 
 impl Answer {
@@ -34,6 +36,13 @@ impl Answer {
 ///
 /// It is asked from many threads at once, one for each caller.
 pub trait Handler: Sync {
+    /// A caller who will be served has connected.
+    fn came(&self, _caller: &Caller) {}
+
+    /// The connection of a caller who had come has ended. For each time that a caller came
+    /// this is called once.
+    fn left(&self, _caller: &Caller) {}
+
     /// The answer to one request.
     ///
     /// `caller` is who Windows says is at the other end, and nothing in it comes from the
@@ -123,6 +132,7 @@ pub fn serve_with<H: Handler + ?Sized>(
             // The place is free only when the connection has ended.
             let place = place;
             if place.served {
+                let _visit = Visit::new(handler, &caller);
                 converse(connection, &caller, handler, limits);
             } else {
                 let busy = Answer::error(ErrorWord::Busy, "all 32 connections are in use");
@@ -188,6 +198,25 @@ impl Drop for Place<'_> {
     }
 }
 
+/// Tells the handler that a caller came, and when it is dropped, that they left.
+struct Visit<'a, H: Handler + ?Sized> {
+    handler: &'a H,
+    caller: &'a Caller,
+}
+
+impl<'a, H: Handler + ?Sized> Visit<'a, H> {
+    fn new(handler: &'a H, caller: &'a Caller) -> Visit<'a, H> {
+        handler.came(caller);
+        Visit { handler, caller }
+    }
+}
+
+impl<H: Handler + ?Sized> Drop for Visit<'_, H> {
+    fn drop(&mut self) {
+        self.handler.left(self.caller);
+    }
+}
+
 /// Serves one caller until their connection ends.
 fn converse<H: Handler + ?Sized>(
     mut connection: Connection,
@@ -221,7 +250,7 @@ fn converse<H: Handler + ?Sized>(
 /// says so.
 fn send(connection: &mut Connection, answer: Answer, limits: &Limits) -> Result<(), PipeError> {
     let (kind, payload) = match answer {
-        Answer::Json(json) => (Kind::Json, json.to_string().into_bytes()),
+        Answer::Json(json) => (Kind::Json, json.to_string().into_bytes().into()),
         Answer::Bytes(bytes) => (Kind::Bytes, bytes),
     };
     match connection.write_answer(kind, &payload, limits.answer) {

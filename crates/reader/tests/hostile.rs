@@ -238,7 +238,9 @@ fn a_folder_in_the_place_of_a_list() {
 }
 
 fn answering() -> Arc<With<impl Fn(&Caller, &Request) -> Answer + Sync>> {
-    Arc::new(With(|_: &Caller, _: &Request| Answer::Bytes(vec![7])))
+    Arc::new(With(|_: &Caller, _: &Request| {
+        Answer::Bytes(vec![7].into())
+    }))
 }
 
 /// Callers that were hung up on and never close their end take no room from others.

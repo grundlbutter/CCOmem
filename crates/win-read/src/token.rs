@@ -8,13 +8,45 @@ use std::ptr::{from_mut, null_mut};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TokenUser, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION,
+    GetTokenInformation, TokenElevation, TokenUser, PSID, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION,
     TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenProcessToken, OpenThreadToken};
 
 /// An open access token. Closing happens when the value is dropped.
 pub(crate) struct Token(OwnedHandle);
+
+/// The text of a security identifier.
+///
+/// # Safety
+///
+/// `identifier` leads to a security identifier that Windows wrote, and that stays there for
+/// as long as this runs.
+pub(crate) unsafe fn identifier_text(identifier: PSID) -> Result<String> {
+    let mut text = null_mut();
+    // SAFETY: the caller vouches for the identifier. `text` is a place for one pointer.
+    let converted = unsafe { ConvertSidToStringSidW(identifier, &mut text) };
+    if converted == 0 {
+        return Err(last_error("ConvertSidToStringSidW"));
+    }
+    // SAFETY: Windows put a UTF-16 string that ends with a zero at `text`, so every unit up
+    // to that zero may be read. Nothing else points at it.
+    let user = unsafe {
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+    };
+    // SAFETY: Windows gave this pointer out to be freed with this call, and it is freed
+    // once: nothing uses it after this line.
+    let freed = unsafe { LocalFree(text.cast()) }.is_null();
+    // The call gives back nothing when it has freed the memory.
+    if !freed {
+        return Err(last_error("LocalFree"));
+    }
+    Ok(user)
+}
 
 /// Room for what Windows says about the user of a token: a fixed part, and after it the
 /// security identifier that the fixed part points to.
@@ -79,31 +111,9 @@ impl Token {
             return Err(last_error("GetTokenInformation"));
         }
 
-        let mut text = null_mut();
         // SAFETY: Windows filled the fixed part, and its pointer leads to a security
-        // identifier inside `buffer`, which lives to the end of this function. `text` is a
-        // place for one pointer.
-        let converted = unsafe { ConvertSidToStringSidW(buffer.user.User.Sid, &mut text) };
-        if converted == 0 {
-            return Err(last_error("ConvertSidToStringSidW"));
-        }
-        // SAFETY: Windows put a UTF-16 string that ends with a zero at `text`, so every
-        // unit up to that zero may be read. Nothing else points at it.
-        let user = unsafe {
-            let mut len = 0;
-            while *text.add(len) != 0 {
-                len += 1;
-            }
-            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
-        };
-        // SAFETY: Windows gave this pointer out to be freed with this call, and it is
-        // freed once: nothing uses it after this line.
-        let freed = unsafe { LocalFree(text.cast()) }.is_null();
-        // The call gives back nothing when it has freed the memory.
-        if !freed {
-            return Err(last_error("LocalFree"));
-        }
-        Ok(user)
+        // identifier inside `buffer`, which lives to the end of this function.
+        unsafe { identifier_text(buffer.user.User.Sid) }
     }
 
     /// Whether the token has administrator rights switched on.

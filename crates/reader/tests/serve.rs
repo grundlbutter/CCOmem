@@ -43,7 +43,7 @@ fn stand_in(request: &Request) -> Answer {
             ("ok", Json::from(true)),
             ("pid", Json::from(*pid)),
         ])),
-        Request::Read { addr, len, .. } => Answer::Bytes(vec![*addr as u8; *len as usize]),
+        Request::Read { addr, len, .. } => Answer::Bytes(vec![*addr as u8; *len as usize].into()),
         _ => Answer::error(ErrorWord::NotAllowed, "not in this test"),
     }
 }
@@ -164,8 +164,8 @@ fn an_answer_goes_out_as_it_was_given() {
                 ("ok", Json::from(true)),
                 ("name", Json::from("Alpha \"the\" \u{e9}\n")),
             ])),
-            Request::Procs => Answer::Bytes(bytes.clone()),
-            _ => Answer::Bytes(Vec::new()),
+            Request::Procs => Answer::Bytes(bytes.clone().into()),
+            _ => Answer::Bytes(Vec::new().into()),
         }),
         limits(),
     );
@@ -289,7 +289,7 @@ fn a_caller_that_never_reads_is_given_up() {
     let served = Served::start(
         with(|_: &Caller, request: &Request| match request {
             // Far more than Windows holds for a caller that does not read.
-            Request::Procs => Answer::Bytes(vec![7; 1 << 20]),
+            Request::Procs => Answer::Bytes(vec![7; 1 << 20].into()),
             other => stand_in(other),
         }),
         Limits {
@@ -318,9 +318,9 @@ fn too_large_an_answer_becomes_an_error() {
     let served = Served::start(
         with(|_: &Caller, request: &Request| match request {
             // With its kind byte, this is one byte more than an answer may have.
-            Request::Book => Answer::Bytes(vec![1; MAX_ANSWER]),
+            Request::Book => Answer::Bytes(vec![1; MAX_ANSWER].into()),
             // And this is the most.
-            Request::Procs => Answer::Bytes(vec![2; MAX_ANSWER - 1]),
+            Request::Procs => Answer::Bytes(vec![2; MAX_ANSWER - 1].into()),
             other => stand_in(other),
         }),
         limits(),

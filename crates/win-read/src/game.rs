@@ -1,6 +1,6 @@
 //! Finding, opening and reading a client of the game.
 
-use crate::token::Token;
+use crate::token::{identifier_text, Token};
 use crate::{last_code, last_error, Result, WinError};
 use std::ffi::{c_void, OsString};
 use std::fmt;
@@ -11,19 +11,18 @@ use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HMODULE,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HMODULE, STILL_ACTIVE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
 use windows_sys::Win32::System::ProcessStatus::{
     K32EnumProcessModulesEx, K32EnumProcesses, K32GetModuleInformation, LIST_MODULES_ALL,
     MODULEINFO,
 };
-use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSEnumerateProcessesW, WTSFreeMemory, WTS_CURRENT_SERVER_HANDLE,
+    WTS_PROCESS_INFOW,
+};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -69,10 +68,15 @@ impl Access {
 }
 
 /// A running game client, as the list of processes shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// Its process id.
     pub pid: u32,
+    /// The Windows session it runs in.
+    pub session: u32,
+    /// The Windows user it runs as, as the text of a security identifier. `None` when Windows
+    /// does not say it. It does not tell everybody whose the processes of other users are.
+    pub user: Option<String>,
 }
 
 /// Why a game client could not be opened.
@@ -162,42 +166,95 @@ impl Region {
     }
 }
 
-/// Every running process whose image file is named like the game's client.
+/// The list of processes as Windows gave it. It is freed when the value is dropped.
+struct Listed {
+    first: *mut WTS_PROCESS_INFOW,
+    count: u32,
+}
+
+impl Listed {
+    /// Asks Windows for the processes of all users. It opens none of them.
+    fn now() -> Result<Listed> {
+        let mut first = null_mut();
+        let mut count = 0;
+        // SAFETY: the first number means this PC, and the version is the one that the
+        // document of the call names. The last two are places for a pointer and a number.
+        let got = unsafe {
+            WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut first, &mut count)
+        };
+        if got == 0 {
+            return Err(last_error("WTSEnumerateProcessesW"));
+        }
+        Ok(Listed { first, count })
+    }
+
+    /// The rows of the list.
+    fn rows(&self) -> &[WTS_PROCESS_INFOW] {
+        if self.first.is_null() {
+            return &[];
+        }
+        // SAFETY: Windows put `count` rows at `first`, and they stay until this value is
+        // dropped, which cannot happen while they are borrowed.
+        unsafe { std::slice::from_raw_parts(self.first, self.count as usize) }
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        if !self.first.is_null() {
+            // SAFETY: Windows gave this pointer out to be freed with this call, and it is
+            // freed once.
+            unsafe { WTSFreeMemory(self.first.cast()) };
+        }
+    }
+}
+
+/// Every running process whose image file is named like the game's client, with whose it is.
 ///
 /// This only reads Windows' list of processes. It opens none of them.
 pub fn clients() -> Result<Vec<Found>> {
-    // SAFETY: the call takes two numbers and no memory.
-    let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if list == INVALID_HANDLE_VALUE {
-        return Err(last_error("CreateToolhelp32Snapshot"));
-    }
-    // SAFETY: Windows just gave out this handle and nothing else holds it, so this value
-    // alone closes it.
-    let list = unsafe { OwnedHandle::from_raw_handle(list) };
-
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
+    let list = Listed::now()?;
     let mut found = Vec::new();
-    let mut call = "Process32FirstW";
-    // SAFETY: the list is open, and `entry` is one entry whose first field says its size.
-    let mut more = unsafe { Process32FirstW(list.as_raw_handle(), &mut entry) };
-    while more != 0 {
-        if is_game_client(until_zero(&entry.szExeFile)) {
-            found.push(Found {
-                pid: entry.th32ProcessID,
-            });
+    for row in list.rows() {
+        // SAFETY: the name is a UTF-16 string that ends with a zero. It is part of the list,
+        // which is dropped only after this loop.
+        if !unsafe { is_named_like_the_game(row.pProcessName) } {
+            continue;
         }
-        call = "Process32NextW";
-        // SAFETY: as for the first entry.
-        more = unsafe { Process32NextW(list.as_raw_handle(), &mut entry) };
+        let user = if row.pUserSid.is_null() {
+            None
+        } else {
+            // SAFETY: Windows wrote this identifier, and it is part of the list too.
+            unsafe { identifier_text(row.pUserSid) }.ok()
+        };
+        found.push(Found {
+            pid: row.ProcessId,
+            session: row.SessionId,
+            user,
+        });
     }
-    // The list ends with this error code. Any other means it was not read to its end.
-    match last_code() {
-        ERROR_NO_MORE_FILES => Ok(found),
-        code => Err(WinError { call, code }),
+    Ok(found)
+}
+
+/// Whether a name in Windows' list is that of the game's client. It reads no further than
+/// one unit after the length of that name.
+///
+/// # Safety
+///
+/// `name` is null or leads to a UTF-16 string that ends with a zero.
+unsafe fn is_named_like_the_game(name: *const u16) -> bool {
+    if name.is_null() {
+        return false;
     }
+    let mut units = [0; GAME_CLIENT.len() + 1];
+    for (at, unit) in units.iter_mut().enumerate() {
+        // SAFETY: no unit before this one was the zero at the end, so this one is there.
+        *unit = unsafe { *name.add(at) };
+        if *unit == 0 {
+            break;
+        }
+    }
+    is_game_client(until_zero(&units))
 }
 
 /// Whether it is certain that no running process has this id.
@@ -317,6 +374,11 @@ impl GameProcess {
     /// The Windows user it runs as, as the text of a security identifier.
     pub fn user(&self) -> Result<String> {
         Token::open(self.handle.as_handle())?.user()
+    }
+
+    /// Whether it runs with administrator rights.
+    pub fn elevated(&self) -> Result<bool> {
+        Token::open(self.handle.as_handle())?.elevated()
     }
 
     /// When it was started, in steps of 100 nanoseconds since the year 1601, as Windows

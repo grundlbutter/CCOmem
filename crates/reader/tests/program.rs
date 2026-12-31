@@ -128,7 +128,7 @@ fn both_pipes_are_served() {
     let version = env!("CARGO_PKG_VERSION");
     let expected = format!(
         "{{\"ok\": true, \"api\": 1, \"program\": \"{version}\", \"builds\": \
-         {{\"serial\": 0}}, \"raw\": true, \"rev\": "
+         {{\"serial\": 2}}, \"raw\": true, \"rev\": "
     );
     assert!(info.starts_with(&expected), "{info}");
     let clients = format!(

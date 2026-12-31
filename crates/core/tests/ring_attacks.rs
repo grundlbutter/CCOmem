@@ -3,7 +3,9 @@
 use std::cell::Cell;
 
 use ccomem_core::frames::{frame_bytes, KnownNumbers};
-use ccomem_core::mem::{MemError, Memory, Region, RegionFilter, MEM_PRIVATE, PAGE_READWRITE};
+use ccomem_core::mem::{
+    MemError, Memory, Region, RegionFilter, Wiped, MEM_PRIVATE, PAGE_READWRITE,
+};
 use ccomem_core::ring::{
     check, confirm, derive_start, locate, PollError, RingReader, RingShape, Stale,
 };
@@ -39,7 +41,7 @@ impl OneRegion {
 }
 
 impl Memory for OneRegion {
-    fn read(&self, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
+    fn read(&self, addr: u64, len: usize) -> Result<Wiped, MemError> {
         self.reads.set(self.reads.get() + 1);
         if self.reads.get() > self.gone_after {
             return Err(MemError::Gone);
@@ -52,7 +54,7 @@ impl Memory for OneRegion {
             .ok_or(MemError::Unreadable)?
             .to_vec();
         out.resize(len.saturating_add_signed(self.wrong_by), 0xAA);
-        Ok(out)
+        Ok(out.into())
     }
 
     fn regions(&self, _want: RegionFilter) -> Result<Vec<Region>, MemError> {

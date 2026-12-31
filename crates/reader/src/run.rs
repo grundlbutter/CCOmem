@@ -1,18 +1,25 @@
 //! The loop that both ways of running share.
 
+use crate::books::Books;
+use crate::follow::Follower;
 use crate::ops::{DataPipe, RawPipe, Reader};
-use crate::serve;
-use crate::store::Store;
-use crate::world::{NoBooks, World};
+use crate::source::{ProcessMemory, ProcessSource};
+use crate::store::{Sid, Store};
+use crate::world::{Client, World};
+use crate::{note, serve, Word};
 use ccomem_win_read::{Access, Owner, PipeError, PipeServer, StopFlag, WinError};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::thread::Builder;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::thread::{Builder, Scope};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the table of game clients is brought up to date.
 const EVERY: Duration = Duration::from_secs(2);
+
+/// How often each game client's receive buffer is read.
+const LISTEN_EVERY: Duration = Duration::from_millis(100);
 
 /// What a reader is started with.
 pub struct Setup {
@@ -71,26 +78,25 @@ impl From<WinError> for RunError {
 /// Serves the pipes and keeps the table up to date, until the stop flag is set. `ready` is
 /// called once, when both pipes can be opened.
 ///
-/// When this comes back, every connection has ended, and the pipes and the game clients are
-/// closed. If a pipe fails, the other one is stopped too.
+/// When this comes back, every connection has ended, the pipes and the game clients are
+/// closed, and the books are saved. If a pipe fails, the other one is stopped too.
 pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), RunError> {
+    let store = Store::open(&setup.folder).map_err(RunError::Folder)?;
+    let books = Arc::new(Books::new(&setup.folder, store.clone()));
     let reader = Reader {
-        store: Store::open(&setup.folder).map_err(RunError::Folder)?,
+        store,
         world: setup.world,
-        books: Box::new(NoBooks),
+        books: Box::new(Arc::clone(&books)),
         raw: setup.raw_pipe.is_some(),
         stop: stop.clone(),
     };
-    // The first callers find the table filled. If Windows gives no list now, it may give one
-    // the next time.
-    let _ = reader.world.tick(Instant::now());
     let pipe = |name: &str| PipeServer::create(name, Access::InteractiveUsers, setup.owner);
     let data_server = pipe(&setup.data_pipe)?;
     let raw_server = setup.raw_pipe.as_deref().map(pipe).transpose()?;
     let (data, raw) = (DataPipe(&reader), RawPipe(&reader));
     ready();
 
-    std::thread::scope(|scope| {
+    let ended = std::thread::scope(|scope| {
         let started = Builder::new()
             .spawn_scoped(scope, || serve(data_server, &data, stop))
             .and_then(|first| {
@@ -101,7 +107,7 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
                 Ok(vec![first, second])
             });
         let kept = match &started {
-            Ok(_) => keep_up(&reader.world, stop),
+            Ok(_) => keep_up(scope, &reader.world, &books, stop),
             Err(_) => Ok(()),
         };
         // The flag is set already when the loop ended well. In every other case the servers
@@ -116,14 +122,79 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
         kept?;
         told?;
         Ok(())
-    })
+    });
+    // Nobody puts anything into a book any more.
+    books.save_all();
+    ended
 }
 
-/// Brings the table up to date every 2 seconds until the flag is set.
-fn keep_up(world: &World, stop: &StopFlag) -> Result<(), WinError> {
-    while !stop.wait(EVERY)? {
+/// Brings the table up to date every 2 seconds until the flag is set, gives each new game
+/// client a thread of its own, and saves the books that are due.
+fn keep_up<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    world: &'scope World,
+    books: &'scope Books,
+    stop: &'scope StopFlag,
+) -> Result<(), WinError> {
+    let started = Instant::now();
+    loop {
         // Without a list the table stays as it is, and the next round asks again.
         let _ = world.tick(Instant::now());
+        for client in world.to_follow() {
+            let followed = Arc::clone(&client);
+            let thread =
+                Builder::new().spawn_scoped(scope, move || follow(&followed, world, books, stop));
+            if thread.is_err() {
+                note(Word::NoThread, &[client.pid().into()]);
+                world.not_followed(&client);
+            }
+        }
+        books.save_due(millis(started));
+        if stop.wait(EVERY)? {
+            return Ok(());
+        }
     }
-    Ok(())
+}
+
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Follows one game client until it is closed or the flag is set. Each client has a thread of
+/// its own, so whatever one of them does, the others are read as before.
+fn follow(client: &Client, world: &World, books: &Books, stop: &StopFlag) {
+    let Some(user) = Sid::parse(client.user()) else {
+        return;
+    };
+    // A flag that cannot be asked counts as set.
+    let ends = || client.closed() || stop.is_set() != Ok(false);
+    let memory = ProcessMemory::new(client.process(), &ends);
+    let mut follower = Follower::new(world.way(), client.number(), user);
+    let started = Instant::now();
+    let mut source = None;
+    while !ends() {
+        let changed = if world.is_asked_for(client, Instant::now()) {
+            // A client that is only just starting has no program image yet.
+            source = source.or_else(|| ProcessSource::new(client.process()).ok());
+            source.as_ref().is_some_and(|source| {
+                let time = SystemTime::now().duration_since(UNIX_EPOCH);
+                let time = time.map_or(0, |time| time.as_secs());
+                follower.step(millis(started), time, source, &memory, books)
+            })
+        } else {
+            follower.end(books)
+        };
+        if source.is_some() {
+            world.show(client, follower.shown());
+        }
+        if changed {
+            world.book_changed(client.user());
+        }
+        if stop.wait(LISTEN_EVERY) != Ok(false) {
+            break;
+        }
+    }
+    if follower.end(books) {
+        world.book_changed(client.user());
+    }
 }

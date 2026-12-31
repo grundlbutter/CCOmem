@@ -180,6 +180,36 @@ fn a_look_shows_one_character_or_none() {
 }
 
 #[test]
+fn items_that_move_lose_nobody() {
+    let first = alpha();
+    let mut then = first.clone();
+    then.bag.push(item(73));
+    then.worn[0] = Some(item(82));
+    let (first, then) = (first.source(), then.source());
+    step(&mut looks(), 0, &first);
+    let reads = first.cost().reads;
+    let mut unread = 0;
+    for before in 0..=reads {
+        let switching = Switching {
+            first: &first,
+            then: &then,
+            before,
+            asked: Cell::new(0),
+        };
+        let mut looks = looks();
+        let seen = step(&mut looks, 0, &switching).seen.expect("a look");
+        assert_eq!(looks.character(), Some(seen.uid));
+        // The bag as it was, as it is now, or nothing of it.
+        match seen.bag {
+            Some(bag) => assert!(bag.len() == 2 || bag.len() == 3),
+            None => unread += 1,
+        }
+        assert_eq!(bag_of(&step(&mut looks, 1_000, &then)), [71, 72, 73]);
+    }
+    assert!(unread > 5, "{unread} bags were not taken");
+}
+
+#[test]
 fn another_character_has_items_of_its_own() {
     let mut looks = looks();
     let mut world = alpha();

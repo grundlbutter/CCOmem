@@ -71,7 +71,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::frames::{self, KnownNumbers, HEADER};
-use crate::mem::{self, MemError, Memory, RegionFilter};
+use crate::mem::{self, MemError, Memory, RegionFilter, Wiped};
 use crate::pb;
 
 /// The numbers that describe the receive buffer and the frames in it. They
@@ -247,9 +247,9 @@ pub fn chain_from_end(shape: &RingShape, linear: &[u8]) -> Vec<usize> {
 
 /// The buffer laid out straight: from the write position to the end, then
 /// from the start to the write position.
-fn straightened(ring: &[u8], write: usize) -> Vec<u8> {
+fn straightened(ring: &[u8], write: usize) -> Wiped {
     let (newest, oldest) = ring.split_at_checked(write).unwrap_or((ring, &[]));
-    [oldest, newest].concat()
+    Wiped::from([oldest, newest].concat())
 }
 
 /// The address `by` bytes after `addr`. `None` when there is no such
@@ -414,12 +414,19 @@ pub fn locate(
         }
     }
     let size = shape.size as u64;
-    // The silent buffers that were come upon. Several runs mostly lie in
-    // one buffer, and a silent buffer can hold the longest of all. Each is
-    // looked at once, so that the twelve tries reach a living buffer
-    // behind a silent one.
+    // The silent buffers. Several runs mostly lie in one buffer, and a silent
+    // buffer can hold the longest of all. So the runs in those that are
+    // known are not counted, and the twelve tries reach a living buffer
+    // behind any number of silent ones.
     let mut silent = Vec::new();
-    for (frames, inside) in sweep(memory, shape, known, SWEEP_ROUND)? {
+    for (&start, &write) in stale {
+        match Around::read(memory, shape, start) {
+            Ok(around) if around.write == write => silent.push(start),
+            Err(MemError::Gone) => return Err(MemError::Gone),
+            _ => {}
+        }
+    }
+    for (frames, inside) in sweep(memory, shape, known, SWEEP_ROUND, &silent)? {
         let in_silent = |&start: &u64| start <= inside && inside - start < size;
         if silent.iter().any(in_silent) {
             continue;
@@ -540,17 +547,28 @@ const MAX_TRIES: usize = 12;
 /// `round` bytes. For every round the regions are listed anew, and the
 /// round goes on where the one before stopped. A piece of which not one
 /// byte can be read does not count towards the round.
+///
+/// Runs in a buffer that starts at one of the addresses in `silent` are left
+/// out.
 fn sweep(
     memory: &dyn Memory,
     shape: &RingShape,
     known: &KnownNumbers,
     round: u64,
+    silent: &[u64],
 ) -> Result<Vec<(usize, u64)>, MemError> {
     let mut best = Vec::new();
     if !shape.usable() || round == 0 {
         return Ok(best);
     }
     let want = RegionFilter::private_read_write(shape.size as u64, u64::MAX);
+    let size = shape.size as u64;
+    let mut found = |frames: usize, addr: u64| {
+        let holds = |&start: &u64| start <= addr && addr - start < size;
+        if !silent.iter().any(holds) {
+            offer(&mut best, frames, addr);
+        }
+    };
     // Where the round before stopped.
     let mut after = 0_u64;
     loop {
@@ -571,7 +589,7 @@ fn sweep(
                     break 'regions;
                 }
                 let len = (end - pos).min(room);
-                if sweep_piece(memory, known, pos, len, &mut best)? {
+                if sweep_piece(memory, known, pos, len, &mut found)? {
                     read_in_round += len;
                 }
                 pos += len;
@@ -586,17 +604,17 @@ fn sweep(
 }
 
 /// Looks through the `len` bytes at `addr`, one stretch of [`BIN`] bytes
-/// after the other, and offers the runs of frames it finds to `best`. Says
-/// whether any byte of the piece could be read.
+/// after the other, and gives `found` the number of frames and the first
+/// address of each run of frames in it. Says whether any byte of the piece could be read.
 fn sweep_piece(
     memory: &dyn Memory,
     known: &KnownNumbers,
     addr: u64,
     len: u64,
-    best: &mut Vec<(usize, u64)>,
+    found: &mut dyn FnMut(usize, u64),
 ) -> Result<bool, MemError> {
     let mut any_read = false;
-    let mut read_block = |at: u64| -> Result<Vec<u8>, MemError> {
+    let mut read_block = |at: u64| -> Result<Wiped, MemError> {
         let want = usize::try_from(len.saturating_sub(at)).map_or(BIN, |left| left.min(BIN));
         let (bytes, missing) = mem::read_filled_counted(memory, addr.saturating_add(at), want)?;
         any_read |= missing < bytes.len();
@@ -607,17 +625,17 @@ fn sweep_piece(
     // the last bytes of the stretch before it.
     let mut current = read_block(0)?;
     let mut current_at = 0_u64;
-    let mut tail: Vec<u8> = Vec::new();
+    let mut tail = Wiped::default();
     loop {
         let next_at = current_at + current.len() as u64;
         let next = if next_at < len {
             read_block(next_at)?
         } else {
-            Vec::new()
+            Wiped::default()
         };
         if len >= MIN_PIECE {
             let head = next.get(..BIN_MARGIN).unwrap_or(&next);
-            let window = [tail.as_slice(), current.as_slice(), head].concat();
+            let window = Wiped::from([&tail[..], &current[..], head].concat());
             let is_hit = |&at: &usize| {
                 frames::header_at(&window, at).is_some_and(|(length, number)| {
                     (frames::MIN_FRAME..=HIT_MAX_FRAME).contains(&length) && known.contains(number)
@@ -633,7 +651,7 @@ fn sweep_piece(
                 let runs = frames::find_runs(&window, known, MIN_FRAMES, frames::SINGLE_MIN_FIELDS);
                 for run in runs {
                     let first_frame = window_at.saturating_add(run.start as u64);
-                    offer(best, run.frames.len(), first_frame);
+                    found(run.frames.len(), first_frame);
                 }
             }
         }
@@ -641,7 +659,7 @@ fn sweep_piece(
             break;
         }
         let keep = current.len().saturating_sub(BIN_MARGIN);
-        tail = current.get(keep..).unwrap_or(&[]).to_vec();
+        tail = Wiped::from(current.get(keep..).unwrap_or(&[]));
         current = next;
         current_at = next_at;
     }
@@ -670,7 +688,7 @@ pub struct Frame {
     /// The message number.
     pub number: u16,
     /// The payload: the frame without its four header bytes.
-    pub payload: Vec<u8>,
+    pub payload: Wiped,
     /// Whether the frame was in the buffer already when the reader looked
     /// for the first time. Such a frame is history: nobody knows when it
     /// arrived, only that it was before that look.
@@ -761,7 +779,7 @@ pub struct RingReader {
     stalls: u64,
     /// Where the reader last waited at bytes that were no frame, and the
     /// first bytes it saw there.
-    stuck: Option<(usize, Vec<u8>)>,
+    stuck: Option<(usize, Wiped)>,
     last_moved: u64,
 }
 
@@ -836,7 +854,7 @@ impl RingReader {
         // Everything is read before the reader changes, so that a read that
         // fails changes nothing.
         let data = if write == pos {
-            Vec::new()
+            Wiped::default()
         } else {
             self.unread(memory, pos, write)?
         };
@@ -869,7 +887,7 @@ impl RingReader {
             let Some(length) = whole else {
                 // No frame here. Either the client is in the middle of
                 // writing, or the thread is lost.
-                let seen = data.get(at..end.min(at + 16)).unwrap_or(&[]).to_vec();
+                let seen = Wiped::from(data.get(at..end.min(at + 16)).unwrap_or(&[]));
                 let stuck = ((pos + at) % size, seen);
                 if self.stuck.as_ref() != Some(&stuck) {
                     // The client gets one poll to finish.
@@ -895,7 +913,7 @@ impl RingReader {
                 seq: self.seq,
                 time: now,
                 number,
-                payload: payload.to_vec(),
+                payload: Wiped::from(payload),
                 backlog: false,
             });
             at += length;
@@ -920,7 +938,7 @@ impl RingReader {
                 seq: self.seq,
                 time: now,
                 number,
-                payload: payload.to_vec(),
+                payload: Wiped::from(payload),
                 backlog: true,
             });
         }
@@ -929,14 +947,14 @@ impl RingReader {
 
     /// The bytes of the buffer from `pos` up to `write`. When `write` is
     /// not after `pos`, they go round the end of the buffer.
-    fn unread(&self, memory: &dyn Memory, pos: usize, write: usize) -> Result<Vec<u8>, MemError> {
+    fn unread(&self, memory: &dyn Memory, pos: usize, write: usize) -> Result<Wiped, MemError> {
         let from = offset(self.start, pos).ok_or(MemError::Unreadable)?;
         if pos < write {
             return mem::read_whole(memory, from, write - pos);
         }
         let mut data = mem::read_whole(memory, from, self.shape.size.saturating_sub(pos))?;
         if write > 0 {
-            data.extend(mem::read_whole(memory, self.start, write)?);
+            data.add(&mem::read_whole(memory, self.start, write)?);
         }
         Ok(data)
     }
@@ -1258,7 +1276,7 @@ mod tests {
     fn pairs(frames: &[Frame]) -> Vec<(u16, Vec<u8>)> {
         frames
             .iter()
-            .map(|one| (one.number, one.payload.clone()))
+            .map(|one| (one.number, one.payload.to_vec()))
             .collect()
     }
 
@@ -1693,7 +1711,7 @@ mod tests {
                     assert_eq!(one.seq, got.len() as u64 + 1);
                     assert_eq!(one.time, now);
                     assert!(!one.backlog);
-                    got.push((one.number, one.payload));
+                    got.push((one.number, one.payload.to_vec()));
                 }
                 unread = 0;
                 if dice.below(5) == 0 {
@@ -2721,24 +2739,36 @@ mod tests {
         assert_eq!(found.frames, young.sent.len());
         let reads = memory.reads();
 
-        // The old buffer holds two of the three longest runs, and it was
-        // looked at for the first of them only. A look reads the bytes
-        // around a run, and the last read of those is 0x8C bytes long.
-        // Near the old buffer all such reads were at one address. (There
-        // are two of them: one that fails, because it reaches past the
-        // region, and one that gives the part that can be read.)
-        let runs = sweep(&memory, &shape, &known(), SWEEP_ROUND).expect("a client");
+        // The old buffer holds two of the three longest runs, and neither was
+        // looked at. A look reads the bytes around a run, and the last read
+        // of those is 0x8C bytes long.
+        let runs = sweep(&memory, &shape, &known(), SWEEP_ROUND, &[]).expect("a client");
         let in_old = |&&(_, addr): &&(usize, u64)| addr >= old.start && addr < young.start;
         assert_eq!(runs.len(), 3);
         assert_eq!(runs.iter().filter(in_old).count(), 2);
-        let mut looks_at_old: Vec<u64> = reads
-            .iter()
-            .filter(|&&(addr, len)| len == 0x8C && addr < young.start - 0x10_0000)
-            .map(|&(addr, _)| addr)
-            .collect();
-        assert!(!looks_at_old.is_empty());
-        looks_at_old.dedup();
-        assert_eq!(looks_at_old.len(), 1);
+        let at_old = |&&(addr, len): &&(u64, usize)| len == 0x8C && addr < young.start - 0x10_0000;
+        assert_eq!(reads.iter().filter(at_old).count(), 0);
+        let left = sweep(&memory, &shape, &known(), SWEEP_ROUND, &[old.start]);
+        assert_eq!(left.map(|runs| runs.len()), Ok(1));
+    }
+
+    #[test]
+    fn many_silent_buffers_hide_nothing() {
+        let memory = FakeMemory::new();
+        let mut dice = Dice(64);
+        let mut stale = Stale::new();
+        for index in 0..16 {
+            let at = 0x200_0000 + index * 0x10_0000;
+            let old = busy_client(&memory, at, 0x14, 0, &mut dice);
+            stale.insert(old.start, old.write as u64);
+        }
+        let mut young = Client::new(&memory, RingShape::default(), 0x100_0000, 0x14);
+        young.send_about(&mut dice, 4000);
+        let found = locate(&memory, &RingShape::default(), &known(), None, &stale);
+        assert_eq!(
+            found.map(|one| one.map(|one| one.start)),
+            Ok(Some(young.start))
+        );
     }
 
     #[test]
@@ -2842,7 +2872,7 @@ mod tests {
 
         // In one round: one listing.
         memory.clear_log();
-        let whole = sweep(&memory, &shape, &known(), SWEEP_ROUND).expect("a client");
+        let whole = sweep(&memory, &shape, &known(), SWEEP_ROUND, &[]).expect("a client");
         assert_eq!(memory.listings(), 1);
         assert!(!whole.is_empty() && whole.len() <= 12);
         assert!(
@@ -2857,7 +2887,7 @@ mod tests {
         // round ends inside it, and the pieces of a round start where the
         // round before stopped.
         memory.clear_log();
-        let cut = sweep(&memory, &shape, &known(), 0x1_8000).expect("a client");
+        let cut = sweep(&memory, &shape, &known(), 0x1_8000, &[]).expect("a client");
         let total: u64 = [0x2_8000, 0x1_4014 + 0x1_000C + 8 + 0x1_0000_u64]
             .iter()
             .map(|size| size.next_multiple_of(PAGE))
@@ -2896,7 +2926,7 @@ mod tests {
     }
 
     impl Memory for Listing<'_> {
-        fn read(&self, addr: u64, len: usize) -> Result<Vec<u8>, MemError> {
+        fn read(&self, addr: u64, len: usize) -> Result<Wiped, MemError> {
             self.memory.read(addr, len)
         }
 
@@ -2930,7 +2960,7 @@ mod tests {
         // buffer's region, one listing is enough for both.
         let round = (0x14 + 0x1_000C + 8_u64).next_multiple_of(PAGE);
         memory.clear_log();
-        let found = sweep(&listing, &shape, &known(), round).expect("a client");
+        let found = sweep(&listing, &shape, &known(), round, &[]).expect("a client");
         assert!(!found.is_empty());
         assert_eq!(memory.listings(), 1);
         // The regions are read in the order of their addresses.
@@ -3046,7 +3076,7 @@ mod tests {
             let hint = Some(client.start);
             assert_eq!(locate(&memory, &shape, &known(), hint, &none), Ok(None));
             assert!(RingReader::new(shape, client.start, 0).is_none());
-            assert!(sweep(&memory, &shape, &known(), SWEEP_ROUND)
+            assert!(sweep(&memory, &shape, &known(), SWEEP_ROUND, &[])
                 .expect("no error")
                 .is_empty());
         }
@@ -3310,7 +3340,8 @@ mod tests {
                             let scrap = dice.bytes(length);
                             let _ = memory.write(base + at as u64, &scrap);
                             if let Ok(field) = memory.read(start + shape.write_field as u64, 8) {
-                                write_now = u64::from_le_bytes(field.try_into().expect("8 bytes"));
+                                write_now =
+                                    u64::from_le_bytes(field[..].try_into().expect("8 bytes"));
                             }
                             continue;
                         }

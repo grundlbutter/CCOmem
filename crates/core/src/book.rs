@@ -123,7 +123,7 @@ pub const MAX_BAG: usize = 64;
 pub const WORN_PLACES: usize = 8;
 
 /// The most characters that can be on the list of those to skip.
-pub const MAX_SKIPPED: usize = 256;
+pub const MAX_SKIPPED: usize = 1024;
 
 /// The largest number that the book holds: 2^53 - 1. Every number of the
 /// book can be written into JSON and read back the same. Ids, amounts and
@@ -151,8 +151,9 @@ pub struct Item {
     pub socket2: u64,
     /// The enchant number.
     pub enchant: u64,
-    /// The legendary id, 0 for none. A warehouse message does not say it, so
-    /// it is 0 for every item of a warehouse.
+    /// The legendary id, 0 for none. A warehouse message does not say it. So
+    /// an item of a warehouse has the one that the book knew of this same
+    /// item before, and 0 when it knew none.
     pub legendary: u64,
 }
 
@@ -435,6 +436,21 @@ impl Character {
         }
     }
 
+    /// The legendary id of every item that the book knows with one: in the
+    /// bag, worn, or in a warehouse. The id of an item is its own, and which
+    /// legendary piece it is never changes.
+    fn legendary_ids(&self) -> BTreeMap<u64, u64> {
+        let bag = self.bag.iter().flat_map(|bag| &bag.items);
+        let pieces = self
+            .worn
+            .iter()
+            .flat_map(|worn| worn.pieces.iter().flatten());
+        let stored = self.warehouses.values().flat_map(|kept| &kept.items);
+        let items = bag.chain(pieces.map(|piece| &piece.item)).chain(stored);
+        let legendary = items.filter(|item| item.legendary != 0);
+        legendary.map(|item| (item.uid, item.legendary)).collect()
+    }
+
     /// A whole list came. It is filed under the map that the character
     /// stands on, and that warehouse is the open one from now on.
     fn take_list(
@@ -457,10 +473,11 @@ impl Character {
             return false;
         };
         self.open = Open::On(map);
+        let known = self.legendary_ids();
         let items: Vec<Item> = items
             .iter()
             .take(MAX_WAREHOUSE_ITEMS)
-            .map(|&record| Item::from(record))
+            .map(|&record| with_legendary(Item::from(record), &known))
             .collect();
         let known = self.warehouses.get(&map);
         let changed = known.is_none_or(|known| known.capacity != capacity || known.items != items);
@@ -508,6 +525,7 @@ impl Character {
             },
             None => return false,
         };
+        let item = with_legendary(item, &self.legendary_ids());
         let Some(open) = self.open_warehouse(map) else {
             return false;
         };
@@ -580,6 +598,15 @@ impl Character {
         self.compose_bank = Some(ComposeBank { ts: now, amounts });
         changed
     }
+}
+
+/// An item as a warehouse message describes it, with the legendary id that
+/// is known of it: the message does not say one.
+fn with_legendary(mut item: Item, known: &BTreeMap<u64, u64>) -> Item {
+    if item.legendary == 0 {
+        item.legendary = known.get(&item.uid).copied().unwrap_or(0);
+    }
+    item
 }
 
 /// Puts down a number that a message said, with the time of the message.
@@ -888,6 +915,72 @@ mod tests {
 
     /// The first line of the Treasure Bank's menu, as the game writes it.
     const MENU_LINE: &str = "You may deposit an unlimited amount of Meteors and DragonBalls.";
+
+    #[test]
+    fn a_stored_legendary_piece_stays_one() {
+        let piece = |legendary| ItemRec {
+            legendary,
+            ..record(71, 9)
+        };
+        let seen = |bag: &[ItemRec], worn: Option<ItemRec>| Seen {
+            uid: ALPHA,
+            name: "Alpha".to_owned(),
+            level: 70,
+            silver: None,
+            map_id: Some(1002),
+            bag: Some(bag.to_vec()),
+            bag_holes: 0,
+            worn: Some([worn, None, None, None, None, None, None, None]),
+            worn_holes: [false; WORN_PLACES],
+        };
+        let filler = record(5, 9);
+        let mut book = Book::new();
+        // Worn, and then taken off.
+        for now in T..T + 3 {
+            book.look(&seen(&[filler], Some(piece(17))), now);
+        }
+        for now in T + 3..T + 30 {
+            book.look(&seen(&[filler, piece(17)], None), now);
+        }
+        assert_eq!(character(&book, ALPHA).bag().unwrap().items.len(), 2);
+        // The messages of a warehouse say nothing of it.
+        let stored = |book: &Book| {
+            let read = |book: &Book| -> Vec<(u64, u64)> {
+                let items = &warehouse(book, ALPHA, 1002).items;
+                items
+                    .iter()
+                    .map(|item| (item.uid, item.legendary))
+                    .collect()
+            };
+            let file = crate::bookfile::to_bytes(book);
+            assert_eq!(
+                read(&crate::bookfile::from_bytes(&file).unwrap()),
+                read(book)
+            );
+            read(book)
+        };
+        feed(&mut book, ALPHA, list(None, &[]), T + 30, 1002);
+        feed(&mut book, ALPHA, deposit(piece(0)), T + 30, 1002);
+        // One that nobody knew.
+        feed(&mut book, ALPHA, deposit(record(72, 9)), T + 30, 1002);
+        assert_eq!(stored(&book), [(71, 17), (72, 0)]);
+        for now in T + 31..T + 60 {
+            book.look(&seen(&[filler], None), now);
+        }
+        assert_eq!(character(&book, ALPHA).bag().unwrap().items.len(), 1);
+        // Only the warehouse knows it now, and its list comes again.
+        let again = list(None, &[record(72, 9), piece(0)]);
+        feed(&mut book, ALPHA, again, T + 60, 1002);
+        assert_eq!(stored(&book), [(72, 0), (71, 17)]);
+        // Back in the bag, where the memory says it.
+        feed(&mut book, ALPHA, withdraw(71), T + 61, 1002);
+        for now in T + 61..T + 90 {
+            book.look(&seen(&[filler, piece(17)], None), now);
+        }
+        assert_eq!(stored(&book), [(72, 0)]);
+        let bag = character(&book, ALPHA).bag().unwrap();
+        assert_eq!(bag.items[1].legendary, 17);
+    }
 
     /// A book with these characters in it, each looked at a while before
     /// `T`.

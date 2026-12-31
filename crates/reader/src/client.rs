@@ -7,9 +7,9 @@
 //! - the bag, when its list or its count is another one than before, or after 2 seconds;
 //! - the worn pieces, when one of the eight addresses is another one, or after 10 seconds.
 //!
-//! Every look ends with a second read of the id, the name, the record's own address and what
-//! leads to the items. If one of them changed, the game went on in between, and the whole look
-//! is dropped.
+//! Every look ends with a second read of what leads to the items, and of the id, the name and
+//! the record's own address. If the first changed, those items count as not read. If the second
+//! changed, another character came in between, and the whole look is dropped.
 //!
 //! What a look found is handed over as the book's own [`Seen`]. It has no clock of its own and
 //! keeps nothing but the last items.
@@ -160,6 +160,14 @@ impl ClientLooks {
         }
     }
 
+    /// Forgets what the last look showed. The next step makes a look at once, with everything
+    /// read anew.
+    pub fn rest(&mut self) {
+        self.forget();
+        self.next = None;
+        self.state = State::Unreadable;
+    }
+
     /// Makes a look, when one is due at `now`. `None` when none is. `now` counts milliseconds
     /// and never goes back.
     pub fn step(&mut self, now: u64, source: &dyn Source) -> Option<Learned> {
@@ -232,8 +240,8 @@ impl ClientLooks {
         (State::Reading, seen)
     }
 
-    /// Reads the items that are due, and checks that all of the look is of one moment. `None`
-    /// when it is not.
+    /// Reads the items that are due, and then the id once more. `None` when the record is
+    /// another one than before.
     fn items(
         &mut self,
         now: u64,
@@ -261,7 +269,12 @@ impl ClientLooks {
                 items,
             });
         }
-        if heads() != (bag, worn) || !same_hero(source, located, hero) {
+        // What was moved while it was read may be there twice, or not at all. So it counts as
+        // not read, and the next look reads it.
+        let (bag_after, worn_after) = heads();
+        self.bag.take_if(|_| bag_after != bag);
+        self.worn.take_if(|_| worn_after != worn);
+        if !same_hero(source, located, hero) {
             return None;
         }
         self.uid = Some(hero.uid);

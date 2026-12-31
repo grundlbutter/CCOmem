@@ -5,10 +5,12 @@ use crate::request::{Range, Request};
 use crate::store::{Sid, Store, StoreError};
 use crate::world::{BookSource, Client, World};
 use crate::{Answer, Handler};
+use ccomem_core::mem::Wiped;
 use ccomem_win_read::{Caller, ReadError, StopFlag, MAX_ANSWER};
 use std::fmt::Write;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The version of the local API.
 const API: u32 = 1;
@@ -45,6 +47,14 @@ pub struct DataPipe<'a>(pub &'a Reader);
 pub struct RawPipe<'a>(pub &'a Reader);
 
 impl Handler for DataPipe<'_> {
+    fn came(&self, caller: &Caller) {
+        self.0.world.came(caller);
+    }
+
+    fn left(&self, caller: &Caller) {
+        self.0.world.left(caller, Instant::now());
+    }
+
     fn handle(&self, caller: &Caller, request: &Request) -> Answer {
         let Some(user) = Sid::parse(&caller.user_sid) else {
             return nobody();
@@ -64,6 +74,14 @@ impl Handler for DataPipe<'_> {
 }
 
 impl Handler for RawPipe<'_> {
+    fn came(&self, caller: &Caller) {
+        self.0.world.came(caller);
+    }
+
+    fn left(&self, caller: &Caller) {
+        self.0.world.left(caller, Instant::now());
+    }
+
     fn handle(&self, caller: &Caller, request: &Request) -> Answer {
         if Sid::parse(&caller.user_sid).is_none() {
             return nobody();
@@ -95,6 +113,24 @@ impl Reader {
             ("builds", self.builds()),
             ("raw", Json::from(self.raw)),
             ("rev", Json::from(self.world.rev(&caller.user_sid))),
+            ("game_clients", self.game_clients(caller)),
+        ])
+    }
+
+    /// How it stands with the caller's own game clients.
+    fn game_clients(&self, caller: &Caller) -> Json {
+        let counts = self.world.counts_of(caller);
+        let own_message = counts.own_message.into_iter().map(Json::from).collect();
+        Json::object([
+            ("seen", Json::from(counts.seen)),
+            ("read", Json::from(counts.read)),
+            ("no_character", Json::from(counts.no_character)),
+            ("unknown_build", Json::from(counts.unknown_build)),
+            ("unreadable", Json::from(counts.unreadable)),
+            ("stopped", Json::from(counts.stopped)),
+            ("refused", Json::from(counts.refused)),
+            ("elevated", Json::from(counts.elevated)),
+            ("own_message", Json::Array(own_message)),
         ])
     }
 
@@ -141,10 +177,16 @@ impl Reader {
         };
         match changed {
             Ok(changed) => {
+                // Also when the list had it already: the last try may not have got as far.
+                let kept = self.books.set_skip(user.as_str(), uid, skip);
                 if changed {
                     self.world.book_changed(user.as_str());
                 }
-                ok([])
+                if kept {
+                    ok([])
+                } else {
+                    Answer::error(ErrorWord::Busy, "the book could not be saved")
+                }
             }
             Err(StoreError::Full) => Answer::error(
                 ErrorWord::TooLarge,
@@ -223,20 +265,20 @@ fn regions(client: &Client, stop: &StopFlag) -> Answer {
 
 fn read(client: &Client, addr: u64, len: u32) -> Answer {
     match client.process().read(addr, len as usize) {
-        Ok(bytes) => Answer::Bytes(bytes),
+        Ok(bytes) => Answer::Bytes(bytes.into()),
         Err(error) => failed(error),
     }
 }
 
 fn read_many(client: &Client, ranges: &[Range]) -> Answer {
-    let mut answer = Vec::new();
+    let mut answer = Wiped::default();
     for range in ranges {
         match client.process().read(range.addr, range.len as usize) {
             Ok(bytes) => {
-                answer.extend(range.len.to_le_bytes());
-                answer.extend(bytes);
+                answer.add(&range.len.to_le_bytes());
+                answer.add(&Wiped::from(bytes));
             }
-            Err(ReadError::Unreadable) => answer.extend(NOT_READ.to_le_bytes()),
+            Err(ReadError::Unreadable) => answer.add(&NOT_READ.to_le_bytes()),
             // The client has ended, so nothing more can be read of it.
             Err(error) => return failed(error),
         }

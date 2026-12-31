@@ -54,11 +54,11 @@ pub enum StoreError {
     File(io::ErrorKind),
 }
 
-/// The skip lists of all users.
-#[derive(Debug)]
+/// The skip lists of all users. A clone is the same lists once more, not a copy of them.
+#[derive(Debug, Clone)]
 pub struct Store {
     folder: PathBuf,
-    lists: Mutex<BTreeMap<Sid, Arc<List>>>,
+    lists: Arc<Mutex<BTreeMap<Sid, Arc<List>>>>,
 }
 
 /// The list of one user. Each lock is held only over this user, and only the first one over
@@ -102,7 +102,7 @@ impl Store {
         }
         Ok(Store {
             folder: folder.to_path_buf(),
-            lists: Mutex::new(lists),
+            lists: Arc::new(Mutex::new(lists)),
         })
     }
 

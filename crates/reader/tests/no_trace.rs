@@ -99,7 +99,7 @@ fn no_handle_and_no_thread_is_left_behind() {
     let before_serving = threads();
     let handler = With(|_: &Caller, request: &Request| match request {
         // Far more than Windows holds for a caller that does not read.
-        Request::Procs => Answer::Bytes(vec![7; 1 << 20]),
+        Request::Procs => Answer::Bytes(vec![7; 1 << 20].into()),
         _ => Answer::Json(Json::object([("ok", Json::from(true))])),
     });
     let served = Served::start(

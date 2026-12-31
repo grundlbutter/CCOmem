@@ -431,6 +431,45 @@ const ATTRIBUTE_VALUE: u32 = 3;
 /// The attribute that is the silver a character carries.
 const SILVER: u64 = 5;
 
+/// The attributes that the server tells a client of its own character and of
+/// nobody else.
+///
+/// - 5: the silver carried.
+/// - 6: the experience gained towards the next level.
+/// - 10: the stamina left.
+/// - 29: how full the bar is that opens the XP skills.
+const OWN_ONLY: [u64; 4] = [SILVER, 6, 10, 29];
+
+/// Whose character a client plays, as the server sees it: the ids of the
+/// records in a message 1017 that carry an attribute only the own character
+/// is told. Each id once, at most [`MAX_EVENTS`] of them. There is one, or
+/// none.
+///
+/// For another message the payload is not read, and the list is empty.
+pub fn own_only(number: u32, payload: &[u8]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    if number != ATTRIBUTES {
+        return ids;
+    }
+    let Some(message) = pb::try_decode(payload) else {
+        return ids;
+    };
+    for value in pb::many(&message, ATTRIBUTE_RECORD) {
+        let Some(record) = value.bytes().and_then(pb::try_decode) else {
+            continue;
+        };
+        let named = nonzero(&record, ATTRIBUTE_WHO);
+        let own = OWN_ONLY.contains(&number_or_0(&record, ATTRIBUTE_WHICH));
+        if let Some(uid) = named.filter(|uid| own && !ids.contains(uid)) {
+            ids.push(uid);
+            if ids.len() == MAX_EVENTS {
+                break;
+            }
+        }
+    }
+    ids
+}
+
 /// Reads message 1017 for the character with the id `own`: one event for
 /// each record of that character's silver, in the order of the message.
 ///
@@ -918,6 +957,34 @@ mod tests {
     }
 
     // ---- The numbers of the five kinds ----
+
+    #[test]
+    fn who_is_told_what_only_the_own_one_is() {
+        let record =
+            |uid: u64, which: u64| nested(&[(1, Number(uid)), (2, Number(which)), (3, Number(9))]);
+        let said = |records: Vec<Wire>| {
+            let fields: Vec<_> = records.into_iter().map(|one| (1, one)).collect();
+            own_only(ATTRIBUTES, &message(&fields))
+        };
+        for which in 0..64 {
+            let own = [5, 6, 10, 29].contains(&which);
+            let ids = said(vec![record(1_000_202, which)]);
+            assert_eq!(ids, if own { vec![1_000_202] } else { vec![] }, "{which}");
+        }
+        // Each once, in the order of the message, and no record without an id.
+        let many = [(7, 5), (9, 1), (8, 6), (7, 10), (0, 5)];
+        let many = many.map(|(uid, which)| record(uid, which));
+        assert_eq!(said(many.to_vec()), [7, 8]);
+        let crowd = (1..100).map(|uid| record(uid, 29)).collect();
+        assert_eq!(said(crowd).len(), MAX_EVENTS);
+        // Another message, and bytes that are no message.
+        let one = message(&[(1, record(7, 5))]);
+        for number in [WAREHOUSE, ITEM, NPC_SAYS, COMPOSE_BANK, 1018] {
+            assert_eq!(own_only(number, &one), []);
+        }
+        assert_eq!(own_only(ATTRIBUTES, &[0xFF; 40]), []);
+        assert_eq!(own_only(ATTRIBUTES, &[]), []);
+    }
 
     #[test]
     fn the_five_kinds() {

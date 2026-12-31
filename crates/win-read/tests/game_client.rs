@@ -612,3 +612,14 @@ fn an_open_client_can_be_used_from_threads() {
         }
     });
 }
+
+#[test]
+fn the_list_says_whose_a_client_is() {
+    let game = game();
+    let process = GameProcess::open(game.pid()).unwrap();
+    let list = clients().unwrap();
+    let row = list.iter().find(|found| found.pid == game.pid()).unwrap();
+    assert_eq!(Ok(row.session), process.session());
+    assert_eq!(row.user, process.user().ok());
+    assert_eq!(process.elevated(), ccomem_win_read::is_elevated());
+}

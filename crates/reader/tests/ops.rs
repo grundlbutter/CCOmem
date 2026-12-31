@@ -3,14 +3,17 @@
 #[path = "common/game.rs"]
 mod game;
 
+use ccomem_core::book::Seen;
+use ccomem_reader::books::Books;
 use ccomem_reader::ops::{DataPipe, RawPipe, Reader};
 use ccomem_reader::request::parse;
-use ccomem_reader::store::Store;
+use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::{BookSource, NoBooks, World};
 use ccomem_reader::{Answer, Handler};
 use ccomem_win_read::{Caller, StopFlag};
 use game::driver::{Protect, StandIn};
 use game::{character, game, open, owner, Folder, MadeUp, SOMEBODY_ELSE};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Everything a request needs, around one stand-in.
@@ -61,7 +64,7 @@ fn json(answer: Answer) -> String {
 
 fn bytes(answer: Answer) -> Vec<u8> {
     match answer {
-        Answer::Bytes(bytes) => bytes,
+        Answer::Bytes(bytes) => bytes.to_vec(),
         Answer::Json(json) => panic!("no bytes but {json}"),
     }
 }
@@ -123,7 +126,10 @@ fn the_answers_are_these_texts() {
         bench.data("info"),
         format!(
             "{{\"ok\": true, \"api\": 1, \"program\": \"{version}\", \
-             \"builds\": {{\"serial\": 0}}, \"raw\": false, \"rev\": {rev}}}"
+             \"builds\": {{\"serial\": 0}}, \"raw\": false, \"rev\": {rev}, \
+             \"game_clients\": {{\"seen\": 1, \"read\": 0, \"no_character\": 0, \
+             \"unknown_build\": 0, \"unreadable\": 0, \"stopped\": 0, \"refused\": 0, \
+             \"elevated\": 0, \"own_message\": []}}}}"
         )
     );
     assert_eq!(
@@ -357,4 +363,65 @@ fn an_ill_formed_user_gets_nothing() {
         assert_eq!(word(bench.raw_as(&caller, "procs")), "not-allowed");
     }
     assert_eq!(bench.folder.names(), [""; 0]);
+}
+
+#[test]
+fn no_operation_gives_anothers_characters() {
+    let mut bench = bench();
+    let store = bench.reader.store.clone();
+    let books = Arc::new(Books::new(&bench.folder.0, store));
+    bench.reader.books = Box::new(Arc::clone(&books));
+    let [other, _] = bench.others();
+    // Each account has one character, and they are online.
+    for (caller, uid, name) in [
+        (&bench.me, 1_000_101, "Alpha"),
+        (&other, 1_000_202, "Bravo"),
+    ] {
+        let user = Sid::parse(&caller.user_sid).unwrap();
+        let seen = Seen {
+            uid,
+            name: name.to_string(),
+            level: 70,
+            silver: Some(uid + 5),
+            map_id: None,
+            bag: None,
+            bag_holes: 0,
+            worn: None,
+            worn_holes: [false; 8],
+        };
+        for now in 0..2 {
+            books.look(&user, uid as u32, &seen, 1_900_000_000 + now);
+        }
+    }
+    let pid = bench.game.pid().to_string();
+    let ask = |caller: &Caller| -> String {
+        let requests = [
+            "info",
+            "clients",
+            "book",
+            "skip 1000101",
+            "skip 1000202",
+            "book",
+            "unskip 1000101",
+            "unskip 1000202",
+            "book",
+        ];
+        requests
+            .map(|request| json(bench.data_as(caller, request)))
+            .join("\n")
+    };
+    let theirs = ask(&other);
+    assert!(theirs.contains("Bravo") && theirs.contains("\"online\": [1000202]"));
+    assert!(
+        !theirs.contains("Alpha") && !theirs.contains("1000101"),
+        "{theirs}"
+    );
+    assert!(!theirs.contains(&pid), "{theirs}");
+    // What they skipped is still in the book of the other account.
+    let mine = ask(&bench.me);
+    assert!(mine.contains("Alpha") && mine.contains("\"online\": [1000101]"));
+    assert!(
+        !mine.contains("Bravo") && !mine.contains("1000202"),
+        "{mine}"
+    );
 }

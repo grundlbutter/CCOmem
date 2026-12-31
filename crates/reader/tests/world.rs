@@ -4,27 +4,58 @@
 #[path = "common/game.rs"]
 mod game;
 
-use ccomem_reader::world::{World, TRY_AGAIN};
-use ccomem_win_read::{Caller, Found, OpenError, WinError};
+use ccomem_core::builds::Way;
+use ccomem_reader::world::{World, KEPT, MAX_CLIENTS, TRY_AGAIN};
+use ccomem_win_read::{Caller, Found, GameProcess, OpenError, WinError};
 use game::{game, open, owner, SOMEBODY_ELSE};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A list of processes that a test changes.
+/// A list of processes that a test changes, and the ids of those that were opened, or were
+/// tried to be.
 #[derive(Clone, Default)]
-struct List(Arc<Mutex<Vec<u32>>>);
+struct List(Arc<Mutex<Vec<Found>>>, Arc<Mutex<Vec<u32>>>);
+
+fn row(pid: u32, owner: &Caller) -> Found {
+    Found {
+        pid,
+        session: owner.session,
+        user: Some(owner.user_sid.clone()),
+    }
+}
 
 impl List {
-    fn set(&self, pids: &[u32]) {
-        *self.0.lock().unwrap() = pids.to_vec();
+    /// All of them belong to this user.
+    fn set(&self, pids: &[u32], owner: &Caller) {
+        self.set_rows(pids.iter().map(|pid| row(*pid, owner)).collect());
+    }
+
+    fn set_rows(&self, rows: Vec<Found>) {
+        *self.0.lock().unwrap() = rows;
+    }
+
+    fn opened(&self) -> Vec<u32> {
+        self.1.lock().unwrap().clone()
     }
 
     fn world(&self) -> World {
-        let list = self.0.clone();
-        World::listing(move || {
-            let pids = list.lock().unwrap().clone();
-            Ok(pids.into_iter().map(|pid| Found { pid }).collect())
-        })
+        let (list, opened) = (self.0.clone(), self.1.clone());
+        World::with(
+            Way::StandIn,
+            move || Ok(list.lock().unwrap().clone()),
+            move |pid| {
+                opened.lock().unwrap().push(pid);
+                GameProcess::open(pid)
+            },
+        )
+    }
+}
+
+/// Somebody else on the same PC.
+fn other_user(me: &Caller) -> Caller {
+    Caller {
+        user_sid: SOMEBODY_ELSE.to_string(),
+        ..me.clone()
     }
 }
 
@@ -40,11 +71,12 @@ fn clients_come_and_go() {
     let mut first = game();
     let second = game();
     let me = owner(&first);
+    world.came(&me);
     world.tick(now).unwrap();
     assert_eq!(pids(&world, &me), [0; 0]);
     assert_eq!(world.rev(&me.user_sid), 0);
 
-    list.set(&[first.pid()]);
+    list.set(&[first.pid()], &me);
     world.tick(now).unwrap();
     assert_eq!(pids(&world, &me), [first.pid()]);
     let after_first = world.rev(&me.user_sid);
@@ -59,7 +91,7 @@ fn clients_come_and_go() {
     world.tick(now + Duration::from_secs(2)).unwrap();
     assert_eq!(world.rev(&me.user_sid), after_first);
 
-    list.set(&[first.pid(), second.pid()]);
+    list.set(&[first.pid(), second.pid()], &me);
     world.tick(now).unwrap();
     let mut both = [first.pid(), second.pid()];
     both.sort_unstable();
@@ -77,7 +109,7 @@ fn clients_come_and_go() {
     assert_eq!(world.rev(&me.user_sid), after_end);
 
     // It is no longer in the list.
-    list.set(&[]);
+    list.set(&[], &me);
     world.tick(now).unwrap();
     assert_eq!(pids(&world, &me), [0; 0]);
     assert!(world.rev(&me.user_sid) > after_end);
@@ -88,6 +120,7 @@ fn the_real_list_finds_a_client() {
     let game = game();
     let me = owner(&game);
     let world = World::new();
+    world.came(&me);
     world.tick(Instant::now()).unwrap();
     // Others may run on this PC, so only this one is looked for.
     assert!(pids(&world, &me).contains(&game.pid()));
@@ -99,10 +132,7 @@ fn others_see_nothing_of_a_client() {
     let me = owner(&game);
     let world = World::only(open(&game)).unwrap();
     assert_eq!(pids(&world, &me), [game.pid()]);
-    let other_user = Caller {
-        user_sid: SOMEBODY_ELSE.to_string(),
-        ..me.clone()
-    };
+    let other_user = other_user(&me);
     let other_session = Caller {
         session: me.session + 1,
         ..me.clone()
@@ -121,7 +151,9 @@ fn a_refused_client_is_tried_again_later() {
     let world = list.world();
     // This test program is no game client, so it is never opened.
     let own = std::process::id();
-    list.set(&[own]);
+    let me = owner(&game());
+    world.came(&me);
+    list.set(&[own], &me);
     world.tick(now).unwrap();
     let tried = |at: Instant| vec![(own, at, OpenError::NotAGameClient)];
     assert_eq!(world.not_readable(), tried(now));
@@ -133,7 +165,7 @@ fn a_refused_client_is_tried_again_later() {
     world.tick(now + TRY_AGAIN).unwrap();
     assert_eq!(world.not_readable(), tried(now + TRY_AGAIN));
     // It has ended, so it is forgotten.
-    list.set(&[]);
+    list.set(&[], &me);
     world.tick(now + TRY_AGAIN).unwrap();
     assert_eq!(world.not_readable(), []);
 }
@@ -143,8 +175,10 @@ fn a_gone_process_is_not_remembered() {
     let list = List::default();
     let world = list.world();
     let mut ended = game();
+    let me = owner(&ended);
+    world.came(&me);
     ended.kill();
-    list.set(&[ended.pid()]);
+    list.set(&[ended.pid()], &me);
     world.tick(Instant::now()).unwrap();
     assert_eq!(world.not_readable(), []);
 }
@@ -174,8 +208,10 @@ fn a_failed_list_loses_no_running_client() {
         call: "a call",
         code: 1,
     };
-    let answers = Mutex::new(vec![Err(failure), Err(failure), Ok(vec![Found { pid }])]);
-    let world = World::listing(move || answers.lock().unwrap().pop().unwrap());
+    let answers = Mutex::new(vec![Err(failure), Err(failure), Ok(vec![row(pid, &me)])]);
+    let list = move || answers.lock().unwrap().pop().unwrap();
+    let world = World::with(Way::StandIn, list, GameProcess::open);
+    world.came(&me);
     world.tick(Instant::now()).unwrap();
     assert_eq!(world.tick(Instant::now()), Err(failure));
     assert_eq!(pids(&world, &me), [pid]);
@@ -191,4 +227,139 @@ fn a_changed_book_counts_for_its_user_only() {
     world.book_changed(SOMEBODY_ELSE);
     assert_eq!(world.rev(SOMEBODY_ELSE), 1);
     assert_eq!(world.rev("S-1-5-21-1-2-3-1002"), 0);
+}
+
+#[test]
+fn nothing_is_opened_until_somebody_asks() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let game = game();
+    let me = owner(&game);
+    list.set(&[game.pid()], &me);
+    for _ in 0..3 {
+        world.tick(now).unwrap();
+    }
+    assert_eq!(list.opened(), [0; 0]);
+    let counts = world.counts_of(&me);
+    assert_eq!((counts.seen, counts.read), (1, 0));
+    // The next tick after a program connected opens it, and it is opened once.
+    world.came(&me);
+    world.tick(now).unwrap();
+    world.tick(now).unwrap();
+    assert_eq!(list.opened(), [game.pid()]);
+    assert_eq!(pids(&world, &me), [game.pid()]);
+}
+
+#[test]
+fn closed_a_minute_after_the_last_one_left() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let game = game();
+    let me = owner(&game);
+    list.set(&[game.pid()], &me);
+    world.came(&me);
+    world.came(&me);
+    world.tick(now).unwrap();
+    let client = world.client(&me, game.pid()).unwrap();
+    // One of two programs leaves, and much later the other one.
+    world.left(&me, now);
+    let later = now + Duration::from_secs(500);
+    world.tick(later).unwrap();
+    assert!(world.is_asked_for(&client, later));
+    world.left(&me, later);
+    assert_eq!(KEPT, Duration::from_secs(60));
+    let last = later + KEPT - Duration::from_millis(1);
+    world.tick(last).unwrap();
+    assert!(world.is_asked_for(&client, last) && !client.closed());
+    world.tick(later + KEPT).unwrap();
+    assert!(!world.is_asked_for(&client, later + KEPT) && client.closed());
+    assert_eq!(pids(&world, &me), [0; 0]);
+    // The table has let go of it, so this was the last hold on the process.
+    assert_eq!(Arc::strong_count(&client), 1);
+    assert_eq!(list.opened(), [game.pid()]);
+}
+
+#[test]
+fn a_program_that_comes_back_finds_it_open() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let (game, newer) = (game(), game());
+    let me = owner(&game);
+    list.set(&[game.pid()], &me);
+    world.came(&me);
+    world.tick(now).unwrap();
+    world.left(&me, now);
+    // While nobody is connected, no new one is opened.
+    list.set(&[game.pid(), newer.pid()], &me);
+    world.tick(now + Duration::from_secs(30)).unwrap();
+    assert_eq!(list.opened(), [game.pid()]);
+    world.came(&me);
+    world.tick(now + Duration::from_secs(90)).unwrap();
+    assert_eq!(list.opened(), [game.pid(), newer.pid()]);
+}
+
+#[test]
+fn clients_of_others_are_never_opened() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let (mine, theirs) = (game(), game());
+    let me = owner(&mine);
+    let other = other_user(&me);
+    let elsewhere = Caller {
+        session: me.session + 1,
+        ..me.clone()
+    };
+    let nobodys = Found {
+        user: None,
+        ..row(theirs.pid(), &me)
+    };
+    world.came(&me);
+    for theirs in [
+        row(theirs.pid(), &other),
+        row(theirs.pid(), &elsewhere),
+        nobodys,
+    ] {
+        list.set_rows(vec![row(mine.pid(), &me), theirs]);
+        world.tick(now).unwrap();
+        assert_eq!(world.counts_of(&me).seen, 1);
+    }
+    assert_eq!(list.opened(), [mine.pid()]);
+    // The list was wrong about whose it is: then it is not kept.
+    list.set(&[theirs.pid()], &other);
+    world.came(&other);
+    world.tick(now).unwrap();
+    assert_eq!(list.opened(), [mine.pid(), theirs.pid()]);
+    assert_eq!(pids(&world, &other), [0; 0]);
+    assert_eq!(world.rev(SOMEBODY_ELSE), 0);
+}
+
+#[test]
+fn a_refused_one_is_counted_for_its_user() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let me = owner(&game());
+    let other = other_user(&me);
+    list.set(&[std::process::id()], &me);
+    world.came(&me);
+    world.came(&other);
+    world.tick(now).unwrap();
+    let counts = world.counts_of(&me);
+    assert_eq!((counts.seen, counts.refused, counts.read), (1, 1, 0));
+    assert_eq!(world.counts_of(&other), Default::default());
+}
+
+#[test]
+fn at_most_sixteen_of_one_user_are_open() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let games: Vec<_> = (0..=MAX_CLIENTS).map(|_| game()).collect();
+    let me = owner(&games[0]);
+    let all: Vec<u32> = games.iter().map(|game| game.pid()).collect();
+    list.set(&all, &me);
+    world.came(&me);
+    world.tick(now).unwrap();
+    world.tick(now).unwrap();
+    assert_eq!(list.opened().len(), MAX_CLIENTS);
+    assert_eq!(pids(&world, &me).len(), 16);
+    assert_eq!(world.counts_of(&me).seen, 17);
 }
