@@ -333,7 +333,7 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
 pub fn characters(outside: &Outside, home: &Home) -> bool {
     let say = |text: &str| outside.console.say(text);
     let Some(link) = linked(outside, home) else {
-        return false;
+        return bring_back(outside, home);
     };
     let Some((mut reader, book)) = reader_and_book(outside) else {
         return false;
@@ -381,6 +381,55 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
             false
         }
     }
+}
+
+/// Without a link there is nobody to send to. But the reader still keeps away what a site said to
+/// skip on a link that is gone, and so the person's own Home Assistant misses it: asks about each
+/// of those. `false` when nothing was asked, or nobody answers.
+fn bring_back(outside: &Outside, home: &Home) -> bool {
+    let say = |text: &str| outside.console.say(text);
+    let old_skips = match home.old_skips() {
+        Ok(ids) => ids,
+        Err(error) => {
+            say(&format!("{error}."));
+            return false;
+        }
+    };
+    if old_skips.is_empty() || !outside.console.attended() {
+        return false;
+    }
+    let Some((mut reader, _)) = reader_and_book(outside) else {
+        return false;
+    };
+    for uid in old_skips {
+        say(&format!(
+            "The character with the id {uid} is kept away on this PC. A site that this PC was linked to \
+             said to skip it, usually because you deleted it there."
+        ));
+        say("Read it again? No site gets it without a new link and your yes there. (yes/no)");
+        let again = loop {
+            let Heard::Line(line) = outside.console.hear(ANSWER) else {
+                return false;
+            };
+            match line.trim().to_ascii_lowercase().as_str() {
+                "yes" | "y" => break true,
+                "no" | "n" | "never" | "" => break false,
+                _ => say("Please type yes or no."),
+            }
+        };
+        if !again {
+            continue;
+        }
+        if let Err(error) = reader.unskip(uid) {
+            say(&format!("Nothing was changed: {error}."));
+            return false;
+        }
+        if let Err(error) = home.lift_old_skip(uid) {
+            say(&format!("{error}."));
+            return false;
+        }
+    }
+    true
 }
 
 /// The person at the console, being asked about their characters.

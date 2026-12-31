@@ -6,6 +6,7 @@ use ccomem_app::commands::{self, Command};
 use ccomem_app::outside::{KeyStore, Outside, PcKey};
 use ccomem_app::reader::Counts;
 use ccomem_win_user::Error;
+use common::agreed_to;
 use common::pc::{Pc, ALPHA, BRAVO};
 use std::fs;
 use std::path::Path;
@@ -104,6 +105,40 @@ fn an_old_skip_goes_by_a_yes_only() {
     assert!(pc.command(Command::Characters));
     assert_eq!(pc.has.borrow().unskipped, [BRAVO, ALPHA]);
     assert!(!skipped.exists());
+}
+
+/// Without a new link too: the reader keeps such a character from the person's own Home Assistant.
+#[test]
+fn an_old_skip_goes_without_a_link_too() {
+    let pc = Pc::new();
+    let skipped = pc.folder.join("skipped.json");
+    pc.change(|link| link.remember_skip(&[ALPHA, BRAVO]));
+    let keys = Keys(&pc);
+    let outside = Outside {
+        keys: &keys,
+        ..pc.outside()
+    };
+    assert!(commands::run(Command::Unlink, &outside, &pc.home()));
+    pc.answer_notice(agreed_to("cco.ccoverwatch.com"));
+    // Nobody is there to answer: nothing changes.
+    assert!(!pc.command(Command::Characters));
+    assert!(pc.has.borrow().unskipped.is_empty());
+    pc.attended.set(true);
+    pc.typed.borrow_mut().extend(["no", "yes"]);
+    assert!(pc.command(Command::Characters));
+    let said = pc.said.borrow().join("\n");
+    assert_eq!(pc.has.borrow().unskipped, [BRAVO], "{said}");
+    let kept = fs::read_to_string(&skipped).unwrap();
+    assert!(
+        kept.contains("1000001") && !kept.contains("1000002"),
+        "{kept}"
+    );
+    pc.typed.borrow_mut().extend(["yes"]);
+    assert!(pc.command(Command::Characters));
+    assert_eq!(pc.has.borrow().unskipped, [BRAVO, ALPHA]);
+    assert!(!skipped.exists());
+    // And then there is nothing to ask about: the PC is not linked, and that is all.
+    assert!(!pc.command(Command::Characters));
 }
 
 /// An address in square brackets is no name for the notice, wherever it was written.

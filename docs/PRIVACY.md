@@ -13,7 +13,7 @@ Your data stays yours. You need nobody's help for any of this, and you can do it
 
 - **On the site:** sign in to your account there, open My data, then Options. You can delete one character
   or everything. The site tells the program not to send a deleted character again. Only your yes at this PC
-  changes that.
+  changes that (`ccomem characters`, with a link or without one).
 - **Stop the sending:** unlink the PC, in your account or with `ccomem unlink`. That stops all sending to
   the site. `ccomem unlink` also deletes this PC's key and its copies of what it sent. What the site already
   has stays there until you delete it there.
