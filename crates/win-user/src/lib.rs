@@ -25,7 +25,7 @@ mod stop;
 pub use browser::open_browser;
 pub use folder::local_app_data;
 pub use hash::sha256;
-pub use http::{request, Address, HttpError, Limits, Response, Step};
+pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use protect::{protect, unprotect};

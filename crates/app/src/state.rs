@@ -29,6 +29,18 @@ pub(crate) const LAST: &str = "last.json";
 /// The file that is open while a program changes `link.json`.
 const LOCK: &str = "link.lock";
 
+/// The file that is open while an app of this Windows account runs.
+const APP: &str = "run.lock";
+
+/// The file that is there while a command wants the running app to end.
+const APP_END: &str = "run.stop";
+
+/// How many times [`APP`] is tried. Windows takes a moment to remove it.
+const APP_TRIES: u32 = 10;
+
+/// Windows' error number for a file that somebody else holds.
+const HELD: i32 = 32;
+
 /// How many times the lock is tried, and the pause between two tries.
 const LOCK_TRIES: u32 = 200;
 const LOCK_PAUSE: Duration = Duration::from_millis(10);
@@ -365,10 +377,39 @@ impl Home {
     /// file it gives back is open. Windows removes that file when it closes,
     /// also when the program ends in the middle.
     fn lock(&self) -> Result<File, StateError> {
+        self.held(LOCK, LOCK_TRIES)
+            .map_err(failed(LINK, Trouble::Write))
+    }
+
+    /// Makes this program the one running app of this Windows account, for
+    /// as long as the file it gives back is open. `None` while there is
+    /// another one.
+    pub fn only_app(&self) -> Result<Option<File>, StateError> {
+        match self.held(APP, APP_TRIES) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(HELD) => Ok(None),
+            Err(error) => Err(failed(APP, Trouble::Write)(error)),
+        }
+    }
+
+    /// Asks the running app to end, for as long as the file it gives back is
+    /// open.
+    pub fn ask_end(&self) -> Result<File, StateError> {
+        self.held(APP_END, 1)
+            .map_err(failed(APP_END, Trouble::Write))
+    }
+
+    /// Whether another command wants the running app to end.
+    pub fn end_asked(&self) -> bool {
+        self.place(APP_END).exists()
+    }
+
+    /// Opens a file that nobody else can open meanwhile, and that Windows
+    /// removes when it closes.
+    fn held(&self, name: &str, most: u32) -> std::io::Result<File> {
         const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
         const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        let failed = failed(LINK, Trouble::Write);
-        fs::create_dir_all(&self.folder).map_err(&failed)?;
+        fs::create_dir_all(&self.folder)?;
         let mut tries = 1;
         loop {
             let opened = File::options()
@@ -378,15 +419,27 @@ impl Home {
                 .access_mode(WRITE_AND_DELETE)
                 .share_mode(0)
                 .custom_flags(DELETE_ON_CLOSE)
-                .open(self.folder.join(LOCK));
+                .open(self.folder.join(name));
             match opened {
                 Ok(file) => return Ok(file),
-                Err(_) if tries < LOCK_TRIES => {
+                Err(_) if tries < most => {
                     tries += 1;
                     std::thread::sleep(LOCK_PAUSE);
                 }
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(error),
             }
+        }
+    }
+
+    /// Writes what is kept about the last batch of this key. When this PC is
+    /// not linked with that key any more, nothing is written: unlinking
+    /// removed the file for good.
+    pub(crate) fn write_last(&self, key_id: &str, keys: &Keys) -> Result<(), StateError> {
+        // Without the lock it is still better to write than to forget.
+        let _held = self.lock();
+        match self.link() {
+            Ok(link) if link.as_ref().is_none_or(|link| link.key_id != key_id) => Ok(()),
+            _ => self.write(LAST, keys),
         }
     }
 

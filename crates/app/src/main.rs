@@ -5,12 +5,12 @@
 
 use ccomem_app::commands::{parse, run, Command};
 use ccomem_app::outside::{
-    Console, CtrlC, KeptAnswer, Outside, PcClock, Terminal, UsualBrowser, WindowsKeys,
-    WindowsRandom,
+    Console, CtrlC, CtrlCOrCommand, KeptAnswer, Outside, PcClock, Terminal, UsualBrowser,
+    WindowsKeys, WindowsRandom,
 };
 use ccomem_app::reader::InstalledReader;
 use ccomem_app::state::Home;
-use ccomem_app::web::WinHttp;
+use ccomem_app::web::{WinHttp, WinHttpUntil};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -34,7 +34,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let outside = Outside {
+    let mut outside = Outside {
         web: &WinHttp,
         clock: &PcClock::start(),
         console: &console,
@@ -46,7 +46,10 @@ fn main() -> ExitCode {
         stop: &CtrlC,
     };
     // Any other command ends at once with Ctrl+C, as a person expects.
+    let stop = CtrlCOrCommand(&home);
+    let web = WinHttpUntil(&stop);
     if command == Command::Run {
+        (outside.stop, outside.web) = (&stop, &web);
         if let Err(error) = ccomem_win_user::listen_for_stop() {
             console.say(&format!("Ctrl+C will end the program at once: {error}."));
         }

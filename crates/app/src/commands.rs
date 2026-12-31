@@ -7,6 +7,8 @@ use crate::outside::Outside;
 use crate::show;
 use crate::state::Home;
 use std::fmt;
+use std::fs::File;
+use std::time::Duration;
 
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +109,7 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
             true
         }
         Command::Link { site } => link_command(outside, home, site),
-        Command::Unlink => link::unlink(outside, home),
+        Command::Unlink => unlink_command(outside, home),
         Command::Characters => show::characters(outside, home),
         Command::Run => crate::run::run(outside, home),
         Command::Status => show::status(outside, home),
@@ -122,7 +124,55 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
     }
 }
 
-/// Links this PC. A site that the person named becomes the site in the
+/// How long a command waits for the running app to end.
+const ENDING: Duration = Duration::from_secs(20);
+
+/// The time between two looks whether it has.
+const ENDING_LOOK: Duration = Duration::from_millis(200);
+
+/// Ends the running app of this Windows account, if there is one, and says
+/// so. No other one can start while the file it gives back is open. `None`
+/// when the app did not end in time.
+fn end_running(outside: &Outside, home: &Home) -> Option<File> {
+    let say = |text: &str| outside.console.say(text);
+    let asked = match home.only_app() {
+        Ok(Some(held)) => return Some(held),
+        Ok(None) => home.ask_end(),
+        Err(error) => Err(error),
+    };
+    let _asked = match asked {
+        Ok(asked) => asked,
+        Err(error) => {
+            say(&format!("{error}."));
+            return None;
+        }
+    };
+    say("CCOmem is running for this Windows account. It is ended first.");
+    let started = outside.clock.running();
+    while outside.clock.running().saturating_sub(started) < ENDING {
+        outside.clock.wait(ENDING_LOOK);
+        if let Ok(Some(held)) = home.only_app() {
+            say("It has ended.");
+            return Some(held);
+        }
+    }
+    say("It did not end in time.");
+    None
+}
+
+/// Ends the link of this PC, and the running app before that. An app that
+/// does not end in time cannot hold the unlinking up: it looks at the link
+/// before everything it sends.
+fn unlink_command(outside: &Outside, home: &Home) -> bool {
+    let _held = match home.link() {
+        Ok(None) => None,
+        _ => end_running(outside, home),
+    };
+    link::unlink(outside, home)
+}
+
+/// Links this PC, after the person agreed to the notice that names the site,
+/// and asks which characters may be sent (PROTOCOL 3.9). A site that the person named becomes the site in the
 /// settings once the link stands, and not before.
 fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     let settings = match home.settings() {
@@ -133,9 +183,22 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
         }
     };
     let site = named.as_ref().unwrap_or(settings.site());
+    if !outside.notice.agreed(&settings, site) {
+        outside.console.say("Read the notice first: ccomem consent");
+        return false;
+    }
+    // A PC that is linked already is told so, and its running app goes on.
+    let held = match home.link() {
+        Ok(None) => match end_running(outside, home) {
+            None => return false,
+            held => held,
+        },
+        _ => None,
+    };
     if link::link(outside, home, site, settings.label()).is_err() {
         return false;
     }
+    drop(held);
     if site != settings.site() {
         // Read again, for the file may have changed while the link was made.
         let saved = home.settings().and_then(|mut settings| {
@@ -146,6 +209,11 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
             let text = format!("The site was not kept for the next time: {error}.");
             outside.console.say(&text);
         }
+    }
+    if !show::characters(outside, home) {
+        outside
+            .console
+            .say("To choose later which characters are sent: ccomem characters");
     }
     true
 }

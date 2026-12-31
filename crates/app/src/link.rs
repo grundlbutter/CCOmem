@@ -7,9 +7,11 @@
 
 use crate::address::{upload_address, AddressError, Door, Site};
 use crate::door::{DoorError, NextNumber, SignedDoor};
+use crate::kept::Last;
 use crate::listener::{Answer, Limits, Listener};
 use crate::outside::{Heard, Outside, PcKey};
 use crate::proto::{self, Refusal, Standing};
+use crate::send::End;
 use crate::state::{Home, Link, StateError, KEY_NAME_START};
 use crate::web::WebError;
 use ccomem_win_user::{sha256, Error};
@@ -33,6 +35,9 @@ const SEEN: Duration = Duration::from_secs(2 * 60);
 
 /// The time between two such requests.
 const SEEN_AGAIN: Duration = Duration::from_secs(2);
+
+/// The time before the next one when the site cannot take anything now.
+const LATER: Duration = Duration::from_secs(60);
 
 /// How long lines that were typed too early are looked for.
 const EARLY: Duration = Duration::from_millis(100);
@@ -158,7 +163,14 @@ fn refused(status: u16, body: &[u8]) -> NotLinked {
 pub fn link(outside: &Outside, home: &Home, site: &Site, label: &str) -> Result<(), NotLinked> {
     let done = try_link(outside, home, site, label);
     match &done {
-        Ok(()) => outside.console.say("This PC is linked."),
+        Ok(()) => {
+            outside.console.say("This PC is linked.");
+            if let Ok(Some(link)) = home.link() {
+                if let Some(end) = End::kept(&home.last(&link.key_id)) {
+                    outside.console.say(&end.to_string());
+                }
+            }
+        }
         Err(why) => outside.console.say(&why.to_string()),
     }
     done
@@ -294,7 +306,7 @@ impl Attempt<'_> {
             key_id: signed.key_id().to_owned(),
             account,
             number,
-            resend: standing.resend,
+            resend: standing.resend.clone(),
             skip: Vec::new(),
             allowed: Vec::new(),
             refused: Vec::new(),
@@ -306,6 +318,15 @@ impl Attempt<'_> {
             let mut next = |clock_ms: u64| Ok(proto::next_number(number, clock_ms));
             self.take_back(&signed, "/v1/unlink", &mut next);
             return Err(error.into());
+        }
+        // The answer to the yes is the first set of standing instructions.
+        let mut last = Last {
+            key_id: link.key_id,
+            ..Last::default()
+        };
+        last.told(&standing);
+        if let Err(error) = self.home.save_last(&last) {
+            self.say(&format!("{error}."));
         }
         Ok(())
     }
@@ -454,18 +475,19 @@ impl Attempt<'_> {
                     _ => Err(NotLinked::NotUnderstood),
                 };
             }
-            match refused(status, &answer) {
-                NotLinked::Refused(Refusal::NotSeen) => {}
+            let (pause, why) = match refused(status, &answer) {
+                NotLinked::Refused(Refusal::NotSeen) => (SEEN_AGAIN, NotLinked::NotSeen),
+                why @ NotLinked::Refused(Refusal::TryLater) => (LATER, why),
                 other => return Err(other),
-            }
+            };
             if clock.running().saturating_sub(started) >= SEEN {
-                return Err(NotLinked::NotSeen);
+                return Err(why);
             }
-            if !told {
+            if !told && why == NotLinked::NotSeen {
                 told = true;
                 self.say("Waiting for your browser. Sign in there if the page asks for it.");
             }
-            clock.wait(SEEN_AGAIN);
+            clock.wait(pause);
         }
     }
 
@@ -474,7 +496,8 @@ impl Attempt<'_> {
         let answer = signed.post(path, b"{}", next);
         if !matches!(answer, Ok((200, body)) if proto::done(&body)) {
             self.say(
-                "The site could not be told that this link is off. If it lists this PC,                  remove it there.",
+                "The site could not be told that this link is off. If it lists this PC, \
+                 remove it there.",
             );
         }
     }

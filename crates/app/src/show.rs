@@ -5,7 +5,7 @@ use crate::batch::{self, BODY_MOST};
 use crate::outside::{Heard, Outside};
 use crate::proto::shown;
 use crate::reader::{Book, Reader, ReaderError};
-use crate::send::seconds;
+use crate::send::{seconds, End};
 use crate::state::{Choice, Home, Link, StateError};
 use ccomem_win_user::sha256;
 use std::time::Duration;
@@ -128,7 +128,8 @@ fn result(word: &str) -> &'static str {
         "not-understood" => "the site's answer was not understood",
         "bad-request" | "too-large" => "the site could not take it",
         "time" | "clock" => "this PC's clock is not right",
-        "signature" | "unknown-key" => "this PC is no longer linked at the site",
+        "unlinked" | "signature" | "unknown-key" => "this PC is no longer linked at the site",
+        "withdrawn" => "it was held back, for you changed what may be sent",
         "slow-down" | "try-later" => "the site asked to wait",
         _ => "the site refused it",
     }
@@ -150,13 +151,22 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         true => String::from("Notice: you agreed to it."),
         false => String::from("Notice: not agreed to yet. Read it: ccomem consent"),
     });
+    let last = link.as_ref().map(|link| home.last(&link.key_id));
+    let end = last.as_ref().and_then(End::kept);
     say(match &link {
+        Some(link) if end.is_some() => format!(
+            "Link: this PC was linked to the account {} at {} ({}).",
+            link.account, link.site_name, link.site
+        ),
         Some(link) => format!(
             "Link: this PC sends to the account {} at {} ({}).",
             link.account, link.site_name, link.site
         ),
         None => String::from("Link: this PC is not linked. To link it: ccomem link"),
     });
+    if let Some(end) = end {
+        say(end.to_string());
+    }
     let asked = ask_reader(outside).and_then(|(mut reader, book)| Ok((reader.clients()?, book)));
     let book = match asked {
         Ok((clients, book)) => {
@@ -182,10 +192,9 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             None
         }
     };
-    let Some(link) = link else {
+    let (Some(link), Some(last)) = (link, last) else {
         return true;
     };
-    let last = home.last(&link.key_id);
     say(match last.time {
         0 => String::from("Last batch: none yet."),
         time => format!(
@@ -194,7 +203,7 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             result(&last.result)
         ),
     });
-    let Some(book) = book else {
+    let Some(book) = book.filter(|_| end.is_none()) else {
         return true;
     };
     say(

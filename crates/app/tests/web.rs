@@ -3,7 +3,8 @@
 //! what the test told it to.
 
 use ccomem_app::address::{site_address, upload_address, Address, Site};
-use ccomem_app::web::{Step, Web, WebError, WinHttp};
+use ccomem_app::outside::Stop;
+use ccomem_app::web::{Step, Web, WebError, WinHttp, WinHttpUntil};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -369,4 +370,25 @@ fn what_cannot_be_sent_is_not_sent() {
     // The server is there, and counts.
     assert_eq!(get(&address), Ok((200, Vec::new())));
     assert_eq!(server.came().len(), 1);
+}
+
+/// Somebody who wants the program to end after a moment.
+struct Soon(Instant);
+
+impl Stop for Soon {
+    fn asked(&self) -> bool {
+        self.0.elapsed() > Duration::from_millis(300)
+    }
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_an_answer() {
+    // Windows takes the connection, and nobody ever answers on it.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let site = site_address(&format!("http://127.0.0.1:{port}")).unwrap();
+    let soon = Soon(Instant::now());
+    let answer = WinHttpUntil(&soon).send("GET", &site.at("/quiet").unwrap(), &[], b"");
+    assert_eq!(answer, Err(WebError::Stopped));
+    assert!(soon.0.elapsed() < Duration::from_secs(5));
 }

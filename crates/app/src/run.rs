@@ -5,7 +5,7 @@ use crate::outside::Outside;
 use crate::reader::{Book, Reader, ReaderError};
 use crate::send::{seconds, End, Sender};
 use crate::show::waiting_text;
-use crate::state::{Choice, Home, Link};
+use crate::state::{Choice, Home, Link, StateError};
 use std::time::Duration;
 
 /// How long the program waits before it looks for the reader again.
@@ -36,6 +36,21 @@ pub fn run(outside: &Outside, home: &Home) -> bool {
     let Some(link) = link else {
         say("This PC is not linked. Link it first: ccomem link");
         return false;
+    };
+    if let Some(end) = End::kept(&home.last(&link.key_id)) {
+        say(&end.to_string());
+        return false;
+    }
+    let _only_app = match home.only_app() {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+            say("CCOmem is running already for this Windows account.");
+            return false;
+        }
+        Err(error) => {
+            say(&format!("{error}."));
+            return false;
+        }
     };
     let key = match outside.keys.open(&link.key_name) {
         Ok(Some(key)) => key,
@@ -73,6 +88,7 @@ pub fn run(outside: &Outside, home: &Home) -> bool {
         reader: None,
         book: None,
         away: None,
+        broken: None,
         waiting: 0,
     };
     let end = round.go();
@@ -98,6 +114,8 @@ struct Round<'a> {
     book: Option<Book>,
     /// Why the reader cannot be asked, as it was said last.
     away: Option<ReaderError>,
+    /// Why the settings cannot be read, as it was said last.
+    broken: Option<StateError>,
     /// How many characters wait for an answer, as it was said last.
     waiting: usize,
 }
@@ -172,9 +190,20 @@ impl Round<'_> {
             return Ok(());
         };
         // Both files are read each time: another command may have changed them.
-        let Ok(settings) = self.home.settings() else {
-            return Ok(());
+        let settings = match self.home.settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                if self.broken.replace(error) != Some(error) {
+                    let text = format!("Nothing is sent: {error}.");
+                    self.outside.console.say(&text);
+                    let code = error.code.unsigned_abs().into();
+                    self.home
+                        .note(seconds(self.outside), "file-trouble", error.name, code);
+                }
+                return Ok(());
+            }
         };
+        self.broken = None;
         if !self.outside.notice.agreed(&settings, &self.link.site) {
             return Err(End::NotAgreed);
         }

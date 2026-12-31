@@ -5,7 +5,7 @@
 
 use crate::address::{Page, Site};
 use crate::reader::Readers;
-use crate::state::Settings;
+use crate::state::{Home, Settings};
 use crate::web::Web;
 use ccomem_win_user::{Error, Key};
 use std::cell::RefCell;
@@ -258,11 +258,20 @@ impl Stop for CtrlC {
     }
 }
 
+/// The same, or another command of this person that wants the running app to
+/// end first.
+pub struct CtrlCOrCommand<'a>(pub &'a Home);
+
+impl Stop for CtrlCOrCommand<'_> {
+    fn asked(&self) -> bool {
+        CtrlC.asked() || self.0.end_asked()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::address::site_address;
-    use crate::state::Home;
     use serde_json::json;
 
     #[test]

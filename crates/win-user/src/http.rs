@@ -12,7 +12,9 @@ use std::ffi::c_void;
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
@@ -23,11 +25,12 @@ use windows_sys::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_CERT_REV_FAILED,
     ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE, ERROR_WINHTTP_SECURE_CHANNEL_ERROR,
     ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_SECURE_INVALID_CA,
-    ERROR_WINHTTP_SECURE_INVALID_CERT, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_KEEP_ALIVE,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
-    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_DISABLE_FEATURE,
-    WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
+    WINHTTP_DISABLE_KEEP_ALIVE, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 
 /// What every request says it comes from: the program's name and version,
@@ -46,6 +49,13 @@ const SWITCHED_OFF: u32 = WINHTTP_DISABLE_COOKIES
     | WINHTTP_DISABLE_REDIRECTS
     | WINHTTP_DISABLE_AUTHENTICATION
     | WINHTTP_DISABLE_KEEP_ALIVE;
+
+/// How much longer than its limits together a request may take, because
+/// Windows looks at its clock only every few seconds.
+const SLACK: Duration = Duration::from_secs(5);
+
+/// How often a wait for an answer looks whether it should end.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// The headers that a request writes itself. A caller cannot set them.
 const OWN_HEADERS: [&str; 6] = [
@@ -94,6 +104,9 @@ pub struct Address<'a> {
 /// Windows looks at its clock only every few seconds, so a step can take
 /// that much longer than its limit. A limit of no time at all is taken as
 /// one millisecond: no step may wait for ever.
+///
+/// A whole request ends after the four limits together and five seconds
+/// more, however the server spreads its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// For finding the host's address.
@@ -102,11 +115,20 @@ pub struct Limits {
     pub connect: Duration,
     /// For one piece of the request to go out.
     pub send: Duration,
-    /// For the next piece of the answer to come. This is not a limit for the
-    /// whole answer: a server that keeps sending small pieces is waited for.
+    /// For the next piece of the answer to come. A server that keeps
+    /// sending small pieces is held to the limit of the whole request.
     pub receive: Duration,
     /// The most bytes that the body of an answer may have.
     pub max_body: usize,
+}
+
+impl Limits {
+    /// The longest that a whole request may take.
+    fn whole(&self) -> Duration {
+        [self.resolve, self.connect, self.send, self.receive]
+            .iter()
+            .fold(SLACK, |sum, limit| sum.saturating_add(*limit))
+    }
 }
 
 impl Default for Limits {
@@ -181,6 +203,9 @@ pub enum HttpError {
     /// The body of the answer is longer than the limit. This is the error
     /// "too large".
     TooLarge,
+    /// The request was given up because the program is to end. It may have
+    /// reached the server.
+    Stopped,
 }
 
 impl fmt::Display for HttpError {
@@ -210,6 +235,7 @@ impl fmt::Display for HttpError {
             HttpError::TooLarge => {
                 f.write_str("too large: the body of the answer is over the limit")
             }
+            HttpError::Stopped => f.write_str("the request was given up: the program is to end"),
         }
     }
 }
@@ -491,12 +517,59 @@ fn read(request: &Handle, piece: &mut [u8]) -> Result<usize> {
     Ok(count as usize)
 }
 
+/// How far a request has come, and whether it is still waited for. The
+/// thread that makes the request and the one that waits for it share this.
+struct Progress(Mutex<(Step, bool)>);
+
+impl Progress {
+    /// Both sides only ever put whole values in, so a lock that a panic left
+    /// behind is still good.
+    fn lock(&self) -> MutexGuard<'_, (Step, bool)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Goes on to a step, unless nobody waits for the answer any more. So a
+    /// request that was given up before it was sent is never sent.
+    fn enter(&self, step: Step) -> std::result::Result<(), HttpError> {
+        let mut now = self.lock();
+        if now.1 {
+            return Err(HttpError::Stopped);
+        }
+        now.0 = step;
+        Ok(())
+    }
+
+    /// Gives the request up, and says how far it had come.
+    fn give_up(&self) -> Step {
+        let mut now = self.lock();
+        now.1 = true;
+        now.0
+    }
+}
+
+/// The error for a request that took longer than all its limits together.
+fn out_of_time(step: Step) -> HttpError {
+    let call = match step {
+        Step::Prepare => "WinHttpOpen",
+        Step::Resolve | Step::Connect | Step::Secure | Step::Send => "WinHttpSendRequest",
+        Step::Receive => "WinHttpReceiveResponse",
+        Step::Body => "WinHttpReadData",
+    };
+    let code = ERROR_WINHTTP_TIMEOUT;
+    at(step)(Error::Windows { call, code })
+}
+
 /// Reads the body of the answer. It asks for one byte more than the limit
 /// at most: that byte is enough to know that the body is too long.
-fn read_body(request: &Handle, max_body: usize) -> std::result::Result<Vec<u8>, HttpError> {
+fn read_body(
+    request: &Handle,
+    max_body: usize,
+    progress: &Progress,
+) -> std::result::Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
     let mut piece = [0u8; 8192];
     while body.len() <= max_body {
+        progress.enter(Step::Body)?;
         let wanted = (max_body - body.len()).saturating_add(1).min(piece.len());
         let count = read(request, &mut piece[..wanted]).map_err(at(Step::Body))?;
         if count == 0 {
@@ -505,6 +578,45 @@ fn read_body(request: &Handle, max_body: usize) -> std::result::Result<Vec<u8>, 
         body.extend_from_slice(&piece[..count]);
     }
     Err(HttpError::TooLarge)
+}
+
+/// One request with everything it needs, so that a thread can own it.
+struct Job {
+    method: String,
+    secure: bool,
+    host: String,
+    port: u16,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    limits: Limits,
+}
+
+impl Job {
+    /// Makes the request, from the first step to the last.
+    fn make(&self, progress: &Progress) -> std::result::Result<Response, HttpError> {
+        let prepare = at(Step::Prepare);
+        // The three are closed in the opposite order: the request first, the session last.
+        let session = open_session(&self.limits).map_err(&prepare)?;
+        let connection = connect(&session, &self.host, self.port).map_err(&prepare)?;
+        let request =
+            open_request(&connection, &self.method, &self.path, self.secure).map_err(&prepare)?;
+        let headers = self.headers.iter();
+        let headers: Vec<(&str, &str)> = headers
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        add_headers(&request, &headers).map_err(&prepare)?;
+        progress.enter(Step::Send)?;
+        send(&request, &self.body).map_err(|error| HttpError::Failed {
+            step: step_of_send(&error),
+            error,
+        })?;
+        progress.enter(Step::Receive)?;
+        receive(&request).map_err(at(Step::Receive))?;
+        let status = status(&request).map_err(at(Step::Receive))?;
+        let body = read_body(&request, self.limits.max_body, progress)?;
+        Ok(Response { status, body })
+    }
 }
 
 /// Sends one request and waits for its answer.
@@ -535,6 +647,25 @@ pub fn request(
     body: &[u8],
     limits: &Limits,
 ) -> std::result::Result<Response, HttpError> {
+    request_unless(method, address, headers, body, limits, &|| false)
+}
+
+/// The same as [`request`], but it ends early with [`HttpError::Stopped`]
+/// when `stop` says so. `stop` is asked about ten times a second.
+///
+/// The Windows calls that a request is made of wait for as long as they
+/// like, and Windows forbids closing a request from outside while one of
+/// them runs. So a thread of its own makes them. When the request is given
+/// up, that thread sends nothing any more, closes what it opened as soon as
+/// its last call comes back, and ends.
+pub fn request_unless(
+    method: &str,
+    address: &Address<'_>,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<Response, HttpError> {
     if !method_fits(method) {
         return Err(HttpError::Input { part: "method" });
     }
@@ -544,20 +675,48 @@ pub fn request(
     if !headers.iter().all(|(name, value)| header_fits(name, value)) {
         return Err(HttpError::Input { part: "header" });
     }
-    // The three are closed in the opposite order: the request first, the session last.
-    let session = open_session(limits).map_err(at(Step::Prepare))?;
-    let connection = connect(&session, address.host, address.port).map_err(at(Step::Prepare))?;
-    let request = open_request(&connection, method, address.path, address.secure)
-        .map_err(at(Step::Prepare))?;
-    add_headers(&request, headers).map_err(at(Step::Prepare))?;
-    send(&request, body).map_err(|error| HttpError::Failed {
-        step: step_of_send(&error),
-        error,
-    })?;
-    receive(&request).map_err(at(Step::Receive))?;
-    let status = status(&request).map_err(at(Step::Receive))?;
-    let body = read_body(&request, limits.max_body)?;
-    Ok(Response { status, body })
+    let started = Instant::now();
+    let own = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+    let job = Job {
+        method: method.to_owned(),
+        secure: address.secure,
+        host: address.host.to_owned(),
+        port: address.port,
+        path: address.path.to_owned(),
+        headers: headers.iter().map(own).collect(),
+        body: body.to_vec(),
+        limits: *limits,
+    };
+    let progress = Arc::new(Progress(Mutex::new((Step::Prepare, false))));
+    let (pass_on, answer) = channel();
+    let shared = Arc::clone(&progress);
+    let work = move || {
+        let _nobody_may_wait = pass_on.send(job.make(&shared));
+    };
+    if let Err(error) = std::thread::Builder::new().spawn(work) {
+        let code = error.raw_os_error().unwrap_or(0) as u32;
+        let call = "CreateThread";
+        return Err(at(Step::Prepare)(Error::Windows { call, code }));
+    }
+    let whole = limits.whole();
+    loop {
+        if stop() {
+            progress.give_up();
+            return Err(HttpError::Stopped);
+        }
+        let left = whole.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(out_of_time(progress.give_up()));
+        }
+        match answer.recv_timeout(left.min(LOOK)) {
+            Ok(done) => return done,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let call = "CreateThread";
+                return Err(at(progress.give_up())(Error::Answer { call }));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@
 //! thing: it passes each request on to Windows' own HTTP client.
 
 use crate::address::Address;
-use ccomem_win_user::{request, Error, HttpError, Limits};
+use crate::outside::Stop;
+use ccomem_win_user::{request_unless, Error, HttpError, Limits, Response};
 use std::fmt;
 
 pub use ccomem_win_user::Step;
@@ -23,6 +24,8 @@ pub enum WebError {
     Failed { step: Step, code: u32 },
     /// The body of the answer is longer than the limit.
     TooLarge,
+    /// The request was given up because the program is to end.
+    Stopped,
 }
 
 impl fmt::Display for WebError {
@@ -41,6 +44,7 @@ impl fmt::Display for WebError {
             WebError::TooLarge => {
                 f.write_str("too large: the body of the answer is over the limit")
             }
+            WebError::Stopped => f.write_str("the request was given up: the program is to end"),
         }
     }
 }
@@ -57,6 +61,7 @@ impl From<HttpError> for WebError {
             } => WebError::Failed { step, code },
             HttpError::Failed { step, .. } => WebError::Failed { step, code: 0 },
             HttpError::TooLarge => WebError::TooLarge,
+            HttpError::Stopped => WebError::Stopped,
         }
     }
 }
@@ -77,8 +82,42 @@ pub trait Web {
 
 /// The real web. A request goes out through Windows' own HTTP client, as
 /// `ccomem_win_user::request` sends it, within that crate's usual limits: a
-/// time limit for each step, and an answer of at most 64 KiB.
+/// time limit for each step and for the whole, and an answer of at most 64 KiB.
 pub struct WinHttp;
+
+/// The same, for a program that a person may end in the middle of a request.
+pub struct WinHttpUntil<'a>(pub &'a dyn Stop);
+
+/// Sends a request for either of the two.
+fn send(
+    method: &str,
+    address: &Address,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    stop: &dyn Fn() -> bool,
+) -> Result<(u16, Vec<u8>), WebError> {
+    let to = ccomem_win_user::Address {
+        secure: address.secure(),
+        host: address.host(),
+        port: address.port(),
+        path: address.path(),
+    };
+    let limits = Limits::default();
+    let Response { status, body } = request_unless(method, &to, headers, body, &limits, stop)?;
+    Ok((status, body))
+}
+
+impl Web for WinHttpUntil<'_> {
+    fn send(
+        &self,
+        method: &str,
+        address: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        send(method, address, headers, body, &|| self.0.asked())
+    }
+}
 
 impl Web for WinHttp {
     fn send(
@@ -88,14 +127,7 @@ impl Web for WinHttp {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), WebError> {
-        let to = ccomem_win_user::Address {
-            secure: address.secure(),
-            host: address.host(),
-            port: address.port(),
-            path: address.path(),
-        };
-        let answer = request(method, &to, headers, body, &Limits::default())?;
-        Ok((answer.status, answer.body))
+        send(method, address, headers, body, &|| false)
     }
 }
 

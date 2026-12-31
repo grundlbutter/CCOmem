@@ -1090,6 +1090,7 @@ fn an_error_holds_nothing_of_the_request() {
             Err(HttpError::Input { .. }) => "input",
             Err(HttpError::Failed { .. }) => "failed",
             Err(HttpError::TooLarge) => "too large",
+            Err(HttpError::Stopped) => "stopped",
             Ok(_) => "an answer",
         })
         .collect();

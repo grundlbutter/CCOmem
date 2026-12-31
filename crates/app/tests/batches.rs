@@ -22,6 +22,7 @@ use common::{random_text, Server, NOW};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -676,6 +677,13 @@ fn every_refusal_does_what_the_table_says() {
         // The numbers rose, and the key and the link are still there.
         assert!(pc.has_key());
         assert_eq!(pc.link().allowed, [ALPHA]);
+        if !goes_on {
+            // What ended the sending still holds when the program starts again.
+            pc.set_silver(6);
+            assert!(!pc.run(1200));
+            assert_eq!(pc.times(), times, "{text}");
+            assert_eq!(pc.said(text), 2, "{text}");
+        }
     }
 }
 
@@ -927,6 +935,71 @@ fn a_sender_stops_with_a_link_made_anew() {
     assert!(pc.times().is_empty());
 }
 
+/// The lock of `link.json`, held by another program.
+fn hold_the_lock(pc: &Pc) -> std::fs::File {
+    let mut lock = std::fs::File::options();
+    lock.write(true).create(true).truncate(false).share_mode(0);
+    lock.open(pc.folder.join("link.lock")).unwrap()
+}
+
+#[test]
+fn a_skip_that_waits_outlives_the_program() {
+    let pc = Pc::new();
+    pc.door().standing["skip"] = json!([ALPHA]);
+    let link = pc.link();
+    pc.with_sender(|sender| {
+        sender.send(&pc.book()).unwrap();
+    });
+    // As if the file had been held when the answer came.
+    pc.home().save_link(&link).unwrap();
+    let mut last = pc.home().last(&link.key_id);
+    last.skip = vec![ALPHA];
+    pc.home().save_last(&last).unwrap();
+    pc.wait_seconds(120);
+    pc.set_silver(6);
+    let held = hold_the_lock(&pc);
+    pc.with_sender(|sender| assert_eq!(sender.send(&pc.book()), Ok(vec![])));
+    assert_eq!(pc.link().choice(ALPHA), Choice::Send);
+    drop(held);
+    pc.with_sender(|sender| assert_eq!(sender.send(&pc.book()), Ok(vec![])));
+    assert_eq!(pc.link().choice(ALPHA), Choice::Skipped);
+    assert_eq!(pc.times(), [0]);
+    // It is put there once, and a later yes of the person holds.
+    pc.change(|link| link.choose(ALPHA, true));
+    pc.with_sender(|sender| assert_eq!(sender.send(&pc.book()), Ok(vec![ALPHA])));
+    assert_eq!(pc.times(), [0, 120]);
+}
+
+#[test]
+fn a_second_run_is_refused() {
+    let pc = Pc::new();
+    pc.at(100, |pc| {
+        pc.set_silver(6);
+        assert!(!pc.command(Command::Run));
+    });
+    assert!(pc.run(300));
+    assert_eq!(pc.said("CCOmem is running already"), 1);
+    assert_eq!(pc.times(), [0, 100]);
+    assert!(!pc.folder.join("run.lock").exists());
+}
+
+#[test]
+fn broken_settings_are_said_once() {
+    let pc = Pc::new();
+    let whole = std::fs::read(pc.folder.join("settings.json")).unwrap();
+    pc.at(50, |pc| {
+        std::fs::write(pc.folder.join("settings.json"), "{").unwrap();
+        pc.set_silver(6);
+    });
+    pc.at(200, move |pc| {
+        std::fs::write(pc.folder.join("settings.json"), &whole).unwrap();
+    });
+    assert!(pc.run(300));
+    assert_eq!(pc.said("Nothing is sent: settings.json is broken"), 1);
+    assert!(pc.log().contains(" file-trouble settings.json 0\n"));
+    assert_eq!(pc.times(), [0, 200]);
+}
+
 // ---- The commands ----
 
 #[test]
@@ -1052,4 +1125,24 @@ fn status_is_one_screen_of_facts() {
     assert!(pc.command(Command::Status));
     assert_eq!(pc.said("Last batch: 3 minutes ago, the site has it."), 1);
     assert_eq!(pc.said("Reader: the reader does not run."), 1);
+}
+
+#[test]
+fn status_says_that_the_sending_has_ended() {
+    let pc = Pc::new();
+    pc.door().standing["linked"] = json!(false);
+    assert!(!pc.run(180));
+    pc.set_silver(6);
+    pc.said.borrow_mut().clear();
+    assert!(pc.command(Command::Status));
+    assert_eq!(pc.said("was linked to the account alpha at Example"), 1);
+    assert_eq!(
+        pc.said("this PC is no longer linked. Nothing more is sent"),
+        1
+    );
+    assert_eq!(
+        pc.said("sends to the account") + pc.said("Waiting to be"),
+        0
+    );
+    assert_eq!(pc.said("the site has it"), 0);
 }

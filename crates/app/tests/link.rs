@@ -6,12 +6,13 @@
 mod common;
 
 use ccomem_app::address::{site_address, Page, Site};
+use ccomem_app::commands::{self, Command};
 use ccomem_app::link::{link, unlink, NotLinked};
 use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeptAnswer, KeyStore, Outside, PcKey, WindowsKeys,
     WindowsRandom,
 };
-use ccomem_app::proto::{check_code, check_text};
+use ccomem_app::proto::{check_code, check_text, Refusal};
 use ccomem_app::reader::InstalledReader;
 use ccomem_app::state::{Home, Trouble};
 use ccomem_app::web::WinHttp;
@@ -148,6 +149,14 @@ impl Pc {
         assert!(!self.has_key());
         assert_eq!(self.home().link(), Ok(None));
         assert!(!self.said("is linked"));
+    }
+
+    /// That no link, no key and no sign of a running app is left.
+    fn check_nothing_left_of_the_app(&self) {
+        assert!(!self.has_key());
+        assert_eq!(self.home().link(), Ok(None));
+        assert!(!self.home().end_asked());
+        assert!(!self.folder.join("run.lock").exists());
     }
 
     /// The name that a key of the program has in the key store of the tests.
@@ -647,4 +656,68 @@ fn a_site_that_is_down_is_said() {
     assert!(matches!(pc.link(), Err(NotLinked::NoSite(_))));
     assert!(pc.said("This PC was NOT linked: the site could not be reached."));
     assert!(pc.keys.borrow().is_empty());
+}
+
+#[test]
+fn a_busy_site_is_asked_again() {
+    let later = || {
+        let answer = json!({"ok": false, "error": "try-later"});
+        ("/v1/link/confirm", 503, answer)
+    };
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    pc.door.lock().unwrap().instead.push_back(later());
+    assert_eq!(pc.link(), Ok(()));
+    assert_eq!(pc.paths()[1..], ["/v1/link/confirm"; 2]);
+    assert!(pc.running() >= Duration::from_secs(60));
+
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    pc.door
+        .lock()
+        .unwrap()
+        .instead
+        .extend([later(), later(), later()]);
+    let refused = Err(NotLinked::Refused(Refusal::TryLater));
+    assert_eq!(pc.link(), refused);
+    assert_eq!(pc.paths().last().unwrap(), "/v1/link/undo");
+    pc.check_nothing_left();
+}
+
+#[test]
+fn unlinking_ends_a_running_app_first() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    assert_eq!(pc.link(), Ok(()));
+    let app = pc.home();
+    let running = app.only_app().unwrap().unwrap();
+    let app = std::thread::spawn(move || {
+        while !app.end_asked() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The link is still there while the app runs.
+        let linked = app.link().unwrap().is_some();
+        drop(running);
+        linked
+    });
+    assert!(commands::run(Command::Unlink, &pc.outside(), &pc.home()));
+    assert!(app.join().unwrap());
+    assert!(pc.said("It is ended first.") && pc.said("It has ended."));
+    pc.check_nothing_left_of_the_app();
+}
+
+#[test]
+fn an_app_that_goes_on_stops_linking() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    let running = pc.home().only_app().unwrap();
+    let mut settings = pc.home().settings().unwrap();
+    let site = pc.site();
+    settings.set("consent", json!({"agreed": true, "site": site.to_string()}));
+    pc.home().save_settings(&settings).unwrap();
+    let link = Command::Link { site: Some(site) };
+    assert!(!commands::run(link, &pc.outside(), &pc.home()));
+    assert!(pc.said("It did not end in time."));
+    assert!(pc.paths().is_empty() && pc.keys.borrow().is_empty());
+    assert_eq!(pc.link(), Ok(()));
+    assert!(commands::run(Command::Unlink, &pc.outside(), &pc.home()));
+    assert!(!pc.has_key());
+    drop(running);
+    pc.check_nothing_left_of_the_app();
 }

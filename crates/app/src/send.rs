@@ -12,10 +12,10 @@ use crate::kept::{Hashes, Last};
 use crate::outside::Outside;
 use crate::proto::{self, Refusal, Standing};
 use crate::reader::Book;
-use crate::state::{Home, StateError, Trouble};
+use crate::state::{Home, Link, StateError, Trouble};
 use crate::web::{Step, WebError};
 use ccomem_win_user::sha256;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::time::Duration;
 
@@ -28,9 +28,6 @@ const LATER: [u64; 5] = [1, 2, 4, 8, 15];
 /// A batch is not made smaller than this when the door calls it too large.
 /// Every single section fits into it.
 const PART_LEAST: usize = 64 * 1024;
-
-/// The longest that a wait goes on after the program was started anew.
-const WAIT_KEPT: u64 = 60 * 60;
 
 /// Why no more batches are sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +44,23 @@ pub enum End {
     NotAgreed,
     /// The link was ended or made anew on this PC while the program ran.
     LinkGone,
+}
+
+impl End {
+    /// What ended the sending for good before, as far as it still holds: a
+    /// new link has a key of its own, and a newer program may do.
+    pub fn kept(last: &Last) -> Option<End> {
+        match last.result.as_str() {
+            "unlinked" | "signature" | "unknown-key" => Some(End::Unlinked),
+            "not-confirmed" => Some(End::NotConfirmed),
+            "number" => Some(End::OutOfStep),
+            _ => {
+                let min = Some(&last.program_min).filter(|min| !min.is_empty());
+                min.filter(|min| proto::version_below(crate::version(), min))
+                    .map(|_| End::TooOld)
+            }
+        }
+    }
 }
 
 impl fmt::Display for End {
@@ -84,8 +98,10 @@ pub struct Sender<'a> {
     signed: SignedDoor<'a>,
     /// Whether the batch that goes once after the start is still to be sent.
     first: bool,
-    /// Seconds between batches, as the last answer said.
-    interval: u64,
+    /// The time of the last batch that is known here, in Unix seconds.
+    seen: u64,
+    /// What `last.json` should hold, while that file cannot be written.
+    unsaved: Option<Last>,
     /// The moment, on the running clock, before which nothing is sent.
     due: Duration,
     /// How many tries in a row found no answer to use.
@@ -100,23 +116,14 @@ pub struct Sender<'a> {
 
 impl<'a> Sender<'a> {
     pub fn new(outside: &'a Outside<'a>, home: &'a Home, signed: SignedDoor<'a>) -> Sender<'a> {
-        let last = home.last(signed.key_id());
-        // A program that is started again soon waits for the rest of the time.
-        let gone = seconds(outside).checked_sub(last.time);
-        let left = last
-            .wait
-            .min(WAIT_KEPT)
-            .saturating_sub(gone.unwrap_or(WAIT_KEPT));
         Sender {
             outside,
             home,
             signed,
             first: true,
-            interval: INTERVAL_LEAST,
-            due: outside
-                .clock
-                .running()
-                .saturating_add(Duration::from_secs(left)),
+            seen: 0,
+            unsaved: None,
+            due: Duration::ZERO,
             failures: 0,
             most: BODY_MOST,
             trouble: String::new(),
@@ -158,6 +165,23 @@ impl<'a> Sender<'a> {
             return Ok(Vec::new());
         }
         let key_id = self.signed.key_id().to_owned();
+        let kept = self.unsaved.clone();
+        let mut last = kept.unwrap_or_else(|| self.home.last(&key_id));
+        if let Some(end) = End::kept(&last) {
+            return Err(end);
+        }
+        if last.time != self.seen {
+            // The program was started again, or another one sent this batch.
+            self.seen = last.time;
+            self.due = self.after(left(&last, seconds(self.outside)));
+            if self.outside.clock.running() < self.due {
+                return Ok(Vec::new());
+            }
+        }
+        if !last.skip.is_empty() && !self.skip_now(&mut last)? {
+            return Ok(Vec::new());
+        }
+        self.notices(&last, book.serial);
         let link = match self.home.link() {
             Ok(link) => link.filter(|link| link.key_id == key_id),
             Err(error) => {
@@ -166,9 +190,9 @@ impl<'a> Sender<'a> {
             }
         };
         let link = link.ok_or(End::LinkGone)?;
-        let mut last = self.home.last(&key_id);
-        let next = batch::next(book, &link, &last, self.first, self.most, &sha256);
-        let batch = match next {
+        let (first, most) = (self.first, self.most);
+        let next = |link: &Link, last: &Last| batch::next(book, link, last, first, most, &sha256);
+        let batch = match next(&link, &last) {
             Ok(Some(batch)) => batch,
             Ok(None) => return Ok(Vec::new()),
             Err(broken) => {
@@ -176,21 +200,31 @@ impl<'a> Sender<'a> {
                 return Ok(Vec::new());
             }
         };
-        let (gone, numbers, size) = (Cell::new(false), Cell::new(0), Cell::new(0));
+        let (gone, withdrawn) = (Cell::new(false), Cell::new(false));
+        let (numbers, size, made) = (Cell::new(0), Cell::new(0), RefCell::new(batch));
         let mut prepare = |ahead: i64, clock_ms: u64| {
-            let body = batch.body((clock_ms / 1000).saturating_add_signed(ahead));
-            let take = |link: &mut crate::state::Link| {
+            // Each try is made from what the person allows at that moment:
+            // the door may have taken its time over the try before.
+            let take = |link: &mut Link| {
+                let batch = next(link, &last).ok().flatten()?;
                 link.number = proto::next_number(link.number, clock_ms);
-                link.number
+                Some((link.number, batch))
             };
-            let Some(number) = self.home.change_link(&key_id, take)? else {
+            let none = StateError {
+                name: "link.json",
+                trouble: Trouble::Read,
+                code: 0,
+            };
+            let Some(taken) = self.home.change_link(&key_id, take)? else {
                 gone.set(true);
-                return Err(StateError {
-                    name: "link.json",
-                    trouble: Trouble::Read,
-                    code: 0,
-                });
+                return Err(none);
             };
+            let Some((number, batch)) = taken else {
+                withdrawn.set(true);
+                return Err(none);
+            };
+            let body = batch.body((clock_ms / 1000).saturating_add_signed(ahead));
+            made.replace(batch);
             self.home.keep_sent(number, &body)?;
             numbers.set(number);
             size.set(body.len());
@@ -204,7 +238,12 @@ impl<'a> Sender<'a> {
             self.home.forget_sent(numbers.get());
         }
         self.home.prune_sent();
+        let batch = made.into_inner();
+        if withdrawn.get() && numbers.get() == 0 {
+            return Ok(Vec::new());
+        }
         last.time = seconds(self.outside);
+        self.seen = last.time;
         let done = match answer {
             Ok((200, body)) => match proto::standing(&body) {
                 Ok(standing) => self.accepted(&batch, &mut last, size.get(), &standing),
@@ -214,6 +253,16 @@ impl<'a> Sender<'a> {
                 Ok(refusal) => self.refused(refusal, &batch, &mut last, size.get()),
                 Err(_) => self.not_understood(&mut last),
             },
+            Err(_) if withdrawn.get() => {
+                last.result = String::from("withdrawn");
+                self.wait(&mut last, 0);
+                Ok(Vec::new())
+            }
+            Err(DoorError::Web(WebError::Stopped)) => {
+                last.result = String::from("no-answer");
+                self.wait(&mut last, 0);
+                Ok(Vec::new())
+            }
             Err(error) => {
                 let code = match error {
                     DoorError::Web(WebError::Failed { code, .. }) => u64::from(code),
@@ -229,10 +278,59 @@ impl<'a> Sender<'a> {
                 Ok(Vec::new())
             }
         };
-        if let Err(error) = self.home.save_last(&last) {
+        self.keep(&last);
+        done
+    }
+
+    /// Keeps what came of a batch. While the file cannot be written, this
+    /// run remembers it.
+    fn keep(&mut self, last: &Last) {
+        self.unsaved = None;
+        if let Err(error) = self.home.save_last(last) {
+            self.unsaved = Some(last.clone());
             self.kept_trouble(error);
         }
-        done
+    }
+
+    /// Puts the characters to skip into `link.json`, which could not be
+    /// written when the door named them. Nothing is sent before that is done.
+    fn skip_now(&mut self, last: &mut Last) -> Result<bool, End> {
+        let remember = |link: &mut Link| link.remember_skip(&last.skip);
+        match self.home.change_link(self.signed.key_id(), remember) {
+            Ok(Some(())) => {
+                last.skip.clear();
+                self.keep(last);
+                Ok(true)
+            }
+            Ok(None) => Err(End::LinkGone),
+            Err(error) => {
+                self.unsaved = Some(last.clone());
+                self.kept_trouble(error);
+                Ok(false)
+            }
+        }
+    }
+
+    /// Tells the person of a newer version, once each.
+    fn notices(&mut self, last: &Last, serial: u64) {
+        let latest = last.program_latest.as_str();
+        if !latest.is_empty() && proto::version_below(crate::version(), latest) {
+            let plain = |byte: u8| byte.is_ascii_digit() || byte == b'.';
+            let fits = latest.len() <= 20 && latest.bytes().all(plain);
+            let which = if fits {
+                format!(": {latest}")
+            } else {
+                String::new()
+            };
+            let text = format!("There is a newer version of this program{which}.");
+            self.tell("latest", &text);
+        }
+        if last.builds_serial > serial {
+            self.tell(
+                "builds",
+                "A newer version of this program is needed for the newest build of the game.",
+            );
+        }
     }
 
     fn kept_trouble(&mut self, error: StateError) {
@@ -247,15 +345,17 @@ impl<'a> Sender<'a> {
         }
     }
 
+    /// The moment on the running clock that is this many seconds from now.
+    fn after(&self, seconds: u64) -> Duration {
+        let now = self.outside.clock.running();
+        now.saturating_add(Duration::from_secs(seconds))
+    }
+
     /// Lets nothing be sent for this many seconds, and never for less than
     /// the time between two batches.
     fn wait(&mut self, last: &mut Last, least: u64) {
-        last.wait = least.max(self.interval);
-        self.due = self
-            .outside
-            .clock
-            .running()
-            .saturating_add(Duration::from_secs(last.wait));
+        last.wait = least.max(last.interval).max(INTERVAL_LEAST);
+        self.due = self.after(last.wait);
     }
 
     /// Waits longer after each failure in a row.
@@ -287,7 +387,7 @@ impl<'a> Sender<'a> {
         self.first = false;
         self.failures = 0;
         self.trouble.clear();
-        self.interval = standing.interval.max(INTERVAL_LEAST);
+        last.told(standing);
         self.wait(last, 0);
         last.result = String::from("accepted");
         merge(&mut last.accepted, &batch.sections);
@@ -302,9 +402,7 @@ impl<'a> Sender<'a> {
         if fresh {
             // The door asks for everything again, so it counts as having nothing.
             last.accepted.clear();
-            if let Err(error) = self.home.save_last(last) {
-                self.kept_trouble(error);
-            }
+            self.keep(last);
         }
         let changed = self.home.change_link(&key_id, |link| {
             link.remember_skip(&standing.skip);
@@ -313,7 +411,10 @@ impl<'a> Sender<'a> {
         match changed {
             Ok(Some(())) => {}
             Ok(None) => return Err(End::LinkGone),
-            Err(error) => self.kept_trouble(error),
+            Err(error) => {
+                last.skip.clone_from(&standing.skip);
+                self.kept_trouble(error);
+            }
         }
         self.say(&format!(
             "Sent: {size} bytes, characters in it: {}.",
@@ -329,25 +430,15 @@ impl<'a> Sender<'a> {
             self.note("skip", "", count as u64);
         }
         if !standing.linked {
+            last.result = String::from("unlinked");
             self.note("ended", "unlinked", 0);
             return Err(End::Unlinked);
         }
-        if proto::version_below(crate::version(), &standing.program_min) {
+        if let Some(end) = End::kept(last) {
             self.note("ended", "too-old", 0);
-            return Err(End::TooOld);
+            return Err(end);
         }
-        if proto::version_below(crate::version(), &standing.program_latest) {
-            let latest = Some(&standing.program_latest).filter(|latest| latest.len() <= 20);
-            let which = latest.map_or(String::new(), |latest| format!(": {latest}"));
-            let text = format!("There is a newer version of this program{which}.");
-            self.tell("latest", &text);
-        }
-        if standing.builds_serial > batch.serial() {
-            self.tell(
-                "builds",
-                "A newer version of this program is needed for the newest build of the game.",
-            );
-        }
+        self.notices(last, batch.serial());
         Ok(standing.skip.clone())
     }
 
@@ -420,6 +511,12 @@ impl<'a> Sender<'a> {
     }
 }
 
+/// How many seconds of the wait after the last batch are left. When the clock
+/// was set back since, nobody knows how many went by, and all of them count.
+fn left(last: &Last, now: u64) -> u64 {
+    last.wait.saturating_sub(now.saturating_sub(last.time))
+}
+
 /// This PC's clock in Unix seconds.
 pub(crate) fn seconds(outside: &Outside) -> u64 {
     (outside.clock.unix_ms() / 1000).min(proto::MAX_WHOLE)
@@ -433,7 +530,7 @@ fn never_left(error: WebError) -> bool {
             step,
             Step::Prepare | Step::Resolve | Step::Connect | Step::Secure
         ),
-        WebError::TooLarge => false,
+        WebError::TooLarge | WebError::Stopped => false,
     }
 }
 

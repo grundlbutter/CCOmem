@@ -3,7 +3,7 @@
 //! are sent; and its log, which holds the program's own words and whole
 //! numbers and never a text from outside.
 
-use crate::proto;
+use crate::proto::{self, Standing};
 use crate::state::{failed, Home, Keys, StateError, Trouble, LAST, SENT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -36,6 +36,17 @@ pub struct Last {
     /// The sections of batches that the door could not take. They are not
     /// sent again as they are.
     pub refused: Hashes,
+    /// Characters that the door said to skip and that are not in `link.json`
+    /// yet, because that file could not be written.
+    pub skip: Vec<u64>,
+    /// The standing instructions of the last good answer: seconds between
+    /// batches, the oldest version that the door takes, the newest version
+    /// there is, and the serial of the newest build data. 0 or empty when
+    /// there was no answer yet.
+    pub interval: u64,
+    pub program_min: String,
+    pub program_latest: String,
+    pub builds_serial: u64,
 }
 
 impl Last {
@@ -54,7 +65,23 @@ impl Last {
             wait: number("wait")?,
             accepted: hashes(keys.get("accepted")?)?,
             refused,
+            skip: keys.get("skip").map_or(Some(Vec::new()), |ids| {
+                let ids = ids.as_array()?.iter();
+                ids.map(|id| proto::whole(id).ok()).collect()
+            })?,
+            interval: number("interval").unwrap_or(0),
+            program_min: text("program_min").unwrap_or_default(),
+            program_latest: text("program_latest").unwrap_or_default(),
+            builds_serial: number("builds_serial").unwrap_or(0),
         })
+    }
+
+    /// Keeps the standing instructions of a good answer that hold on.
+    pub fn told(&mut self, standing: &Standing) {
+        self.interval = standing.interval;
+        self.program_min.clone_from(&standing.program_min);
+        self.program_latest.clone_from(&standing.program_latest);
+        self.builds_serial = standing.builds_serial;
     }
 
     fn write(&self) -> Keys {
@@ -70,6 +97,11 @@ impl Last {
         keys.insert(String::from("wait"), json!(self.wait));
         keys.insert(String::from("accepted"), hashes(&self.accepted));
         keys.insert(String::from("refused"), hashes(&self.refused));
+        keys.insert(String::from("skip"), json!(self.skip));
+        keys.insert(String::from("interval"), json!(self.interval));
+        keys.insert(String::from("program_min"), json!(self.program_min));
+        keys.insert(String::from("program_latest"), json!(self.program_latest));
+        keys.insert(String::from("builds_serial"), json!(self.builds_serial));
         keys
     }
 }
@@ -97,8 +129,9 @@ impl Home {
             })
     }
 
+    /// Keeps it, as long as this PC is linked with this key.
     pub fn save_last(&self, last: &Last) -> Result<(), StateError> {
-        self.write(LAST, &last.write())
+        self.write_last(&last.key_id, &last.write())
     }
 
     /// Keeps a body before it is sent, under the number of its request.
@@ -200,8 +233,16 @@ mod tests {
             wait: 60,
             accepted: some_hashes(1),
             refused: some_hashes(2),
+            skip: vec![3],
+            interval: 60,
+            program_min: String::from("0.1"),
+            program_latest: String::from("0.2"),
+            builds_serial: 4,
         };
+        // A PC without a link keeps nothing of the kind.
         home.save_last(&last).unwrap();
+        assert!(!folder.0.join(LAST).exists());
+        home.write(LAST, &last.write()).unwrap();
         assert_eq!(home.last("one"), last);
         let none = Last {
             key_id: String::from("two"),
