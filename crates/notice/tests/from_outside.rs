@@ -1,0 +1,129 @@
+//! The crate as another crate uses it: through what it makes public, and nothing else.
+
+use ccomem_notice::{
+    needs_notice, notice, run_notice, stored_decision, whole_text, Answer, BadSite, ConsoleForm,
+    Decision, Notice, NoticeError, NoticeUi, Outcome, CONSENT_KEY, NOTICE_VERSION,
+};
+use ccomem_ports::testkit::{FakeClock, FakeConsole, FakeStore};
+use ccomem_ports::Store;
+
+/// A made-up time.
+const NOW: u64 = 1_767_225_600;
+
+/// A stand-in for a window that is made in another crate. It lays out every part of the
+/// notice, notes how the box was set, and answers as a test tells it to.
+struct Window {
+    answer: Option<Answer>,
+    laid_out: Vec<String>,
+    box_and_again: Option<(bool, bool)>,
+}
+
+impl Window {
+    fn answering(answer: Option<Answer>) -> Self {
+        Window {
+            answer,
+            laid_out: Vec::new(),
+            box_and_again: None,
+        }
+    }
+}
+
+impl NoticeUi for Window {
+    fn show(&mut self, notice: &Notice, share_now: bool, again: bool) -> Option<Answer> {
+        self.laid_out = [
+            &notice.title,
+            &notice.heading,
+            &notice.reads,
+            &notice.sends,
+            &notice.yours,
+            &notice.deleting,
+            &notice.preview,
+            &notice.share,
+            &notice.later,
+            &notice.agree,
+            &notice.cancel,
+        ]
+        .map(String::clone)
+        .to_vec();
+        self.box_and_again = Some((share_now, again));
+        self.answer
+    }
+}
+
+#[test]
+fn a_window_made_elsewhere_shows_it_all() {
+    let mut window = Window::answering(Some(Answer {
+        agreed: true,
+        share: true,
+    }));
+    let mut store = FakeStore::new();
+
+    let outcome = run_notice(&mut window, &mut store, &FakeClock::at(NOW), "example.com");
+
+    assert_eq!(outcome, Ok(Outcome::Agreed { share: true }));
+    assert_eq!(window.box_and_again, Some((false, false)));
+    assert_eq!(window.laid_out.len(), 11);
+    let whole = whole_text(&notice("example.com").expect("a good name for a site"));
+    for part in &window.laid_out {
+        assert!(whole.contains(part.as_str()), "{part:?}");
+    }
+
+    let kept = Decision {
+        agreed: true,
+        share: true,
+        version: NOTICE_VERSION,
+        at: NOW,
+    };
+    assert_eq!(store.get(CONSENT_KEY), Some(kept.to_json()));
+    assert_eq!(stored_decision(&store), Some(kept));
+    assert!(!needs_notice(stored_decision(&store).as_ref()));
+}
+
+/// A window that is closed without agreeing is a cancel.
+#[test]
+fn a_closed_window_stores_nothing() {
+    let mut window = Window::answering(Some(Answer::CANCELLED));
+    let mut store = FakeStore::new();
+
+    let outcome = run_notice(&mut window, &mut store, &FakeClock::at(NOW), "example.com");
+
+    assert_eq!(outcome, Ok(Outcome::Cancelled));
+    assert_eq!(stored_decision(&store), None);
+    assert!(needs_notice(stored_decision(&store).as_ref()));
+}
+
+/// When no window can be shown, the caller hears so and can show the console form instead.
+#[test]
+fn the_console_form_can_stand_in() {
+    let mut window = Window::answering(None);
+    let mut console = FakeConsole::new(&["", "agree"]);
+    let mut store = FakeStore::new();
+    let clock = FakeClock::at(NOW);
+
+    let first = run_notice(&mut window, &mut store, &clock, "example.com");
+    assert_eq!(first, Err(NoticeError::NotShown));
+    assert_eq!(stored_decision(&store), None);
+
+    let mut form = ConsoleForm::new(&mut console);
+    let second = run_notice(&mut form, &mut store, &clock, "example.com");
+    assert_eq!(second, Ok(Outcome::Agreed { share: false }));
+    assert!(!needs_notice(stored_decision(&store).as_ref()));
+}
+
+#[test]
+fn a_bad_site_is_refused_in_both_places() {
+    let mut window = Window::answering(Some(Answer::CANCELLED));
+    let mut store = FakeStore::new();
+
+    assert_eq!(notice("example.com/<b>"), Err(BadSite));
+    assert_eq!(
+        run_notice(
+            &mut window,
+            &mut store,
+            &FakeClock::at(NOW),
+            "example.com/<b>"
+        ),
+        Err(NoticeError::BadSite)
+    );
+    assert_eq!(window.box_and_again, None);
+}
