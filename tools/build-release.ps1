@@ -2,9 +2,10 @@
 #
 #     powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1
 #
-# It writes ccomem-setup.exe and SHA256SUMS.txt into target\release-out. It installs nothing,
-# starts none of the programs it builds, and publishes nothing. docs/BUILDING.md, section 4,
-# says more.
+# It writes ccomem-setup.exe and SHA256SUMS.txt into target\release-out. It installs nothing and
+# publishes nothing. Of the programs it builds it starts one, the finished setup program, with
+# the word "payload": that prints what setup carries, and ends. docs/BUILDING.md, section 4, says
+# more.
 
 param(
     # Leaves out the three checks (layout, warnings, tests).
@@ -20,6 +21,17 @@ $ErrorActionPreference = 'Stop'
 # The one place that names the toolchain.
 $Toolchain = 'stable-x86_64-pc-windows-gnu'
 
+# What it builds for: the toolchain's name without the channel.
+$BuildFor = $Toolchain.Substring($Toolchain.IndexOf('-') + 1)
+
+# Variables that change what cargo builds or where it puts it. They are taken away for the
+# time of the build. CARGO_BUILD_JOBS only says how many things are done at once, and stays.
+$Changing = '^(CCOMEM_PAYLOAD|RUSTC.*|RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL|' +
+    'CARGO_(BUILD|ENCODED|HOST|PROFILE|TARGET|UNSTABLE)_.*)$'
+
+# The same in a settings file of cargo: the parts that change what is built, or where.
+$ChangingParts = 'build|env|host|include|patch|paths|profile|target|unstable'
+
 # The three programs that setup carries, in the order in which it lists them.
 $Carried = @('ccomem-reader.exe', 'ccomem.exe', 'ccomemw.exe')
 
@@ -33,6 +45,58 @@ function Invoke-Cargo([string[]] $Words) {
     if ($LASTEXITCODE -ne 0) {
         throw "cargo $($Words[0]) failed with status $LASTEXITCODE."
     }
+}
+
+# Every build goes into the one folder that this run made, whatever a setting says.
+function Invoke-Build([string[]] $Words) {
+    Invoke-Cargo (@('build', '--release', '--locked', '--target-dir', $Building, '--target', $BuildFor) + $Words)
+}
+
+# Cargo also reads settings files outside the repository: in each folder above it, and in its
+# own folder. What such a file sets cannot be taken back here.
+function Assert-NoOutsideSettings {
+    $folders = @()
+    $above = Split-Path -Parent $Root
+    while ($above) {
+        $folders += Join-Path $above '.cargo'
+        $above = Split-Path -Parent $above
+    }
+    if ($env:CARGO_HOME) {
+        $folders += $env:CARGO_HOME
+    } else {
+        $folders += Join-Path $env:USERPROFILE '.cargo'
+    }
+    foreach ($folder in $folders) {
+        foreach ($name in @('config', 'config.toml')) {
+            $file = Join-Path $folder $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                continue
+            }
+            foreach ($line in [System.IO.File]::ReadAllLines($file)) {
+                if ($line -match "^\s*\[*\s*[`"']?($ChangingParts)[`"']?\s*[\].=]") {
+                    throw "The settings file $file has a part `"$($Matches[1])`", which can change what is built. Take that part out for this build."
+                }
+            }
+        }
+    }
+}
+
+# What the finished setup program says it carries, line by line.
+function Get-CarriedLines([string] $Setup) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo $Setup, 'payload'
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $said = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) {
+            throw "The setup program ended with status $($process.ExitCode) when it was asked what it carries."
+        }
+    } finally {
+        $process.Dispose()
+    }
+    return $said.Trim() -split "`r?`n"
 }
 
 function Invoke-Git([string[]] $Words) {
@@ -63,10 +127,11 @@ function Get-Sha256([string] $Path) {
 
 $status = 0
 $before = @{}
-foreach ($name in @('CCOMEM_PAYLOAD', 'CARGO_BUILD_TARGET', 'CARGO_TARGET_DIR')) {
-    $before[$name] = [System.Environment]::GetEnvironmentVariable($name)
-    # A build that is not told otherwise ends up in target\release, and setup carries nothing.
-    [System.Environment]::SetEnvironmentVariable($name, $null)
+foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys)) {
+    if ($name -match $Changing -and $name -ne 'CARGO_BUILD_JOBS') {
+        $before[$name] = [System.Environment]::GetEnvironmentVariable($name)
+        [System.Environment]::SetEnvironmentVariable($name, $null)
+    }
 }
 Push-Location -LiteralPath $Root
 try {
@@ -77,6 +142,8 @@ try {
         throw 'The work folder has changes that no commit holds. Commit them, or use -AllowDirty.'
     }
 
+    Assert-NoOutsideSettings
+
     # 2. The three checks.
     if (-not $SkipChecks) {
         Invoke-Cargo @('fmt', '--all', '--', '--check')
@@ -84,10 +151,12 @@ try {
         Invoke-Cargo @('test', '--workspace', '--locked')
     }
 
-    # 3. The three programs that setup carries.
-    $built = Join-Path $Target 'release'
-    Invoke-Cargo @('build', '--release', '--locked', '--package', 'ccomem-reader', '--bin', 'ccomem-reader')
-    Invoke-Cargo @('build', '--release', '--locked', '--package', 'ccomem-app', '--bin', 'ccomem', '--bin', 'ccomemw')
+    # 3. The three programs that setup carries. The folder is new and empty, so what lies in it
+    # afterwards was built by this run.
+    $Building = New-EmptyFolder 'release-build'
+    $built = Join-Path $Building "$BuildFor\release"
+    Invoke-Build @('--package', 'ccomem-reader', '--bin', 'ccomem-reader')
+    Invoke-Build @('--package', 'ccomem-app', '--bin', 'ccomem', '--bin', 'ccomemw')
 
     # 4. Those three, and nothing else, in a folder of their own.
     $payload = New-EmptyFolder 'release-carried'
@@ -97,7 +166,7 @@ try {
 
     # 5. The setup program. Its build script takes the three files from the folder named here.
     [System.Environment]::SetEnvironmentVariable('CCOMEM_PAYLOAD', $payload)
-    Invoke-Cargo @('build', '--release', '--locked', '--package', 'ccomem-setup', '--bin', 'ccomem-setup')
+    Invoke-Build @('--package', 'ccomem-setup', '--bin', 'ccomem-setup')
 
     # 6. What a release holds.
     $out = New-EmptyFolder 'release-out'
@@ -113,7 +182,17 @@ try {
     $text = ($lines -join "`n") + "`n"
     [System.IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.txt'), $text, [System.Text.Encoding]::ASCII)
 
-    # 7. What was made, and of what.
+    # 7. The finished file is asked what it carries. That must be what this run built.
+    $expected = foreach ($name in $Carried) {
+        $file = Join-Path $built $name
+        "${name}: $((Get-Item -LiteralPath $file).Length) bytes, SHA-256 $(Get-Sha256 $file)"
+    }
+    $carries = Get-CarriedLines (Join-Path $out $setup)
+    if (($carries -join "`n") -cne ($expected -join "`n")) {
+        throw 'The setup program does not carry the programs that were just built.'
+    }
+
+    # 8. What was made, and of what.
     Write-Host ''
     Write-Host $text
     if ($dirty) {
@@ -127,6 +206,7 @@ try {
     $status = 1
 } finally {
     Pop-Location
+    [System.Environment]::SetEnvironmentVariable('CCOMEM_PAYLOAD', $null)
     foreach ($name in $before.Keys) {
         [System.Environment]::SetEnvironmentVariable($name, $before[$name])
     }

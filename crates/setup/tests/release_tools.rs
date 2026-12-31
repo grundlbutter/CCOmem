@@ -103,6 +103,61 @@ fn ci_runs_what_the_script_runs() {
     assert!(ci.contains(r"tools\build-release.ps1 -SkipChecks"));
 }
 
+/// What the script puts into a release was built by that very run: no build goes to a folder
+/// that a setting names, or to one that holds something from before, and the finished setup
+/// program is asked what it carries.
+#[test]
+fn a_release_holds_what_was_just_built() {
+    let script = text(SCRIPT);
+    let script = lines(&script);
+    let with = |words: &str| {
+        let found = script.iter().filter(|line| line.contains(words));
+        found.copied().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        with("'build',"),
+        [
+            "Invoke-Cargo (@('build', '--release', '--locked', '--target-dir', $Building, \
+          '--target', $BuildFor) + $Words)"
+        ]
+    );
+    assert_eq!(with("Invoke-Build @(").len(), 3);
+    assert_eq!(
+        with("$Building ="),
+        ["$Building = New-EmptyFolder 'release-build'"]
+    );
+    assert_eq!(
+        with("$built ="),
+        [r#"$built = Join-Path $Building "$BuildFor\release""#]
+    );
+    let at = |words: &str| script.iter().position(|line| line.contains(words));
+    let order = [
+        "Assert-NoOutsideSettings",
+        "$Building = New-EmptyFolder",
+        "Invoke-Build @(",
+        "$carries = Get-CarriedLines",
+        "$carries -join",
+        "Built from commit",
+    ]
+    .map(|words| at(words).unwrap_or_else(|| panic!("{words}")));
+    assert!(order.is_sorted(), "{order:?}");
+    // The first is where that function stands. It is called before anything is built.
+    assert!(script[..order[1]].contains(&"Assert-NoOutsideSettings"));
+    for name in [
+        "CCOMEM_PAYLOAD",
+        "RUSTC",
+        "RUSTFLAGS",
+        "BUILD",
+        "PROFILE",
+        "TARGET",
+    ] {
+        assert!(
+            with("$Changing =").len() == 1 && at(name).is_some(),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_release_is_a_draft_made_by_a_person() {
     let release = text(RELEASE);

@@ -153,17 +153,21 @@ Windows service.
 The script needs Git, a folder that `git clone` made (a copy unpacked from a zip file will not do), the
 toolchain of section 1 and the Windows PowerShell that is part of Windows 10 and 11.
 `-ExecutionPolicy Bypass` lets this one PowerShell run a script, and changes no setting of the PC. The script
-installs nothing, starts none of the programs that it builds, and publishes nothing. What it does:
+installs nothing and publishes nothing. Of the programs that it builds it starts only the finished setup
+program, with the word `payload`. What it does:
 
 1. It stops if the work folder has changes that no commit holds. With `-AllowDirty` it goes on, and the setup
-   program is then named `ccomem-setup-dirty.exe`.
+   program is then named `ccomem-setup-dirty.exe`. It also stops if a settings file of cargo outside the
+   repository has a part that can change what is built, and it takes such variables away for its own time.
 2. It runs the three checks of section 2. `-SkipChecks` leaves them out.
-3. It builds the three programs, and puts them alone into `target\release-carried`.
+3. It builds the three programs in `target\release-build`, which it empties first, and puts them alone into
+   `target\release-carried`.
 4. It builds the setup program from that folder. (The variable `CCOMEM_PAYLOAD` names the folder while setup
    is built. The setup program itself reads no such variable.)
 5. It writes `ccomem-setup.exe` and `SHA256SUMS.txt` into `target\release-out`. The second file holds the
    SHA-256 of the setup program and of each program that it carries.
-6. It prints those sums, and the commit that the files were built from.
+6. It asks the finished setup program what it carries, and stops if that is not what it has just built.
+7. It prints those sums, and the commit that the files were built from.
 
 If a step fails, the script says so and ends with the status 1. `ccomem-setup.exe payload` prints what a setup
 program carries, with the sums, and changes nothing.
