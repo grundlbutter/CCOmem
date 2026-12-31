@@ -1,5 +1,6 @@
 //! A summary of a person's characters for their own Home Assistant: the message itself, where
-//! it may be sent, and how the answer is read. `docs/DESIGN.md` section 7 says what is in it.
+//! it may be sent, how the answer is read, when it is sent, and how a person sets it up.
+//! `docs/DESIGN.md` section 7 says what is in it.
 //!
 //! The message is in format 1 of the "Classic Conquer" integration for Home Assistant, which
 //! that integration describes for everybody who writes an app that sends. It is posted to
@@ -12,8 +13,12 @@
 //! - [`HaAddress`] and [`HaKey`] check what a person typed. [`pasted`] takes a whole webhook
 //!   address apart. [`webhook`] puts the two together to the [`Target`] of a message.
 //! - [`verdict`] reads the answer. Only one answer is a success, see [`Verdict::Taken`].
+//! - [`Sender`] sends at the right moments while the program runs.
+//! - [`ha_setup`], [`ha_test`] and [`ha_off`] are the three commands of a person, and
+//!   [`load`] reads what was set up.
 //!
-//! This crate sends nothing and keeps nothing. It makes no Windows calls.
+//! The network, the settings, the file for the key and the console are reached through the
+//! traits of `ccomem-ports` only. This crate makes no Windows calls.
 //!
 //! # The key is never shown
 //!
@@ -68,12 +73,16 @@
 )]
 
 mod answer;
+mod commands;
 mod message;
+mod sender;
 mod target;
 
 #[cfg(test)]
 mod arbitrary;
 
 pub use answer::{verdict, Verdict};
+pub use commands::{ha_off, ha_setup, ha_test, load, OffOutcome, SetupOutcome, TestOutcome};
 pub use message::{build, content_key, test_message, ContentKey};
+pub use sender::{Sender, State};
 pub use target::{pasted, webhook, BadAddress, BadKey, HaAddress, HaKey, Target};
