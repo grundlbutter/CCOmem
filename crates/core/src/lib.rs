@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod book;
 mod gbk;
 pub mod kinds;
 pub mod pb;
