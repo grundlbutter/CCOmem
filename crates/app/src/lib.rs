@@ -2,13 +2,17 @@
 //! rights. It links the PC to their account on a site and sends their own
 //! characters' data there.
 //!
-//! This library holds the logic. It makes no Windows call and has no unsafe
-//! code: what it needs from outside is passed in, so all of it can be tested
-//! without Windows. The program `ccomem` only wires it to the real things.
+//! This library holds the logic. The logic makes no Windows call and has no
+//! unsafe code: what it needs from outside is passed in or reached through a
+//! small trait, so all of it can be tested without Windows. Next to such a
+//! trait stands the real thing, which only passes on to `ccomem-win-user`.
+//! The program `ccomem` only wires the two together.
 
 #![forbid(unsafe_code)]
 
+pub mod address;
 pub mod proto;
+pub mod web;
 
 /// The version of the program, as the workspace manifest declares it.
 pub fn version() -> &'static str {

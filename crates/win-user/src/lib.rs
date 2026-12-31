@@ -1,6 +1,6 @@
 //! The Windows calls of the CCOmem app, each behind a safe function: hashing,
-//! random bytes, the key of a PC, protected storage, and the person's own
-//! folder for application data.
+//! random bytes, the key of a PC, protected storage, the person's own folder
+//! for application data, and requests over HTTPS.
 //!
 //! Nothing here needs administrator rights, and nothing here opens a window.
 //! The return value of every call is checked. A call that Windows refuses
@@ -12,12 +12,14 @@
 
 mod folder;
 mod hash;
+mod http;
 mod key;
 mod protect;
 mod random;
 
 pub use folder::local_app_data;
 pub use hash::sha256;
+pub use http::{request, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
 pub use protect::{protect, unprotect};
 pub use random::random;

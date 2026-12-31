@@ -176,7 +176,7 @@ pub fn upload_host(address: &str) -> Option<String> {
 /// between them, as a DNS name or an IPv4 address is written. Everything
 /// else is refused, and with it every way to write a path, a query, a user
 /// part or an address in brackets.
-fn host_name(text: &str) -> Option<String> {
+pub(crate) fn host_name(text: &str) -> Option<String> {
     let label_fits = |label: &str| {
         let plain = label
             .bytes()
@@ -189,7 +189,7 @@ fn host_name(text: &str) -> Option<String> {
 
 /// A port as an address may hold it: 1 to 65535, in digits without a
 /// leading zero.
-fn port_number(text: &str) -> Option<u16> {
+pub(crate) fn port_number(text: &str) -> Option<u16> {
     let digits = text.bytes().all(|byte| byte.is_ascii_digit());
     if !digits || text.starts_with('0') {
         return None;

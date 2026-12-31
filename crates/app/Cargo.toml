@@ -10,7 +10,5 @@ name = "ccomem"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = { version = "1", default-features = false, features = ["std"] }
-
-[dev-dependencies]
 ccomem-win-user = { path = "../win-user" }
+serde_json = { version = "1", default-features = false, features = ["std"] }
