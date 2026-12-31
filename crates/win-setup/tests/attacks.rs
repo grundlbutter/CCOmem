@@ -108,7 +108,7 @@ fn turn_into_a_junction(folder: &File, target: &Path) -> bool {
 /// folder leads elsewhere from then on, also while the removal has the folder open. Not one
 /// of the other files may go.
 #[test]
-fn a_folder_that_becomes_a_link_is_not_entered() {
+fn a_folder_turned_link_is_not_entered() {
     const FILES: usize = 3000;
     /// Open a folder and not only a file, and without this program's own link followed.
     const FOLDER: u32 = 0x0200_0000 | 0x0020_0000;
@@ -156,7 +156,7 @@ fn a_folder_that_becomes_a_link_is_not_entered() {
 /// Names that Windows' usual paths read as another place: dots and blanks at the end are cut
 /// off, so that `.. ` could be taken for the folder above.
 #[test]
-fn names_of_dots_and_blanks_lead_nowhere_else() -> io::Result<()> {
+fn dots_and_blanks_lead_nowhere_else() -> io::Result<()> {
     let test = TestFolder::new();
     let root = test.folder("CCOmem");
     let beside = test.folder("beside");

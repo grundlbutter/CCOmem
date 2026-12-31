@@ -230,7 +230,7 @@ fn an_install_leaves_no_copies() {
 /// Raw access is a door that is shut unless the person opened it. When setup says that it
 /// "could not be switched", the switch must not be on: the reader reads it at its next start.
 #[test]
-fn a_failed_switch_does_not_leave_raw_access_on() {
+fn a_failed_switch_leaves_raw_access_off() {
     for call in ["stop", "start"] {
         let mut pc = Pc::failing(call, "");
 

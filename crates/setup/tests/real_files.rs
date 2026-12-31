@@ -167,7 +167,7 @@ fn one_wrong_file_leaves_the_old_ones() {
 /// A program that somebody opened after setup saw that nothing is in use: the ones that were
 /// replaced before it are the old ones again.
 #[test]
-fn a_file_that_cannot_be_replaced_leaves_the_old_ones() {
+fn a_replacing_that_stops_leaves_the_old_ones() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let mut pc = Pc::new();
