@@ -1,0 +1,16 @@
+[package]
+name = "ccomem-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[dependencies]
+ccomem-win-setup = { path = "../win-setup" }
+
+[build-dependencies]
+embed-manifest = "1"
+
+[dev-dependencies]
+ccomem-win-setup = { path = "../win-setup", features = ["testkit"] }

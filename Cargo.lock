@@ -22,6 +22,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccomem-settings"
+version = "0.1.0"
+dependencies = [
+ "ccomem-ports",
+ "serde_json",
+]
+
+[[package]]
+name = "ccomem-setup"
+version = "0.1.0"
+dependencies = [
+ "ccomem-win-setup",
+ "embed-manifest",
+]
+
+[[package]]
+name = "ccomem-win-setup"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "ccomem-win-ui"
 version = "0.1.0"
 dependencies = [
@@ -29,6 +52,12 @@ dependencies = [
  "ccomem-ports",
  "windows-sys",
 ]
+
+[[package]]
+name = "embed-manifest"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba92c8f4591bf29f89716b45e5f5f56577adbb81426e5620c6e994da7c88bb7a"
 
 [[package]]
 name = "itoa"

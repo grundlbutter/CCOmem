@@ -73,10 +73,14 @@ fn a_window_made_elsewhere_shows_it_all() {
         share: true,
         version: NOTICE_VERSION,
         at: NOW,
+        site: Some("example.com".to_string()),
     };
     assert_eq!(store.get(CONSENT_KEY), Some(kept.to_json()));
     assert_eq!(stored_decision(&store), Some(kept));
-    assert!(!needs_notice(stored_decision(&store).as_ref()));
+    assert!(!needs_notice(
+        stored_decision(&store).as_ref(),
+        "example.com"
+    ));
 }
 
 /// A window that is closed without agreeing is a cancel.
@@ -89,7 +93,10 @@ fn a_closed_window_stores_nothing() {
 
     assert_eq!(outcome, Ok(Outcome::Cancelled));
     assert_eq!(stored_decision(&store), None);
-    assert!(needs_notice(stored_decision(&store).as_ref()));
+    assert!(needs_notice(
+        stored_decision(&store).as_ref(),
+        "example.com"
+    ));
 }
 
 /// When no window can be shown, the caller hears so and can show the console form instead.
@@ -107,7 +114,36 @@ fn the_console_form_can_stand_in() {
     let mut form = ConsoleForm::new(&mut console);
     let second = run_notice(&mut form, &mut store, &clock, "example.com");
     assert_eq!(second, Ok(Outcome::Agreed { share: false }));
-    assert!(!needs_notice(stored_decision(&store).as_ref()));
+    assert!(!needs_notice(
+        stored_decision(&store).as_ref(),
+        "example.com"
+    ));
+}
+
+/// An answer belongs to the site that its notice named. Another crate sees that too: for
+/// another site the same stored answer needs the notice again.
+#[test]
+fn an_answer_counts_for_its_own_site_only() {
+    let mut window = Window::answering(Some(Answer {
+        agreed: true,
+        share: false,
+    }));
+    let mut store = FakeStore::new();
+
+    let outcome = run_notice(&mut window, &mut store, &FakeClock::at(NOW), "Example.COM");
+
+    assert_eq!(outcome, Ok(Outcome::Agreed { share: false }));
+    let stored = stored_decision(&store).expect("the decision is stored");
+    assert_eq!(stored.site.as_deref(), Some("example.com"));
+    assert!(!needs_notice(Some(&stored), "example.com"));
+    assert!(!needs_notice(Some(&stored), "EXAMPLE.COM"));
+    assert!(needs_notice(Some(&stored), "cco.ccoverwatch.com"));
+
+    let no_site = Decision {
+        site: None,
+        ..stored
+    };
+    assert!(needs_notice(Some(&no_site), "example.com"));
 }
 
 /// A window made elsewhere can say the same two lines that the console form says first to a

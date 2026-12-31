@@ -77,13 +77,13 @@ impl From<BadSite> for NoticeError {
 /// Shows the notice for `site` and stores what the person decides.
 ///
 /// The first time, the optional box starts empty, whatever the settings hold. The first time
-/// is also every time until the person has agreed to this version of the notice. After that,
-/// the notice shows the choice they made last.
+/// is also every time until the person has agreed to this version of the notice for this
+/// site. After that, the notice shows the choice they made last.
 ///
-/// Agreeing stores the decision with the version of the notice and the time. Cancelling stores
-/// nothing: without an earlier agreement the outcome is [`Outcome::Cancelled`], with one it is
-/// [`Outcome::Unchanged`]. If the decision cannot be stored, that is an error, and the person
-/// has not agreed.
+/// Agreeing stores the decision with the version of the notice, the time, and the site that
+/// the notice named, in lower case. Cancelling stores nothing: without an earlier agreement
+/// the outcome is [`Outcome::Cancelled`], with one it is [`Outcome::Unchanged`]. If the
+/// decision cannot be stored, that is an error, and the person has not agreed.
 pub fn run_notice(
     ui: &mut dyn NoticeUi,
     store: &mut dyn Store,
@@ -92,7 +92,7 @@ pub fn run_notice(
 ) -> Result<Outcome, NoticeError> {
     let notice = notice(site)?;
     // An agreement that still stands, if there is one.
-    let before = stored_decision(store).filter(|decision| !needs_notice(Some(decision)));
+    let before = stored_decision(store).filter(|decision| !needs_notice(Some(decision), site));
     let (share_now, again) = match before {
         Some(decision) => (decision.share, true),
         None => (false, false),
@@ -114,6 +114,7 @@ pub fn run_notice(
         share: answer.share,
         version: NOTICE_VERSION,
         at: clock.now(),
+        site: Some(site.to_ascii_lowercase()),
     };
     store
         .set(CONSENT_KEY, Some(decision.to_json()))
@@ -196,17 +197,38 @@ mod tests {
         store
     }
 
+    /// The site in use in these tests.
+    const SITE: &str = "example.com";
+
     /// What the settings hold after the person agreed to this version at the time `BEFORE`.
     fn agreed_before(share: bool) -> Value {
-        json!({"agreed": true, "share": share, "version": NOTICE_VERSION, "at": BEFORE})
+        json!({
+            "agreed": true,
+            "share": share,
+            "version": NOTICE_VERSION,
+            "at": BEFORE,
+            "site": SITE,
+        })
     }
 
     fn agreed_now(share: bool) -> Value {
-        json!({"agreed": true, "share": share, "version": NOTICE_VERSION, "at": NOW})
+        json!({
+            "agreed": true,
+            "share": share,
+            "version": NOTICE_VERSION,
+            "at": NOW,
+            "site": SITE,
+        })
+    }
+
+    /// The same stored value, as the answer to a notice that named the site in use.
+    fn with_site(mut stored: Value) -> Value {
+        stored["site"] = json!(SITE);
+        stored
     }
 
     fn run(ui: &mut dyn NoticeUi, store: &mut FakeStore) -> Result<Outcome, NoticeError> {
-        run_notice(ui, store, &FakeClock::at(NOW), "example.com")
+        run_notice(ui, store, &FakeClock::at(NOW), SITE)
     }
 
     #[test]
@@ -286,18 +308,64 @@ mod tests {
             Some(json!([true, true, 1, BEFORE])),
             Some(json!({})),
             Some(json!({"share": true})),
-            Some(json!({"agreed": false, "share": true, "version": NOTICE_VERSION, "at": BEFORE})),
-            Some(
+            Some(with_site(
+                json!({"agreed": false, "share": true, "version": NOTICE_VERSION, "at": BEFORE}),
+            )),
+            Some(with_site(
                 json!({"agreed": true, "share": true, "version": NOTICE_VERSION - 1, "at": BEFORE}),
-            ),
-            Some(json!({"agreed": "true", "share": true, "version": NOTICE_VERSION, "at": BEFORE})),
-            Some(json!({"agreed": 1, "share": true, "version": NOTICE_VERSION, "at": BEFORE})),
-            Some(json!({"agreed": true, "share": true, "version": "1", "at": BEFORE})),
-            Some(json!({"agreed": true, "share": true, "version": 1.0, "at": BEFORE})),
-            Some(json!({"agreed": true, "share": true, "version": -1, "at": BEFORE})),
-            Some(json!({"agreed": true, "share": true, "version": NOTICE_VERSION})),
-            Some(json!({"agreed": true, "share": true, "version": NOTICE_VERSION, "at": "then"})),
+            )),
+            Some(with_site(
+                json!({"agreed": "true", "share": true, "version": NOTICE_VERSION, "at": BEFORE}),
+            )),
+            Some(with_site(
+                json!({"agreed": 1, "share": true, "version": NOTICE_VERSION, "at": BEFORE}),
+            )),
+            Some(with_site(
+                json!({"agreed": true, "share": true, "version": "1", "at": BEFORE}),
+            )),
+            Some(with_site(
+                json!({"agreed": true, "share": true, "version": 1.0, "at": BEFORE}),
+            )),
+            Some(with_site(
+                json!({"agreed": true, "share": true, "version": -1, "at": BEFORE}),
+            )),
+            Some(with_site(
+                json!({"agreed": true, "share": true, "version": NOTICE_VERSION}),
+            )),
+            Some(with_site(
+                json!({"agreed": true, "share": true, "version": NOTICE_VERSION, "at": "then"}),
+            )),
             Some(json!({"consent": agreed_before(true)})),
+            // An agreement for no site, for another site, and for something that is no site.
+            Some(json!({"agreed": true, "share": true, "version": NOTICE_VERSION, "at": BEFORE})),
+            Some(json!({
+                "agreed": true,
+                "share": true,
+                "version": NOTICE_VERSION,
+                "at": BEFORE,
+                "site": "cco.ccoverwatch.com",
+            })),
+            Some(json!({
+                "agreed": true,
+                "share": true,
+                "version": NOTICE_VERSION,
+                "at": BEFORE,
+                "site": "",
+            })),
+            Some(json!({
+                "agreed": true,
+                "share": true,
+                "version": NOTICE_VERSION,
+                "at": BEFORE,
+                "site": [SITE],
+            })),
+            Some(json!({
+                "agreed": true,
+                "share": true,
+                "version": NOTICE_VERSION,
+                "at": BEFORE,
+                "Site": SITE,
+            })),
         ];
 
         for value in held {
@@ -359,8 +427,9 @@ mod tests {
     /// An agreement to a later version of the notice, made by a newer program, stands.
     #[test]
     fn a_later_version_counts_as_agreed() {
-        let later =
-            json!({"agreed": true, "share": true, "version": NOTICE_VERSION + 1, "at": BEFORE});
+        let later = with_site(
+            json!({"agreed": true, "share": true, "version": NOTICE_VERSION + 1, "at": BEFORE}),
+        );
         let mut ui = ScriptedUi::answering(false, false);
         let mut store = store_holding(later.clone());
 
@@ -418,8 +487,9 @@ mod tests {
     /// cancel, and the old answer stays as it was until they agree.
     #[test]
     fn an_older_version_is_asked_as_if_new() {
-        let older =
-            json!({"agreed": true, "share": true, "version": NOTICE_VERSION - 1, "at": BEFORE});
+        let older = with_site(
+            json!({"agreed": true, "share": true, "version": NOTICE_VERSION - 1, "at": BEFORE}),
+        );
 
         let mut ui = ScriptedUi::answering(false, false);
         let mut store = store_holding(older.clone());
@@ -435,6 +505,122 @@ mod tests {
         );
         assert_eq!(ui.box_and_again(), [(false, false)]);
         assert_eq!(store.get(CONSENT_KEY), Some(agreed_now(false)));
+    }
+
+    /// The answer is stored with the site that the notice named, in lower case.
+    #[test]
+    fn agreeing_stores_the_site_it_showed() {
+        for (site, stored) in [
+            ("example.com", "example.com"),
+            ("EXAMPLE.COM", "example.com"),
+            ("Example.Com", "example.com"),
+            ("cco.ccoverwatch.com", "cco.ccoverwatch.com"),
+            ("A-1", "a-1"),
+        ] {
+            let mut ui = ScriptedUi::answering(true, false);
+            let mut store = FakeStore::new();
+
+            let outcome = run_notice(&mut ui, &mut store, &FakeClock::at(NOW), site);
+
+            assert_eq!(outcome, Ok(Outcome::Agreed { share: false }), "{site:?}");
+            assert_eq!(
+                ui.shown[0].notice,
+                notice(site).expect("a good name for a site")
+            );
+            assert_eq!(
+                store.get(CONSENT_KEY),
+                Some(json!({
+                    "agreed": true,
+                    "share": false,
+                    "version": NOTICE_VERSION,
+                    "at": NOW,
+                    "site": stored,
+                })),
+                "{site:?}"
+            );
+        }
+    }
+
+    /// An agreement belongs to the one site its notice named. For another site the person is
+    /// asked as if for the first time, and the old answer stays as it was until they agree.
+    #[test]
+    fn another_site_is_asked_as_if_new() {
+        let elsewhere = json!({
+            "agreed": true,
+            "share": true,
+            "version": NOTICE_VERSION,
+            "at": BEFORE,
+            "site": "cco.ccoverwatch.com",
+        });
+
+        let mut ui = ScriptedUi::answering(false, false);
+        let mut store = store_holding(elsewhere.clone());
+        assert_eq!(run(&mut ui, &mut store), Ok(Outcome::Cancelled));
+        assert_eq!(ui.box_and_again(), [(false, false)]);
+        assert_eq!(store.get(CONSENT_KEY), Some(elsewhere.clone()));
+
+        let mut ui = ScriptedUi::answering(true, false);
+        let mut store = store_holding(elsewhere.clone());
+        assert_eq!(
+            run(&mut ui, &mut store),
+            Ok(Outcome::Agreed { share: false })
+        );
+        assert_eq!(ui.box_and_again(), [(false, false)]);
+        assert_eq!(store.get(CONSENT_KEY), Some(agreed_now(false)));
+
+        // At the site it was given for, it stands.
+        let mut ui = ScriptedUi::answering(false, false);
+        let mut store = store_holding(elsewhere.clone());
+        let outcome = run_notice(
+            &mut ui,
+            &mut store,
+            &FakeClock::at(NOW),
+            "cco.ccoverwatch.com",
+        );
+        assert_eq!(outcome, Ok(Outcome::Unchanged));
+        assert_eq!(ui.box_and_again(), [(true, true)]);
+        assert_eq!(store.get(CONSENT_KEY), Some(elsewhere));
+    }
+
+    /// An agreement that was stored without a site is one for no site.
+    #[test]
+    fn one_without_a_site_is_asked_as_if_new() {
+        let no_site =
+            json!({"agreed": true, "share": true, "version": NOTICE_VERSION, "at": BEFORE});
+
+        let mut ui = ScriptedUi::answering(false, false);
+        let mut store = store_holding(no_site.clone());
+        assert_eq!(run(&mut ui, &mut store), Ok(Outcome::Cancelled));
+        assert_eq!(ui.box_and_again(), [(false, false)]);
+        assert_eq!(store.get(CONSENT_KEY), Some(no_site.clone()));
+
+        let mut ui = ScriptedUi::answering(true, true);
+        let mut store = store_holding(no_site);
+        assert_eq!(
+            run(&mut ui, &mut store),
+            Ok(Outcome::Agreed { share: true })
+        );
+        assert_eq!(ui.box_and_again(), [(false, false)]);
+        assert_eq!(store.get(CONSENT_KEY), Some(agreed_now(true)));
+    }
+
+    /// The same site, written in another case, is the same site.
+    #[test]
+    fn the_same_site_in_capitals_is_again() {
+        for site in ["EXAMPLE.COM", "Example.Com", "example.com"] {
+            let mut ui = ScriptedUi::answering(false, false);
+            let mut store = store_holding(agreed_before(true));
+
+            let outcome = run_notice(&mut ui, &mut store, &FakeClock::at(NOW), site);
+
+            assert_eq!(outcome, Ok(Outcome::Unchanged), "{site:?}");
+            assert_eq!(ui.box_and_again(), [(true, true)], "{site:?}");
+            assert_eq!(
+                store.get(CONSENT_KEY),
+                Some(agreed_before(true)),
+                "{site:?}"
+            );
+        }
     }
 
     /// A stored value that is not a decision counts as no decision.
