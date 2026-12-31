@@ -13,9 +13,9 @@
 //! ([`follow`]), and the way from there to a running process ([`source`]). What is known of
 //! the characters is kept in one book for each Windows account ([`books`]).
 //!
-//! The program reads its command line ([`args`]) and then runs in one of two ways: as a
-//! Windows service ([`service`]), or for tests ([`console`]). Both run the same loop
-//! ([`run`]).
+//! The program reads its command line ([`args`]) and then runs for real ([`service`]), as a
+//! Windows service or with administrator rights, or for tests ([`console`]). All ways run the
+//! same loop ([`run`]).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

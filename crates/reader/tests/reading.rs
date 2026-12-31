@@ -10,7 +10,7 @@ mod ring;
 
 use ccomem_core::builds::{all, Way};
 use ccomem_core::source::testkit::{World as FakeWorld, WorldItem};
-use ccomem_reader::run::{run, Setup};
+use ccomem_reader::run::{run, Ends, Setup};
 use ccomem_reader::world::World;
 use ccomem_win_read::{Found, GameProcess, Owner, StopFlag};
 use client::{unique_name, Client};
@@ -60,6 +60,7 @@ fn reading(world: World, folder: &Folder, test: impl FnOnce(&str)) -> Duration {
         data_pipe: data.clone(),
         raw_pipe: None,
         owner: Owner::ThisAccount,
+        ends: None,
     };
     let stop = StopFlag::new().unwrap();
     /// Ends the reader also when the test fails.
@@ -213,4 +214,73 @@ fn a_bad_client_never_holds_up_another() {
         }
     });
     assert!(time < Duration::from_secs(3), "{time:?}");
+}
+
+#[test]
+fn a_reader_nobody_asks_ends_by_itself() {
+    let game = game();
+    let run_with = |test: &dyn Fn(&str)| {
+        let (folder, data) = (Folder::new(), unique_name());
+        let setup = Setup {
+            world: World::only(open(&game)).unwrap(),
+            folder: folder.0.clone(),
+            data_pipe: data.clone(),
+            raw_pipe: None,
+            owner: Owner::ThisAccount,
+            ends: Some(Ends {
+                unasked: Duration::from_secs(2),
+                alone: Duration::from_millis(500),
+            }),
+        };
+        let stop = StopFlag::new().unwrap();
+        let (tell, ready) = channel();
+        thread::scope(|scope| {
+            let running = scope.spawn(|| run(setup, &stop, move || tell.send(()).unwrap()));
+            ready.recv().unwrap();
+            let started = Instant::now();
+            test(&data);
+            let left = started.elapsed();
+            running.join().unwrap().unwrap();
+            (left, started.elapsed())
+        })
+    };
+    // Nobody comes.
+    let (_, time) = run_with(&|_| ());
+    assert!(time > Duration::from_millis(1_900), "{time:?}");
+    assert!(time < Duration::from_secs(6), "{time:?}");
+    // Somebody stays for longer than that, and it ends soon after they left.
+    let (left, time) = run_with(&|data| {
+        let mut caller = Client::open(data);
+        for _ in 0..6 {
+            thread::sleep(Duration::from_millis(500));
+            assert!(caller.ask_json("info").contains("\"ok\": true"));
+        }
+    });
+    let after = time - left;
+    assert!(after > Duration::from_millis(400), "{after:?}");
+    assert!(after < Duration::from_secs(4), "{after:?}");
+}
+
+#[test]
+fn two_clients_give_two_characters() {
+    let mut games = [game(), game()];
+    lay(&mut games[0], alpha());
+    lay(&mut games[1], alpha().character(1_000_202, "Bravo", 90, 7));
+    let me = owner(&games[0]);
+    let rows = [0, 1].map(|at| Found {
+        pid: games[at].pid(),
+        session: me.session,
+        user: Some(me.user_sid.clone()),
+    });
+    let both = move || Ok(rows.to_vec());
+    let both = World::with(Way::StandIn, both, GameProcess::open);
+    reading(both, &Folder::new(), |data| {
+        let mut caller = Client::open(data);
+        wait_for(&mut caller, &["\"Alpha\"", "\"Bravo\""]);
+        let book = caller.ask_json("book");
+        let online = ["[1000101, 1000202]", "[1000202, 1000101]"];
+        assert!(online.iter().any(|ids| book.contains(ids)), "{book}");
+        assert_eq!(book.matches("\"name\"").count(), 2);
+        assert_eq!(caller.ask_json("clients").matches("\"1108\"").count(), 2);
+    });
 }

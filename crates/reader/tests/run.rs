@@ -35,6 +35,7 @@ fn a_stop_ends_everything() {
         data_pipe: data_pipe.to_string(),
         raw_pipe: raw_pipe.map(str::to_string),
         owner: Owner::ThisAccount,
+        ends: None,
     };
     let round = || {
         let (data, raw) = (unique_name(), unique_name());

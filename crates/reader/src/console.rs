@@ -35,11 +35,12 @@ fn serve_one(console: Console) -> Result<(), String> {
     })?;
     let own = std::process::id();
     let setup = Setup {
-        world: World::only(process).map_err(plain)?,
+        world: World::only_for(process, console.keep).map_err(plain)?,
         folder: console.data,
         data_pipe: format!("ccomem-data-test-{own}"),
         raw_pipe: console.raw.then(|| format!("ccomem-raw-test-{own}")),
         owner: Owner::ThisAccount,
+        ends: None,
     };
 
     let mut names = format!("data pipe: {}\n", setup.data_pipe);

@@ -178,18 +178,14 @@ pub enum Place {
 /// build is followed. A record that starts with other bytes than that build's
 /// does makes the build unknown, and nothing more of it is read.
 ///
-/// In the stand-in way there is no header to go by. It is [`search`].
+/// In the stand-in way there is no header to go by, and every build of the
+/// table is tried. Here too a way that leads to a record with other first
+/// bytes makes the build unknown, unless another build's record is found.
 ///
 /// It asks no more than [`locate`].
 pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place {
     let build = match way {
-        Way::StandIn => {
-            return match search(source) {
-                Search::Found(located) => Place::Record(located),
-                Search::NotYet => Place::NotYet(None),
-                Search::Unknown => Place::Unknown,
-            }
-        }
+        Way::StandIn => return find_in_stand_in(source),
         Way::Ordinary => match header.map(builds::by_image) {
             None => return Place::NotYet(None),
             Some(None) => return Place::Unknown,
@@ -206,6 +202,24 @@ pub fn find(source: &dyn Source, header: Option<(u32, u32)>, way: Way) -> Place 
         }
         Try::Open | Try::RuledOut => Place::NotYet(Some(build)),
         Try::OtherRecord => Place::Unknown,
+    }
+}
+
+/// [`find`] for a stand-in.
+fn find_in_stand_in(source: &dyn Source) -> Place {
+    let (mut open, mut other) = (false, false);
+    for build in builds::all() {
+        match try_build(source, build) {
+            Try::Record(base) => return Place::Record(Located { build, base }),
+            Try::Open => open = true,
+            Try::OtherRecord => other = true,
+            Try::RuledOut => {}
+        }
+    }
+    if open && !other {
+        Place::NotYet(None)
+    } else {
+        Place::Unknown
     }
 }
 
@@ -2371,6 +2385,10 @@ mod tests {
         assert_eq!(place, Place::Unknown);
         assert_eq!(asked.len(), 4 + 3);
         assert_eq!(asked.last(), Some(&(base, 8)));
+        // In a stand-in too. While they are 0 the record is not set up yet.
+        assert_eq!(found(&source, Way::StandIn).0, Place::Unknown);
+        source.put(base, &[0; 8]);
+        assert_eq!(found(&source, Way::StandIn).0, Place::NotYet(None));
     }
 
     #[test]

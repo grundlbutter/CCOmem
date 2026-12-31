@@ -74,6 +74,12 @@ impl RingLife {
         self.reader.is_some()
     }
 
+    /// Where the buffer that is being read lies: its first byte, and how many bytes it has.
+    pub fn place(&self) -> Option<(u64, u64)> {
+        let reader = self.reader.as_ref()?;
+        Some((reader.stats().start, self.shape.size as u64))
+    }
+
     /// Reads no longer. Where the buffer was is remembered, so finding it again is cheap.
     pub fn let_go(&mut self) {
         self.reader = None;

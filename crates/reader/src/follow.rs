@@ -23,6 +23,10 @@ pub struct Shown {
     pub build: Option<&'static str>,
     /// The id of the character in it, while one is read.
     pub character: Option<u64>,
+    /// Where the own character's record lies, if the last look found it.
+    pub hero: Option<u64>,
+    /// Where the receive buffer that is read lies, and how many bytes it has.
+    pub ring: Option<(u64, u64)>,
     /// Whether the server told this client something that only the own character is told, and
     /// it was about the character that the client shows.
     pub own_message: bool,
@@ -58,6 +62,8 @@ impl Follower {
             state: self.looks.state(),
             build: self.looks.build(),
             character: self.uid,
+            hero: self.looks.record(),
+            ring: self.ring.place(),
             own_message: self.own_message,
         }
     }

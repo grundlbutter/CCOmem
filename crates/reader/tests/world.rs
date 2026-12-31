@@ -363,3 +363,34 @@ fn at_most_sixteen_of_one_user_are_open() {
     assert_eq!(pids(&world, &me).len(), 16);
     assert_eq!(world.counts_of(&me).seen, 17);
 }
+
+#[test]
+fn a_stand_in_is_closed_and_opened_too() {
+    let game = game();
+    let me = owner(&game);
+    let world = World::only_for(open(&game), Duration::from_secs(2)).unwrap();
+    let start = Instant::now();
+    let client = world.client(&me, game.pid()).unwrap();
+    // It is open from the start, and nothing is read of it before somebody asks.
+    world.tick(start).unwrap();
+    assert!(!client.closed() && !world.is_asked_for(&client, start));
+    assert!(!world.is_awaited());
+    world.tick(start + Duration::from_secs(3)).unwrap();
+    assert!(client.closed());
+    assert_eq!(pids(&world, &me), [0; 0]);
+
+    // Somebody who comes does not wait for the next regular tick.
+    world.came(&me);
+    assert!(world.is_awaited());
+    world.tick(start + Duration::from_secs(4)).unwrap();
+    assert!(!world.is_awaited());
+    assert_eq!(pids(&world, &me), [game.pid()]);
+    let client = world.client(&me, game.pid()).unwrap();
+    let left = start + Duration::from_secs(5);
+    world.left(&me, left);
+    assert_eq!((world.visits().open, world.visits().left), (0, Some(left)));
+    world.tick(left + Duration::from_secs(1)).unwrap();
+    assert!(!client.closed());
+    world.tick(left + Duration::from_secs(2)).unwrap();
+    assert!(client.closed());
+}

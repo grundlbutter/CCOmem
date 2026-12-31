@@ -14,7 +14,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let status = match parse(std::env::args_os().skip(1)) {
-        Some(Way::Service) => service::start(),
+        Some(Way::Service { on_demand }) => service::start(on_demand),
+        Some(Way::Prompt) => service::prompt(),
         Some(Way::Console(console)) => console::start(console),
         Some(Way::Version) => {
             say(&format!("ccomem-reader {}", env!("CARGO_PKG_VERSION")));

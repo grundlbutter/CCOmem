@@ -4,108 +4,21 @@
 mod client;
 #[path = "common/game.rs"]
 mod game;
+#[path = "common/program.rs"]
+mod program;
 
-use ccomem_win_read::is_elevated;
 use client::{Client, IDENTIFICATION, RIGHTS};
-use game::driver::CREATE_NO_WINDOW;
 use game::{game, Folder};
-use std::io::{BufRead, BufReader, Read};
-use std::os::windows::process::CommandExt;
-use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use program::{refused_as_administrator, run, Running};
+use std::io::Read;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-
-fn program() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ccomem-reader"));
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-    command
-}
-
-/// A running reader. Dropping it ends the program, also when a test fails.
-struct Running {
-    child: Child,
-    out: BufReader<ChildStdout>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Running {
-    fn start(pid: u32, folder: &Folder, more: &[&str]) -> Running {
-        let mut child = program()
-            .args(["console", "--stand-in", &pid.to_string(), "--data"])
-            .arg(&folder.0)
-            .args(more)
-            .spawn()
-            .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        Running { child, out }
-    }
-
-    /// The name in the next line of its output, which must start with these words.
-    fn name(&mut self, words: &str) -> String {
-        let mut line = String::new();
-        self.out.read_line(&mut line).unwrap();
-        let name = line.trim_end().strip_prefix(words);
-        name.unwrap_or_else(|| panic!("it printed {line:?}"))
-            .to_string()
-    }
-
-    /// Closes its standard input. Gives back its exit status and how long it took to end.
-    fn close(&mut self) -> (Option<i32>, Duration) {
-        let started = Instant::now();
-        drop(self.child.stdin.take());
-        while started.elapsed() < Duration::from_secs(10) {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return (status.code(), started.elapsed());
-            }
-            sleep(Duration::from_millis(10));
-        }
-        panic!("it did not end");
-    }
-}
-
-/// Runs the program with nothing on its standard input until it ends by itself.
-fn run(arguments: &[&str]) -> (Option<i32>, String) {
-    let mut command = program();
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = command
-        .stdin(Stdio::null())
-        .args(arguments)
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8(stderr).unwrap(), "");
-    (status.code(), String::from_utf8(stdout).unwrap())
-}
 
 fn is_not_there(pipe: &str) -> bool {
     match Client::open_once(pipe, RIGHTS, Some(IDENTIFICATION)) {
         Ok(_) => false,
         Err(error) => error.raw_os_error() == Some(2),
     }
-}
-
-/// A test program with administrator rights cannot start the way for tests: the program
-/// refuses it. Then that is what is tested, and this says that there is no more to do.
-fn refused_as_administrator() -> bool {
-    if !is_elevated().unwrap() {
-        return false;
-    }
-    let (status, said) = run(&["console", "--stand-in", "1", "--data", "."]);
-    assert_eq!(status, Some(1));
-    assert!(said.contains("administrator rights"), "{said}");
-    true
 }
 
 #[test]
@@ -245,11 +158,23 @@ fn a_service_is_started_by_windows() {
 }
 
 #[test]
+fn a_reader_out_of_place_makes_no_pipe() {
+    // Without administrator rights, and in any case not from Program Files.
+    let (status, said) = run(&["prompt"]);
+    assert_eq!(status, Some(3));
+    assert!(said.starts_with("the reader runs only as the system or with administrator rights"));
+    assert_eq!(said.lines().count(), 1);
+    let (status, said) = run(&["service", "--on-demand"]);
+    assert_eq!(status, Some(2));
+    assert_eq!(said, "this is started by Windows as a service\n");
+}
+
+#[test]
 fn started_with_nothing_it_names_its_ways() {
     for arguments in [&[][..], &["help"]] {
         let (status, said) = run(arguments);
         assert_eq!(status, Some(1));
-        for way in ["service", "console --stand-in", "version"] {
+        for way in ["service", "prompt", "console --stand-in", "version"] {
             let line = format!("\n  ccomem-reader {way}");
             assert!(said.contains(&line), "{said}");
         }

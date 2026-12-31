@@ -5,6 +5,8 @@ mod game;
 
 use ccomem_core::book::Seen;
 use ccomem_reader::books::Books;
+use ccomem_reader::client::State;
+use ccomem_reader::follow::Shown;
 use ccomem_reader::ops::{DataPipe, RawPipe, Reader};
 use ccomem_reader::request::parse;
 use ccomem_reader::store::{Sid, Store};
@@ -162,6 +164,7 @@ fn the_other_pipes_operations_are_unknown() {
     let pid = bench.game.pid();
     for request in [
         "procs".to_string(),
+        format!("where {pid}"),
         format!("regions {pid}"),
         format!("read {pid} 1000 4"),
         format!("read_many {pid} 1 1000 4"),
@@ -205,6 +208,7 @@ fn a_too_large_process_id_is_not_yours() {
     let bench = bench();
     for pid in ["4294967295", "4294967296", "18446744073709551616"] {
         assert_eq!(word(bench.raw(&format!("regions {pid}"))), "not-allowed");
+        assert_eq!(word(bench.raw(&format!("where {pid}"))), "not-allowed");
     }
 }
 
@@ -245,6 +249,37 @@ fn many_ranges_give_bytes_or_the_marker() {
 }
 
 #[test]
+fn where_gives_what_the_last_look_found() {
+    let bench = bench();
+    let pid = bench.game.pid();
+    let ask = || json(bench.raw(&format!("where {pid}")));
+    let nothing = "{\"ok\": true, \"build\": null, \"hero\": null, \"ring\": null, \
+                   \"ring_size\": null}";
+    assert_eq!(ask(), nothing);
+    let client = bench.reader.world.client(&bench.me, pid).unwrap();
+    let mut shown = Shown {
+        state: State::NoCharacter,
+        build: Some("1108"),
+        character: None,
+        hero: Some(0x7FF6_A000_1000),
+        ring: None,
+        own_message: false,
+    };
+    bench.reader.world.show(&client, shown);
+    let hero = "{\"ok\": true, \"build\": \"1108\", \"hero\": \"7ff6a0001000\", ";
+    assert_eq!(
+        ask(),
+        format!("{hero}\"ring\": null, \"ring_size\": null}}")
+    );
+    shown.ring = Some((0x1A_0040, 65536));
+    bench.reader.world.show(&client, shown);
+    assert_eq!(
+        ask(),
+        format!("{hero}\"ring\": \"1a0040\", \"ring_size\": 65536}}")
+    );
+}
+
+#[test]
 fn a_client_that_ended_is_gone() {
     let mut bench = bench();
     let pid = bench.game.pid();
@@ -253,6 +288,7 @@ fn a_client_that_ended_is_gone() {
         format!("read {pid} {at:x} 4"),
         format!("read_many {pid} 1 {at:x} 4"),
         format!("regions {pid}"),
+        format!("where {pid}"),
     ];
     assert_eq!(bytes(bench.raw(&requests[0])), [0; 4]);
     let rev = bench.rev();
@@ -282,6 +318,7 @@ fn another_caller_sees_nothing() {
         // number that no process has: one and the same answer.
         for pid in [pid, std::process::id(), 4, 4_294_967_291] {
             for request in [
+                format!("where {pid}"),
                 format!("regions {pid}"),
                 format!("read {pid} {at:x} 4"),
                 format!("read_many {pid} 1 {at:x} 4"),

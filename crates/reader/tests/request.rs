@@ -162,6 +162,8 @@ fn an_operation_has_its_own_arguments() {
         "unskip 1 2",
         "regions",
         "regions 1 2",
+        "where",
+        "where 1 2",
         "read",
         "read 1234",
         "read 1234 7ff6a0001000",
@@ -221,6 +223,10 @@ fn a_process_id_may_be_any_number() {
     // not one of the caller's own clients, and that is not a fault in the request's form.
     let nobody = Request::Regions { pid: u32::MAX };
     assert_eq!(read("regions 4294967296"), nobody);
+    assert_eq!(read("where 4294967296"), Request::Where { pid: u32::MAX });
+    bad("where 01234");
+    bad("where a");
+    assert_eq!(read("where 1234"), Request::Where { pid: 1234 });
     assert_eq!(read("regions 18446744073709551616"), nobody);
     assert_eq!(read(&format!("regions {}", "9".repeat(4000))), nobody);
     assert_eq!(
@@ -413,13 +419,14 @@ impl Numbers {
 }
 
 /// Words that are operations, and some that are not.
-const WORDS: [&str; 12] = [
+const WORDS: [&str; 13] = [
     "info",
     "clients",
     "book",
     "skip",
     "unskip",
     "procs",
+    "where",
     "regions",
     "read",
     "read_many",
@@ -473,10 +480,10 @@ const COUNTS: [&str; 6] = ["0", "1", "2", "3", "64", "65"];
 /// A request with the right number of arguments. Most of the arguments are of the kind
 /// that belongs in their place, and now and then one is anything of the long list.
 fn well_formed(numbers: &mut Numbers) -> String {
-    let operation = numbers.pick(&WORDS[..9]);
+    let operation = numbers.pick(&WORDS[..10]);
     let kinds: Vec<&[&str]> = match operation {
         "skip" | "unskip" => vec![&LENGTHS],
-        "regions" => vec![&PIDS],
+        "where" | "regions" => vec![&PIDS],
         "read" => vec![&PIDS, &ADDRESSES, &LENGTHS],
         "read_many" => {
             let mut kinds: Vec<&[&str]> = vec![&PIDS, &COUNTS];

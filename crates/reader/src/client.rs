@@ -95,6 +95,8 @@ pub struct ClientLooks {
     /// The numbers in the header of the program image. They never change.
     header: Option<(u32, u32)>,
     build: Option<&'static str>,
+    /// Where the last look found the record.
+    record: Option<u64>,
     state: State,
     next: Option<u64>,
     /// The character that the last look showed. The items are this one's.
@@ -114,6 +116,7 @@ impl ClientLooks {
             way,
             header: None,
             build: None,
+            record: None,
             state: State::Unreadable,
             next: None,
             uid: None,
@@ -133,6 +136,11 @@ impl ClientLooks {
     /// The name of its build, when that is known.
     pub fn build(&self) -> Option<&'static str> {
         self.build
+    }
+
+    /// Where the own character's record lies, if the last look found it.
+    pub fn record(&self) -> Option<u64> {
+        self.record
     }
 
     /// The id of the character in it, while one is read.
@@ -164,6 +172,7 @@ impl ClientLooks {
     /// read anew.
     pub fn rest(&mut self) {
         self.forget();
+        self.record = None;
         self.next = None;
         self.state = State::Unreadable;
     }
@@ -195,6 +204,7 @@ impl ClientLooks {
         if self.way == Way::Ordinary && self.header.is_none() {
             self.header = image_header(source);
         }
+        self.record = None;
         let located = match find(source, self.header, self.way) {
             Place::Record(located) => located,
             Place::NotYet(build) => {
@@ -211,6 +221,7 @@ impl ClientLooks {
             }
         };
         self.build = Some(located.build.name);
+        self.record = Some(located.base);
         if let Some(stopped) = self.stopped {
             match read_id(source, &located) {
                 Some(uid) if uid != stopped && uid >= ID_LEAST => self.stopped = None,

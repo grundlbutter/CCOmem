@@ -47,6 +47,11 @@ pub enum Request {
     },
     /// `procs`: the caller's game clients, for the raw pipe.
     Procs,
+    /// `where <pid>`: what the reader already found in a game client's memory.
+    Where {
+        /// The process id of the game client.
+        pid: u32,
+    },
     /// `regions <pid>`: the memory regions of a game client.
     Regions {
         /// The process id of the game client.
@@ -121,6 +126,7 @@ pub fn parse(bytes: &[u8]) -> Result<Request, BadRequest> {
         (b"procs", []) => Ok(Request::Procs),
         (b"skip", [uid]) => Ok(Request::Skip { uid: uid_of(uid)? }),
         (b"unskip", [uid]) => Ok(Request::Unskip { uid: uid_of(uid)? }),
+        (b"where", [pid]) => Ok(Request::Where { pid: pid_of(pid)? }),
         (b"regions", [pid]) => Ok(Request::Regions { pid: pid_of(pid)? }),
         (b"read", [pid, addr, len]) => {
             let pid = pid_of(pid)?;
@@ -141,8 +147,8 @@ pub fn parse(bytes: &[u8]) -> Result<Request, BadRequest> {
             Ok(Request::ReadMany { pid, ranges })
         }
         (
-            b"info" | b"clients" | b"book" | b"procs" | b"skip" | b"unskip" | b"regions" | b"read"
-            | b"read_many",
+            b"info" | b"clients" | b"book" | b"procs" | b"skip" | b"unskip" | b"where" | b"regions"
+            | b"read" | b"read_many",
             _,
         ) => Err(bad("the operation has another number of arguments")),
         _ => Err(BadRequest {

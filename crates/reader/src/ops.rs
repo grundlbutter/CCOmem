@@ -66,6 +66,7 @@ impl Handler for DataPipe<'_> {
             Request::Skip { uid } => self.0.set_skip(&user, *uid, true),
             Request::Unskip { uid } => self.0.set_skip(&user, *uid, false),
             Request::Procs
+            | Request::Where { .. }
             | Request::Regions { .. }
             | Request::Read { .. }
             | Request::ReadMany { .. } => unknown(),
@@ -93,6 +94,7 @@ impl Handler for RawPipe<'_> {
         };
         match request {
             Request::Procs => self.0.procs(caller),
+            Request::Where { pid } => with(pid, &places),
             Request::Regions { pid } => with(pid, &|client| regions(client, &self.0.stop)),
             Request::Read { pid, addr, len } => with(pid, &|client| read(client, *addr, *len)),
             Request::ReadMany { pid, ranges } => with(pid, &|client| read_many(client, ranges)),
@@ -215,6 +217,26 @@ impl Reader {
     fn builds(&self) -> Json {
         Json::object([("serial", Json::from(self.books.serial()))])
     }
+}
+
+/// Where the last look at a client found the own character's record and the receive buffer.
+/// This reads nothing.
+fn places(client: &Client) -> Answer {
+    if !client.process().alive() {
+        return failed(ReadError::Gone);
+    }
+    let shown = client.shown();
+    let hex = |address: u64| Json::from(format!("{address:x}"));
+    let ring = shown.and_then(|shown| shown.ring);
+    ok([
+        ("build", Json::from(client.build())),
+        (
+            "hero",
+            Json::from(shown.and_then(|shown| shown.hero).map(hex)),
+        ),
+        ("ring", Json::from(ring.map(|(start, _)| hex(start)))),
+        ("ring_size", Json::from(ring.map(|(_, size)| size))),
+    ])
 }
 
 /// The regions of a client. Its answer is written while Windows is asked, and the walk ends

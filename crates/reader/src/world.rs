@@ -187,20 +187,37 @@ struct Refused {
     error: OpenError,
 }
 
+/// The connections that programs hold open, and when the last one ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Visits {
+    /// How many are open.
+    pub open: usize,
+    /// When one ended last. `None` when none has yet.
+    pub left: Option<Instant>,
+}
+
+impl Visits {
+    fn came(&mut self) {
+        self.open += 1;
+    }
+
+    fn left(&mut self, now: Instant) {
+        self.open = self.open.saturating_sub(1);
+        self.left = Some(now);
+    }
+}
+
 /// The programs of one user in one session that ask for their game clients.
 #[derive(Default)]
 struct Asking {
-    /// How many connections they have open.
-    open: usize,
-    /// When the last connection ended that was open.
-    left: Option<Instant>,
+    visits: Visits,
 }
 
 impl Asking {
     /// Whether their clients may be read: somebody asks, or did until a moment ago.
-    fn lasts(&self, now: Instant) -> bool {
-        let kept = |left: Instant| now.saturating_duration_since(left) < KEPT;
-        self.open > 0 || self.left.is_some_and(kept)
+    fn lasts(&self, now: Instant, kept: Duration) -> bool {
+        let recent = |left: Instant| now.saturating_duration_since(left) < kept;
+        self.visits.open > 0 || self.visits.left.is_some_and(recent)
     }
 }
 
@@ -249,10 +266,19 @@ impl Table {
 /// The table of game clients.
 pub struct World {
     way: Way,
-    /// `None` when only one process is ever read. Then no list is asked for.
-    source: Option<(List, Open)>,
+    list: List,
+    open: Open,
+    /// How long clients stay open after the last program has left.
+    kept: Duration,
+    /// Whose client was open from the start, and since when. It stays open as if a program
+    /// had just left, but it is not read before one comes.
+    start: Option<(Owner, Instant)>,
     table: Mutex<Table>,
     asking: Mutex<BTreeMap<Owner, Asking>>,
+    /// All connections, whoever holds them.
+    visits: Mutex<Visits>,
+    /// Set when somebody came whose clients may have to be opened.
+    awaited: AtomicBool,
     /// By process id. Held for the whole of a tick, so that there is one at a time. The table
     /// itself is held only for moments: no caller waits while a client is being opened.
     refused: Mutex<BTreeMap<u32, Refused>>,
@@ -280,27 +306,52 @@ impl World {
         list: impl Fn() -> Result<Vec<Found>> + Send + Sync + 'static,
         open: impl Fn(u32) -> std::result::Result<GameProcess, OpenError> + Send + Sync + 'static,
     ) -> World {
-        World::from_source(way, Some((Box::new(list), Box::new(open))))
-    }
-
-    /// A table of this one client, a stand-in for the game. It is open already, and stays
-    /// open. No other process is ever looked for or opened. It is read under the same rule as
-    /// all others: while somebody asks.
-    pub fn only(process: GameProcess) -> Result<World> {
-        let world = World::from_source(Way::StandIn, None);
-        world.add(Client::new(process, world.next_number())?);
-        Ok(world)
-    }
-
-    fn from_source(way: Way, source: Option<(List, Open)>) -> World {
         World {
             way,
-            source,
+            list: Box::new(list),
+            open: Box::new(open),
+            kept: KEPT,
+            start: None,
             table: Mutex::default(),
             asking: Mutex::default(),
+            visits: Mutex::default(),
+            awaited: AtomicBool::new(false),
             refused: Mutex::default(),
             numbers: AtomicU32::new(0),
         }
+    }
+
+    /// A table of this one client, a stand-in for the game. No other process is ever opened.
+    /// It is open already, and from then on it is opened, read and closed under the same rule
+    /// as all others: while somebody asks.
+    pub fn only(process: GameProcess) -> Result<World> {
+        World::only_for(process, KEPT)
+    }
+
+    /// The same, but the client is closed when the last program has left for as long as `kept`
+    /// says. There is no such choice for the table of all game clients.
+    pub fn only_for(process: GameProcess, kept: Duration) -> Result<World> {
+        let (pid, created) = (process.pid(), process.created()?);
+        let list = move || {
+            let mut found = clients()?;
+            found.retain(|client| client.pid == pid);
+            Ok(found)
+        };
+        // Once it was closed, another process may get its id.
+        let open = move |pid| {
+            let process = GameProcess::open(pid)?;
+            match process.created() {
+                Ok(time) if time == created => Ok(process),
+                Ok(_) => Err(OpenError::Gone),
+                Err(error) => Err(OpenError::Other(error)),
+            }
+        };
+        let mut world = World::with(Way::StandIn, list, open);
+        world.kept = kept;
+        let client = Client::new(process, world.next_number())?;
+        world.start = Some((client.owner.clone(), Instant::now()));
+        world.add(client);
+        Ok(world)
     }
 
     fn next_number(&self) -> u32 {
@@ -314,30 +365,54 @@ impl World {
 
     /// A program of this user, in this session, has opened a connection.
     pub fn came(&self, caller: &Caller) {
+        lock(&self.visits).came();
         let mut asking = lock(&self.asking);
-        asking.entry(owner_of(caller)).or_default().open += 1;
+        let theirs = asking.entry(owner_of(caller)).or_insert_with(|| {
+            self.awaited.store(true, Ordering::Relaxed);
+            Asking::default()
+        });
+        theirs.visits.came();
     }
 
     /// A connection of theirs has ended.
     pub fn left(&self, caller: &Caller, now: Instant) {
+        lock(&self.visits).left(now);
         if let Some(asking) = lock(&self.asking).get_mut(&owner_of(caller)) {
-            asking.open = asking.open.saturating_sub(1);
-            asking.left = Some(now);
+            asking.visits.left(now);
         }
+    }
+
+    /// The connections of all programs.
+    pub fn visits(&self) -> Visits {
+        *lock(&self.visits)
+    }
+
+    /// Whether somebody came, since the last tick, whose clients nobody had asked for. Their
+    /// clients should not wait for the next tick.
+    pub fn is_awaited(&self) -> bool {
+        self.awaited.load(Ordering::Relaxed)
     }
 
     /// Whether this client may be read now: somebody asks for it, or did until a moment ago.
     pub fn is_asked_for(&self, client: &Client, now: Instant) -> bool {
         let asking = lock(&self.asking);
-        asking.get(&client.owner).is_some_and(|one| one.lasts(now))
+        asking
+            .get(&client.owner)
+            .is_some_and(|one| one.lasts(now, self.kept))
     }
 
     /// Whose clients stay open now, and for each whether new ones are opened as well.
     fn asked(&self, now: Instant) -> BTreeMap<Owner, bool> {
         let mut asking = lock(&self.asking);
-        asking.retain(|_, one| one.lasts(now));
-        let row = |(owner, one): (&Owner, &Asking)| (owner.clone(), one.open > 0);
-        asking.iter().map(row).collect()
+        asking.retain(|_, one| one.lasts(now, self.kept));
+        let row = |(owner, one): (&Owner, &Asking)| (owner.clone(), one.visits.open > 0);
+        let mut asked: BTreeMap<Owner, bool> = asking.iter().map(row).collect();
+        if let Some((owner, since)) = &self.start {
+            if now.saturating_duration_since(*since) < self.kept {
+                asked.entry(owner.clone()).or_insert(false);
+            }
+        }
+        asked
     }
 
     /// Brings the table up to date. `now` decides whether a client that could not be
@@ -347,16 +422,13 @@ impl World {
     /// dropped all the same, and the others stay.
     pub fn tick(&self, now: Instant) -> Result<()> {
         let mut refused = lock(&self.refused);
+        self.awaited.store(false, Ordering::Relaxed);
         let asked = self.asked(now);
-        let Some((list, open)) = &self.source else {
-            lock(&self.table).keep(|client| client.process.alive());
-            return Ok(());
-        };
         // Windows gives a process id to no other process while a handle to the first one is
         // open, and each client in the table holds one. So a client that still runs is the
         // one that was opened, and never another that got its number.
         let stays = |client: &Client| client.process.alive() && asked.contains_key(&client.owner);
-        let found = match list() {
+        let found = match (self.list)() {
             Ok(found) => found,
             Err(error) => {
                 lock(&self.table).keep(stays);
@@ -393,7 +465,7 @@ impl World {
             if asked.get(&owner) != Some(&true) || is_open || opened >= MAX_CLIENTS || wait {
                 continue;
             }
-            let client = open(pid).and_then(|process| {
+            let client = (self.open)(pid).and_then(|process| {
                 Client::new(process, self.next_number()).map_err(OpenError::Other)
             });
             match client {

@@ -1,11 +1,13 @@
-//! The way the reader runs for real: as a service that Windows started.
+//! The two ways the reader runs for real: as a service that Windows started, and as a program
+//! that a person started with administrator rights. Both run only from the folder that the
+//! reader is installed in, and serve the pipes that other programs know.
 
-use crate::run::{run, Setup};
+use crate::run::{run, Ends, RunError, Setup};
 use crate::say;
 use crate::world::World;
 use ccomem_win_read::{
-    is_local_system, machine_number, program_data, program_files, run_as_service, Owner, Service,
-    NOT_STARTED_AS_A_SERVICE,
+    is_administrators_folder, is_elevated, is_local_system, machine_number, program_data,
+    program_files, run_as_service, Owner, PipeError, Service, StopFlag, NOT_STARTED_AS_A_SERVICE,
 };
 use std::path::{Path, PathBuf};
 
@@ -31,11 +33,16 @@ const FAILED: u32 = 1;
 /// The exit status when Windows did not start the program as a service.
 const NOT_A_SERVICE: u32 = 2;
 
-/// The exit status when the service refuses to run.
+/// The exit status when the reader refuses to run.
 const REFUSED: u32 = 3;
 
-/// Runs as the service, and gives back the program's exit status.
-pub fn start() -> u32 {
+/// The exit status when another reader runs already.
+const TAKEN: u32 = 4;
+
+/// Runs as the service, and gives back the program's exit status. With `on_demand` it ends by
+/// itself when nobody asks it.
+pub fn start(on_demand: bool) -> u32 {
+    let body = if on_demand { on_demand_body } else { body };
     match run_as_service(NAME, body) {
         Ok(status) => status,
         Err(error) => {
@@ -51,24 +58,32 @@ pub fn start() -> u32 {
 
 /// What the service does from its start to its end.
 fn body(service: &Service) -> u32 {
-    let Some(folder) = own_data_folder() else {
-        say("the reader runs only as the system, and only from its folder in Program Files");
-        return REFUSED;
-    };
-    let setup = Setup {
-        world: World::new(),
-        folder,
-        data_pipe: DATA_PIPE.to_string(),
-        raw_pipe: raw_is_on().then(|| RAW_PIPE.to_string()),
-        owner: Owner::Administrators,
-    };
+    serve_as(service, None)
+}
+
+/// The same for the service that a person starts when they need it.
+fn on_demand_body(service: &Service) -> u32 {
+    serve_as(service, Some(Ends::ON_DEMAND))
+}
+
+fn serve_as(service: &Service, ends: Option<Ends>) -> u32 {
     // If Windows does not take the report that the service has started, it sees that for
     // itself, and stops the service.
     let ready = || {
         let _ = service.running();
     };
-    match run(setup, service.stop_flag(), ready) {
-        Ok(()) => 0,
+    let is_system = is_local_system() == Ok(true);
+    serve_for_real(is_system, ends, service.stop_flag(), ready)
+}
+
+/// Runs without a service, for as long as somebody asks, and gives back the program's exit
+/// status.
+pub fn prompt() -> u32 {
+    match StopFlag::new() {
+        Ok(stop) => {
+            let is_administrator = is_elevated() == Ok(true);
+            serve_for_real(is_administrator, Some(Ends::ON_DEMAND), &stop, || ())
+        }
         Err(error) => {
             say(&error.to_string());
             FAILED
@@ -76,16 +91,82 @@ fn body(service: &Service) -> u32 {
     }
 }
 
-/// The reader's data folder, if the reader may run at all: as the system, and from the
-/// folder it is installed in. An ordinary program can change nothing there. A question that
-/// Windows does not answer counts as a no.
+/// Serves the pipes under the names that other programs know. `has_rights` says whether the
+/// program has the rights that its way of running takes.
+fn serve_for_real(
+    has_rights: bool,
+    ends: Option<Ends>,
+    stop: &StopFlag,
+    ready: impl FnOnce(),
+) -> u32 {
+    let folder = match own_data_folder(has_rights) {
+        Ok(folder) => folder,
+        Err(line) => {
+            say(line);
+            return REFUSED;
+        }
+    };
+    let setup = Setup {
+        world: World::new(),
+        folder,
+        data_pipe: DATA_PIPE.to_string(),
+        raw_pipe: raw_is_on().then(|| RAW_PIPE.to_string()),
+        owner: Owner::Administrators,
+        ends,
+    };
+    match run(setup, stop, ready) {
+        Ok(()) => 0,
+        Err(error) => {
+            say(&error.to_string());
+            status_of(&error)
+        }
+    }
+}
+
+/// The exit status for a reader that could not run, or not go on.
+fn status_of(error: &RunError) -> u32 {
+    match error {
+        RunError::Pipe(PipeError::NameTaken) => TAKEN,
+        _ => FAILED,
+    }
+}
+
+/// What is said to a reader without the rights, or one that is not where it belongs.
+const NOT_HERE: &str = "the reader runs only as the system or with administrator rights, \
+                        and only from its folder in Program Files";
+
+/// What is said when the data folder is not to be trusted.
+const NOT_OURS: &str = "the reader's data folder is missing, is a link, \
+                        or does not belong to administrators";
+
+/// The reader's data folder, if the reader may run at all: with the rights that it takes, and
+/// from the folder it is installed in. An ordinary program can change nothing there. A
+/// question that Windows does not answer counts as a no.
 ///
-/// The step that installs the program makes the data folder, for administrators and the
-/// system only, and has to refuse one that is there already. This does not check it again.
-fn own_data_folder() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?;
-    let may_run = is_local_system().ok()? && is_installed(&program, &program_files().ok()?);
-    may_run.then_some(data_folder(&program_data().ok()?))
+/// Any user can make a folder where the data folder belongs, before the program is installed.
+/// So it is used only when it is a real folder that belongs to administrators or the system,
+/// and so is the folder it lies in, whose owner could put another one in its place.
+fn own_data_folder(has_rights: bool) -> Result<PathBuf, &'static str> {
+    let installed = || {
+        let program = std::env::current_exe().ok()?;
+        Some(is_installed(&program, &program_files().ok()?))
+    };
+    if !has_rights || installed() != Some(true) {
+        return Err(NOT_HERE);
+    }
+    let folder = data_folder(&program_data().map_err(|_| NOT_OURS)?);
+    if is_trusted(&folder) {
+        Ok(folder)
+    } else {
+        Err(NOT_OURS)
+    }
+}
+
+/// Whether this folder and the one it lies in are real folders of administrators or the
+/// system.
+fn is_trusted(folder: &Path) -> bool {
+    let ours = |folder: &Path| is_administrators_folder(folder) == Ok(true);
+    folder.parent().is_some_and(ours) && ours(folder)
 }
 
 /// Whether a program file lies in the folder CCOmem directly inside the program files
@@ -144,7 +225,36 @@ mod tests {
 
     #[test]
     fn a_test_may_not_run_as_the_reader() {
-        assert_eq!(own_data_folder(), None);
+        for has_rights in [false, true] {
+            assert_eq!(own_data_folder(has_rights), Err(NOT_HERE));
+        }
+    }
+
+    #[test]
+    fn a_data_folder_belongs_to_the_pc() {
+        // The system has a folder of its own in this one, on every PC.
+        let machine = program_data().unwrap();
+        assert!(is_trusted(&machine.join("Microsoft")));
+        // A link of the system, one that is not there, and one that anybody may make.
+        assert!(!is_trusted(&machine.join("Application Data")));
+        assert!(!is_trusted(&machine.join("no such folder")));
+        assert!(!is_trusted(&machine.join("no such folder").join("reader")));
+        if is_elevated() == Ok(false) {
+            let own = std::env::temp_dir();
+            let own = own.join(format!("ccomem-data-test-{}", std::process::id()));
+            std::fs::create_dir_all(own.join("reader")).unwrap();
+            let trusted = is_trusted(&own.join("reader"));
+            std::fs::remove_dir_all(&own).unwrap();
+            assert!(!trusted);
+        }
+    }
+
+    #[test]
+    fn a_second_reader_has_a_status_of_its_own() {
+        assert_eq!(status_of(&RunError::Pipe(PipeError::NameTaken)), 4);
+        assert_eq!(status_of(&RunError::Pipe(PipeError::OwnerRefused)), 1);
+        let missing = std::io::ErrorKind::NotFound.into();
+        assert_eq!(status_of(&RunError::Folder(missing)), 1);
     }
 
     #[test]
