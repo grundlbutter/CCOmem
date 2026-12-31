@@ -19,7 +19,7 @@ use crate::elevated::Step;
 use crate::machine::Outcome;
 use crate::names::{
     sign_in_command, FolderPath, APP_FILE, HOME_ASSISTANT_WORDS, LINK_WORD, QUIET_APP_FILE,
-    RUN_WORD, START_KEY, UNLINK_WORD,
+    RUN_WORD, START_KEY, STOP_WORD, UNLINK_WORD,
 };
 use crate::sentences as say;
 use crate::status::Status;
@@ -30,6 +30,9 @@ pub const USUAL_SITE: &str = "cco.ccoverwatch.com";
 
 /// The key of the settings under which a person's own site is kept.
 const SITE_KEY: &str = "site";
+
+/// The longest wait for a running CCOmem to end.
+pub const LONGEST_STOP: Duration = Duration::from_secs(30);
 
 /// The longest wait for the unlinking of this PC before a removal goes on.
 pub const LONGEST_UNLINK: Duration = Duration::from_secs(30);
@@ -158,6 +161,20 @@ impl Ports<'_> {
         let code = self.rights.ask_windows(step.words())?;
         Ok(Status::from_code(code).unwrap_or(Status::NotStarted))
     }
+
+    /// Ends the app that runs for this Windows account, so that its files are not in use.
+    /// Gives whether the app says that none is running now. When this process has
+    /// administrator rights nothing is done: the app must not run with them.
+    fn stop_app(&mut self) -> bool {
+        !self.rights.is_elevated() && ends_well(self.starter, STOP_WORD, LONGEST_STOP)
+    }
+
+    /// Starts the app without a window, and does not wait for it. Gives whether it started.
+    fn start_app(&mut self) -> bool {
+        self.starter
+            .start(QUIET_APP_FILE, &[RUN_WORD], Window::Detached)
+            .is_ok()
+    }
 }
 
 /// The host name of the site that this Windows account sends to: the one in the person's
@@ -233,8 +250,19 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         (true, Start::Ask) => Choice::StartWhenAsked,
     };
 
+    // An app of an earlier install that starts with Windows is ended, and started again when
+    // nothing comes of this install.
+    let started_with_windows =
+        ports.store.get(START_KEY) == Some(Choice::StartWithWindows.start().into());
+    let start_again = ports.stop_app() && started_with_windows;
+
     // The part with administrator rights.
-    let status = match ports.with_rights(Step::Install(choice.service())) {
+    let answer = ports.with_rights(Step::Install(choice.service()));
+    if start_again && !matches!(answer, Ok(Status::Done | Status::NoEntry)) {
+        // It was not asked for, so a failure is not worth a window.
+        ports.start_app();
+    }
+    let status = match answer {
         Ok(status) => status,
         Err(ElevateError::Declined) => {
             ports.tell(say::NOTHING_INSTALLED, "");
@@ -249,7 +277,14 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         }
     };
     if !matches!(status, Status::Done | Status::NoEntry) {
-        ports.tell(status.sentence(), "");
+        let programs_are_there =
+            matches!(status, Status::DataFolder | Status::ServiceNotRegistered);
+        let text = if programs_are_there {
+            say::PROGRAMS_ARE_THERE
+        } else {
+            ""
+        };
+        ports.tell(status.sentence(), text);
         return status;
     }
 
@@ -271,6 +306,20 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         });
     }
 
+    // The app talks to a site, and nothing that does may have administrator rights. A
+    // program that this process starts would have them too.
+    if ports.rights.is_elevated() {
+        said.push(say::APP_NOT_STARTED_WITH_RIGHTS);
+        if chosen.home_assistant {
+            said.push(say::HOME_ASSISTANT_YOURSELF);
+        }
+        if with_windows {
+            said.push(say::STARTS_AT_NEXT_SIGN_IN);
+        }
+        ports.tell(say::INSTALLED, &said.join("\n\n"));
+        return status;
+    }
+
     let link = ports.windows.message(&Message {
         title: say::WINDOW_TITLE,
         main: say::INSTALLED,
@@ -289,10 +338,7 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         }
     }
     if with_windows {
-        all_started &= ports
-            .starter
-            .start(QUIET_APP_FILE, &[RUN_WORD], Window::Detached)
-            .is_ok();
+        all_started &= ports.start_app();
     }
     if !all_started {
         ports.tell(say::APP_NOT_STARTED, "");
@@ -340,23 +386,32 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     if !ports.windows.can_show() {
         return Status::NoDesktop;
     }
+    // Unlinking is the app's work, and the person's own folder is one where any program of
+    // theirs can put things. Neither is for a process with administrator rights.
+    let elevated = ports.rights.is_elevated();
+    let with_rights = [say::WHAT_IS_REMOVED, say::NO_UNLINK_WITH_RIGHTS].join("\n\n");
     let asked = ports.windows.message(&Message {
         title: say::WINDOW_TITLE,
         main: say::REMOVE_QUESTION,
-        text: say::WHAT_IS_REMOVED,
+        text: if elevated {
+            &with_rights
+        } else {
+            say::WHAT_IS_REMOVED
+        },
         yes: say::REMOVE_BUTTON,
         no: Some(say::CANCEL_BUTTON),
-        box_text: Some(say::ALSO_UNLINK_BOX),
+        box_text: (!elevated).then_some(say::ALSO_UNLINK_BOX),
         default: DefaultButton::No,
     });
     let own_files_too = match asked {
-        Ok(answer) if answer.yes => answer.box_ticked,
+        Ok(answer) if answer.yes => answer.box_ticked && !elevated,
         Ok(_) => return Status::Cancelled,
         Err(_) => return Status::NoDesktop,
     };
 
     // As the person, while the programs are still there.
-    let unlinked = own_files_too && unlink(ports.starter);
+    let stopped = ports.stop_app();
+    let unlinked = own_files_too && ends_well(ports.starter, UNLINK_WORD, LONGEST_UNLINK);
     let no_entry = ports.sign_in.set(None).is_ok();
     let mut said = Vec::new();
     if own_files_too && !unlinked {
@@ -368,7 +423,12 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
 
     let (main, status) = match ports.with_rights(Step::Uninstall) {
         Ok(status @ (Status::Done | Status::NotAllRemoved)) => {
-            return after_the_removal(ports, status, own_files_too, said);
+            let own_files = match (own_files_too, unlinked) {
+                (false, _) => OwnFiles::NotAskedFor,
+                (true, false) => OwnFiles::StillLinked,
+                (true, true) => OwnFiles::Go,
+            };
+            return after_the_removal(ports, status, own_files, said);
         }
         Ok(status) => (status.sentence().to_string(), status),
         // "Nothing was changed" would not be true any more.
@@ -383,6 +443,9 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     if unlinked {
         said.push(say::ALREADY_UNLINKED);
     }
+    if stopped {
+        said.push(say::NOT_RUNNING_NOW);
+    }
     if no_entry {
         said.push(say::NO_LONGER_AT_SIGN_IN);
     }
@@ -390,29 +453,46 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     status
 }
 
+/// What becomes of the person's own files in a removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnFiles {
+    /// The box was not ticked: they stay.
+    NotAskedFor,
+    /// This PC could not be unlinked. The key is still there, and only the files say which
+    /// one it is, so they stay.
+    StillLinked,
+    /// They are removed.
+    Go,
+}
+
 /// The end of a removal whose part with administrator rights was done, whether that part
 /// could remove everything or not.
 fn after_the_removal(
     ports: &mut Ports<'_>,
     status: Status,
-    own_files_too: bool,
+    own_files: OwnFiles,
     failed: Vec<&'static str>,
 ) -> Status {
     let mut said = vec![say::WHAT_STAYS];
-    if !own_files_too {
+    if own_files == OwnFiles::NotAskedFor {
         said.push(say::OWN_FILES_STAY);
     }
-    if status == Status::Done && ports.from_install_folder {
+    if ports.from_install_folder {
         said.push(say::SETUP_FILE_GOES_LATER);
+    }
+    if status == Status::NotAllRemoved {
+        said.push(say::IN_USE_GOES_LATER);
     }
     let sign_in_left = failed.contains(&say::SIGN_IN_NOT_REMOVED);
     said.extend(failed);
-    let own_files_left = own_files_too && !ports.own_folder.remove();
-    if own_files_left {
-        said.push(say::OWN_FILES_NOT_REMOVED);
-    }
+    let own_files_left = match own_files {
+        OwnFiles::NotAskedFor => None,
+        OwnFiles::StillLinked => Some(say::OWN_FILES_AND_KEY_LEFT),
+        OwnFiles::Go => (!ports.own_folder.remove()).then_some(say::OWN_FILES_NOT_REMOVED),
+    };
+    said.extend(own_files_left);
 
-    let (main, status) = if status == Status::Done && !own_files_left && !sign_in_left {
+    let (main, status) = if status == Status::Done && own_files_left.is_none() && !sign_in_left {
         (say::REMOVED, Status::Done)
     } else {
         let status = Status::NotAllRemoved;
@@ -422,14 +502,10 @@ fn after_the_removal(
     status
 }
 
-/// Ends the link of this PC, without a window. Gives whether the app says that it is done.
-fn unlink(starter: &mut dyn Starter) -> bool {
-    let ended = starter.run(
-        APP_FILE,
-        &[UNLINK_WORD],
-        Window::Hidden,
-        Some(LONGEST_UNLINK),
-    );
+/// Runs the app with one word and without a window. Gives whether the app says, within the
+/// limit, that it is done.
+fn ends_well(starter: &mut dyn Starter, word: &str, limit: Duration) -> bool {
+    let ended = starter.run(APP_FILE, &[word], Window::Hidden, Some(limit));
     matches!(ended, Ok(Some(0)))
 }
 

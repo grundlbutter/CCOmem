@@ -109,6 +109,26 @@ pub const SIGN_IN_NOT_REMOVED: &str =
 pub const APP_NOT_STARTED: &str =
     "CCOmem is installed, but it could not be started now. You can start it yourself.";
 
+/// Added in the last window of an install when setup itself has administrator rights. The
+/// app talks to a site and must not have them, so setup does not start it then.
+pub const APP_NOT_STARTED_WITH_RIGHTS: &str =
+    "Setup was started with administrator rights. CCOmem must not run with them, so setup does \
+     not start it. To link this PC, open an ordinary console window and start ccomem.exe from \
+     the program folder with the word link.";
+
+/// Added to it for a person who ticked the box for Home Assistant.
+pub const HOME_ASSISTANT_YOURSELF: &str =
+    "To set up Home Assistant, start it there with the words ha setup.";
+
+/// Added to it for a person who chose "Start with Windows".
+pub const STARTS_AT_NEXT_SIGN_IN: &str =
+    "CCOmem starts by itself the next time you sign in to Windows.";
+
+/// Added to the sentence of a step that ended after the programs were put in place.
+pub const PROGRAMS_ARE_THERE: &str =
+    "CCOmem's programs are in the program folder already. Start setup again to finish. To \
+     remove them, start setup with the word uninstall.";
+
 // ---- The removal.
 
 /// The question of the window that asks before a removal.
@@ -124,6 +144,12 @@ pub const WHAT_IS_REMOVED: &str =
 pub const ALSO_UNLINK_BOX: &str =
     "Also unlink this PC and remove my own CCOmem files and key (this Windows account only)";
 
+/// Said in the place of the box when setup itself has administrator rights.
+pub const NO_UNLINK_WITH_RIGHTS: &str =
+    "Setup was started with administrator rights, so it does not unlink this PC and leaves \
+     your own CCOmem files alone. If you want them removed as well, cancel, and start setup \
+     without these rights.";
+
 /// The button that removes. Cancel is the default button of that window.
 pub const REMOVE_BUTTON: &str = "Remove";
 
@@ -138,9 +164,18 @@ pub const NOT_UNLINKED: &str =
 pub const ALREADY_UNLINKED: &str =
     "This PC is unlinked already. To send again, you have to link it again.";
 
+/// Added to a removal that ended early, when a running CCOmem was ended before that.
+pub const NOT_RUNNING_NOW: &str = "CCOmem is not running now.";
+
 /// Added to a removal that ended early, when the sign-in entry was removed before that.
 pub const NO_LONGER_AT_SIGN_IN: &str =
     "CCOmem no longer starts when you sign in to Windows. To change that, run setup again.";
+
+/// Said when the box was ticked and this PC could not be unlinked: the files say which key
+/// is CCOmem's, so they stay with it.
+pub const OWN_FILES_AND_KEY_LEFT: &str =
+    "So that the key is not lost sight of, your own CCOmem files and the key are still on this \
+     PC. To remove them, install CCOmem again and remove it with the box ticked.";
 
 /// Said when the box was ticked and some of the person's own files could not be removed.
 pub const OWN_FILES_NOT_REMOVED: &str =
@@ -162,6 +197,10 @@ pub const OWN_FILES_STAY: &str =
 /// its own file at once.
 pub const SETUP_FILE_GOES_LATER: &str =
     "The setup program's own file is removed the next time this PC restarts.";
+
+/// Added to it when not everything could be removed at once.
+pub const IN_USE_GOES_LATER: &str =
+    "A CCOmem program that was still running is removed the next time this PC restarts.";
 
 // ---- Raw access.
 
@@ -267,8 +306,8 @@ pub fn plan_make_or_use_folder(folder: &str) -> String {
 
 /// A program of CCOmem may be in the install folder, and may be running.
 pub const PLAN_CHECK_NOTHING_RUNS: &str =
-    "Check that no CCOmem program in that folder is still running. If one is, stop and write \
-     nothing.";
+    "Have the CCOmem that runs for this Windows account end. Then check that no CCOmem \
+     program in that folder is still running. If one is, stop and write nothing.";
 
 /// A program file that is not there.
 pub fn plan_write_file(file: &str) -> String {
@@ -474,7 +513,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 41] = [
+    const OF_THE_WINDOWS: [(&str, &str); 49] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -524,6 +563,25 @@ mod tests {
             APP_NOT_STARTED,
             "CCOmem is installed, but it could not be started now. You can start it yourself.",
         ),
+        (
+            APP_NOT_STARTED_WITH_RIGHTS,
+            "Setup was started with administrator rights. CCOmem must not run with them, so \
+             setup does not start it. To link this PC, open an ordinary console window and \
+             start ccomem.exe from the program folder with the word link.",
+        ),
+        (
+            HOME_ASSISTANT_YOURSELF,
+            "To set up Home Assistant, start it there with the words ha setup.",
+        ),
+        (
+            STARTS_AT_NEXT_SIGN_IN,
+            "CCOmem starts by itself the next time you sign in to Windows.",
+        ),
+        (
+            PROGRAMS_ARE_THERE,
+            "CCOmem's programs are in the program folder already. Start setup again to \
+             finish. To remove them, start setup with the word uninstall.",
+        ),
         (REMOVE_QUESTION, "Remove CCOmem from this PC?"),
         (
             WHAT_IS_REMOVED,
@@ -535,6 +593,12 @@ mod tests {
             ALSO_UNLINK_BOX,
             "Also unlink this PC and remove my own CCOmem files and key (this Windows account \
              only)",
+        ),
+        (
+            NO_UNLINK_WITH_RIGHTS,
+            "Setup was started with administrator rights, so it does not unlink this PC and \
+             leaves your own CCOmem files alone. If you want them removed as well, cancel, \
+             and start setup without these rights.",
         ),
         (REMOVE_BUTTON, "Remove"),
         (NOT_REMOVED, "CCOmem was not removed."),
@@ -551,6 +615,13 @@ mod tests {
             NO_LONGER_AT_SIGN_IN,
             "CCOmem no longer starts when you sign in to Windows. To change that, run setup \
              again.",
+        ),
+        (NOT_RUNNING_NOW, "CCOmem is not running now."),
+        (
+            OWN_FILES_AND_KEY_LEFT,
+            "So that the key is not lost sight of, your own CCOmem files and the key are \
+             still on this PC. To remove them, install CCOmem again and remove it with the \
+             box ticked.",
         ),
         (
             OWN_FILES_NOT_REMOVED,
@@ -569,6 +640,11 @@ mod tests {
         (
             SETUP_FILE_GOES_LATER,
             "The setup program's own file is removed the next time this PC restarts.",
+        ),
+        (
+            IN_USE_GOES_LATER,
+            "A CCOmem program that was still running is removed the next time this PC \
+             restarts.",
         ),
         (RAW_QUESTION, "Switch raw access on?"),
         (
@@ -641,8 +717,9 @@ mod tests {
             ),
             (
                 PLAN_CHECK_NOTHING_RUNS.to_string(),
-                "Check that no CCOmem program in that folder is still running. If one is, stop \
-                 and write nothing.",
+                "Have the CCOmem that runs for this Windows account end. Then check that no \
+                 CCOmem program in that folder is still running. If one is, stop and write \
+                 nothing.",
             ),
             (
                 plan_write_file("X:\\Bravo\\a.exe"),

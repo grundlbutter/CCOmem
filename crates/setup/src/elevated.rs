@@ -83,8 +83,7 @@ fn try_install(
     }
 
     prepare(machine, Place::Install, Status::ProgramFolder)?;
-    let mut size = put_programs(machine, carried)?;
-    size += put_setup(machine)?;
+    let size = put_programs(machine, carried)?;
 
     prepare(machine, Place::Data, Status::DataFolder)?;
     prepare(machine, Place::Reader, Status::DataFolder)?;
@@ -127,38 +126,32 @@ fn is_ours(place: Place, found: Inspected) -> bool {
     }
 }
 
-/// Puts the carried programs into the install folder, and gives their size in bytes. First
-/// all are written beside their places and read back. Only when every one of them is as it
-/// should be is the first one put in its place.
+/// Puts the carried programs into the install folder, with a copy of this setup program
+/// unless it runs from there, and gives their size in bytes. First all are written beside
+/// their places and read back. Only when every one of them is as it should be is the first
+/// one put in its place.
 pub fn put_programs(machine: &mut dyn Machine, carried: &[Carried]) -> Result<u64, Status> {
+    let bad = |_| Status::BadFile;
     for file in carried {
         refuse_in_use(machine, file.name)?;
     }
-    let from_the_folder = machine
-        .runs_from_install_folder()
-        .map_err(|_| Status::BadFile)?;
+    let from_the_folder = machine.runs_from_install_folder().map_err(bad)?;
     if !from_the_folder {
-        // The copy of setup is replaced after the programs, so it is looked at now.
         refuse_in_use(machine, SETUP_FILE)?;
     }
 
-    let files: Vec<(&str, &[u8], [u8; 32])> = carried
+    let setup = machine.own_bytes().map_err(bad)?;
+    let mut files: Vec<New<'_>> = carried
         .iter()
         .map(|file| (file.name, file.bytes, file.sha256))
         .collect();
-    put_files(machine, &files)
-}
-
-/// Copies this setup program into the install folder in the same way, unless it runs from
-/// there. Gives its size in bytes.
-fn put_setup(machine: &mut dyn Machine) -> Result<u64, Status> {
-    let bad = |_| Status::BadFile;
-    let from_the_folder = machine.runs_from_install_folder().map_err(bad)?;
-    let bytes = machine.own_bytes().map_err(bad)?;
-    if from_the_folder {
-        return Ok(bytes.len() as u64);
+    if !from_the_folder {
+        files.push((SETUP_FILE, &setup, sha256(&setup)));
     }
-    put_files(machine, &[(SETUP_FILE, &bytes, sha256(&bytes))])
+    put_files(machine, &files)?;
+
+    let programs: u64 = carried.iter().map(|file| file.bytes.len() as u64).sum();
+    Ok(programs + setup.len() as u64)
 }
 
 /// Ends the install when a file is in use.
@@ -170,32 +163,65 @@ fn refuse_in_use(machine: &mut dyn Machine, file: &str) -> Result<(), Status> {
     }
 }
 
+/// A file to put into the install folder: its name, its bytes, and their SHA-256.
+type New<'a> = (&'a str, &'a [u8], [u8; 32]);
+
 /// Writes files beside their places, reads them back, and puts them in place. When one is
-/// not as it should be, every new file is removed again.
-fn put_files(machine: &mut dyn Machine, files: &[(&str, &[u8], [u8; 32])]) -> Result<u64, Status> {
-    let mut all_put = || -> Outcome<bool> {
-        for (name, bytes, _) in files {
-            machine.remove_new(name)?;
-            machine.write_new(name, bytes)?;
-        }
-        for (name, _, expected) in files {
-            if sha256(&machine.read_new(name)?) != *expected {
-                return Ok(false);
-            }
-        }
+/// not as it should be, or cannot be put in place, every new file is removed again and the
+/// old ones are back.
+fn put_files(machine: &mut dyn Machine, files: &[New<'_>]) -> Result<(), Status> {
+    // Each file that is in its place, and whether there was an old one.
+    let mut placed: Vec<(&str, bool)> = Vec::new();
+    let done = matches!(write_new_files(machine, files), Ok(true))
+        && place_files(machine, files, &mut placed).is_ok();
+    if done {
         for (name, _, _) in files {
-            machine.put_in_place(name)?;
+            // The install stands. An old file that is left is removed by the next one.
+            let _ = machine.remove_old(name);
         }
-        Ok(true)
-    };
-    if matches!(all_put(), Ok(true)) {
-        return Ok(files.iter().map(|(_, bytes, _)| bytes.len() as u64).sum());
+        return Ok(());
+    }
+
+    // Whether this works or not, the install ends with the same status.
+    for (name, had_old) in placed.into_iter().rev() {
+        let _ = machine.put_back(name, had_old);
     }
     for (name, _, _) in files {
-        // Whether this works or not, the install ends with the same status.
         let _ = machine.remove_new(name);
+        let _ = machine.remove_old(name);
     }
     Err(Status::BadFile)
+}
+
+/// Writes every new file and reads it back. Gives whether all are what they should be.
+fn write_new_files(machine: &mut dyn Machine, files: &[New<'_>]) -> Outcome<bool> {
+    for (name, bytes, _) in files {
+        machine.remove_new(name)?;
+        machine.write_new(name, bytes)?;
+    }
+    for (name, _, expected) in files {
+        if sha256(&machine.read_new(name)?) != *expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Keeps a copy of every old file, and then puts each new one in its place.
+fn place_files<'a>(
+    machine: &mut dyn Machine,
+    files: &[New<'a>],
+    placed: &mut Vec<(&'a str, bool)>,
+) -> Outcome<()> {
+    let mut kept = Vec::new();
+    for (name, _, _) in files {
+        kept.push((*name, machine.keep_old(name)?));
+    }
+    for (name, had_old) in kept {
+        machine.put_in_place(name)?;
+        placed.push((name, had_old));
+    }
+    Ok(())
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -255,8 +281,9 @@ fn remove_data(machine: &mut dyn Machine) -> bool {
     }
 }
 
-/// Removes the programs, the copy of setup and the install folder. When setup runs from that
-/// folder, its own file and then the folder go at the next restart.
+/// Removes the programs, the copy of setup and the install folder. A program that is still
+/// in use, which the setup that runs from that folder is itself, is set aside: it and then
+/// the folder go at the next restart.
 fn remove_programs(machine: &mut dyn Machine) -> bool {
     match machine.inspect(Place::Install) {
         Ok(Inspected::Missing) => return true,
@@ -265,26 +292,51 @@ fn remove_programs(machine: &mut dyn Machine) -> bool {
     }
 
     let mut all = true;
-    for file in NAMES {
-        all &= machine.remove_file(file).is_ok();
-    }
+    // Something waits for the restart, and something cannot go even then.
+    let (mut later, mut stuck) = (false, false);
     for file in NAMES.into_iter().chain([SETUP_FILE]) {
-        all &= machine.remove_new(file).is_ok();
+        // One that an earlier removal set aside may still run. It is marked already.
+        later |= machine.remove_aside(file).is_err();
+        stuck |= machine.remove_new(file).is_err();
+        stuck |= machine.remove_old(file).is_err();
     }
-    // Something else in the folder is not setup's to remove. Then the folder stays.
-    let nothing_else = machine.only_setup_is_left().unwrap_or(false);
+    for file in NAMES {
+        if machine.remove_file(file).is_err() {
+            all = false;
+            set_aside(machine, file, &mut later, &mut stuck);
+        }
+    }
     // When nobody knows where setup runs from, the restart is the way that always works.
     if machine.runs_from_install_folder().unwrap_or(true) {
-        all &= machine.setup_goes_at_restart().is_ok();
-        all && nothing_else && machine.install_folder_goes_at_restart().is_ok()
+        set_aside(machine, SETUP_FILE, &mut later, &mut stuck);
+    } else if machine.remove_file(SETUP_FILE).is_err() {
+        all = false;
+        set_aside(machine, SETUP_FILE, &mut later, &mut stuck);
+    }
+
+    // Something else in the folder is not setup's to remove. Then the folder stays.
+    if stuck || !machine.only_setup_is_left().unwrap_or(false) {
+        return false;
+    }
+    let folder = if later {
+        machine.install_folder_goes_at_restart()
     } else {
-        all &= machine.remove_file(SETUP_FILE).is_ok();
-        all && nothing_else && machine.remove_install_folder().is_ok()
+        machine.remove_install_folder()
+    };
+    all && folder.is_ok()
+}
+
+/// Has a file that cannot be removed now go at the next restart.
+fn set_aside(machine: &mut dyn Machine, file: &str, later: &mut bool, stuck: &mut bool) {
+    if machine.set_aside(file).is_ok() {
+        *later = true;
+    } else {
+        *stuck = true;
     }
 }
 
 /// The switch for raw access. The reader reads it when it starts, so a service that runs is
-/// started again.
+/// started again. When that fails, raw access is not left switched on.
 pub fn raw(machine: &mut dyn Machine, on: bool) -> Status {
     let mut switch = || -> Outcome<()> {
         machine.set_raw(on)?;
@@ -294,8 +346,12 @@ pub fn raw(machine: &mut dyn Machine, on: bool) -> Status {
         }
         Ok(())
     };
-    match switch() {
-        Ok(()) => Status::Done,
-        Err(_) => Status::RawNotSwitched,
+    if switch().is_ok() {
+        return Status::Done;
     }
+    if on {
+        // Whether this works or not, the status is the same.
+        let _ = machine.set_raw(false);
+    }
+    Status::RawNotSwitched
 }

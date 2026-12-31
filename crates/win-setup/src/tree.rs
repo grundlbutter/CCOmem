@@ -1,21 +1,26 @@
 //! Removing a folder with all that is in it, without ever going through a link.
 //!
 //! Every folder is opened before anything in it is touched, and only what the opened folder
-//! itself lists is removed. While it is open nobody can put another folder or a link in its
-//! place. Each thing is removed by the handle that it was looked at with, so what is removed
-//! is what was looked at.
+//! itself lists is removed. Each thing in it is then opened by its name in that opened
+//! folder, and never by a path. A path could lead elsewhere by then: a folder that somebody
+//! has emptied can be turned into a link, also while it is open here. Each thing is removed
+//! by the handle that it was looked at with, so what is removed is what was looked at.
 
-use std::ffi::{c_void, OsString};
+use std::ffi::{c_void, OsStr, OsString};
 use std::mem::{offset_of, size_of, size_of_val};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{from_ref, null, null_mut};
 
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    NtOpenFile, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+};
 use windows_sys::Win32::Foundation::{
-    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_INVALID_FUNCTION,
-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
-    INVALID_HANDLE_VALUE,
+    RtlNtStatusToDosError, ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
@@ -26,6 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     SYNCHRONIZE,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::access::attributes;
 use crate::text::wide;
@@ -34,6 +40,9 @@ use crate::{last_error, Result, WinError};
 /// Remove a file even when it is marked as read-only. Windows' name for this flag is too long
 /// for the check of this repository that looks for keys.
 const EVEN_READ_ONLY: u32 = 0x10;
+
+/// What a thing is opened for: to look at it, to list it and to remove it.
+const ACCESS: u32 = DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 /// How far the removal of a tree goes. A tree that is larger is not one that CCOmem made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +84,7 @@ pub fn remove_tree(root: &Path, limits: Limits) -> Result<Removed> {
         seen: 0,
         removed: Removed::default(),
     };
-    work.remove(root, 1)?;
+    work.remove(root, open(root), 1)?;
     Ok(work.removed)
 }
 
@@ -87,10 +96,11 @@ struct Work {
 }
 
 impl Work {
-    /// Removes one thing with all that is in it. `level` is the level of a folder in this
-    /// place. Only a tree past the limits is an error.
-    fn remove(&mut self, path: &Path, level: usize) -> Result<()> {
-        match self.try_to_remove(path, level)? {
+    /// Removes one opened thing with all that is in it. `path` only names it in the answer,
+    /// and `level` is the level of a folder in this place. Only a tree past the limits is an
+    /// error.
+    fn remove(&mut self, path: &Path, opened: Result<OwnedHandle>, level: usize) -> Result<()> {
+        match self.try_to_remove(path, opened, level)? {
             Ok(()) => {}
             Err(error) if matches!(error.code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {}
             Err(_) => self.removed.left.push(path.to_path_buf()),
@@ -100,8 +110,13 @@ impl Work {
 
     /// The same. The outer error is a tree past the limits, and the inner one says that this
     /// one thing could not be removed.
-    fn try_to_remove(&mut self, path: &Path, level: usize) -> Result<Result<()>> {
-        let handle = match open(path) {
+    fn try_to_remove(
+        &mut self,
+        path: &Path,
+        opened: Result<OwnedHandle>,
+        level: usize,
+    ) -> Result<Result<()>> {
+        let handle = match opened {
             Ok(handle) => handle,
             Err(error) => return Ok(Err(error)),
         };
@@ -126,7 +141,8 @@ impl Work {
         };
         self.seen += names.len();
         for name in names {
-            self.remove(&path.join(name), level + 1)?;
+            let opened = open_in(&handle, &name);
+            self.remove(&path.join(name), opened, level + 1)?;
         }
         let removed = remove_opened(&handle);
         self.removed.folders += usize::from(removed.is_ok());
@@ -150,7 +166,7 @@ fn open(path: &Path) -> Result<OwnedHandle> {
     let handle = unsafe {
         CreateFileW(
             path.as_ptr(),
-            DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            ACCESS,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             null(),
             OPEN_EXISTING,
@@ -160,6 +176,55 @@ fn open(path: &Path) -> Result<OwnedHandle> {
     };
     if handle == INVALID_HANDLE_VALUE {
         return Err(last_error("CreateFileW"));
+    }
+    // SAFETY: Windows just gave out this handle and nothing else holds it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// The same for the thing with this name in an opened folder. No path is gone through, so
+/// what has become of the folder's own place meanwhile does not matter.
+fn open_in(folder: &OwnedHandle, name: &OsStr) -> Result<OwnedHandle> {
+    let mut name: Vec<u16> = name.encode_wide().collect();
+    let length = u16::try_from(size_of_val(name.as_slice())).ok();
+    let (Some(length), false) = (length, name.contains(&u16::from(b'\\'))) else {
+        return Err(WinError {
+            call: "a name that is not one of a file",
+            code: ERROR_INVALID_NAME,
+        });
+    };
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: name.as_mut_ptr(),
+    };
+    let what = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: folder.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: 0,
+        SecurityDescriptor: null(),
+        SecurityQualityOfService: null(),
+    };
+    let mut handle = null_mut();
+    let mut about = IO_STATUS_BLOCK::default();
+    // SAFETY: the folder is open. `what` and the name in it are whole and live until after
+    // the call, and `handle` and `about` are places for one value each.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            ACCESS,
+            &what,
+            &mut about,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    };
+    if status < 0 {
+        return Err(WinError {
+            call: "NtOpenFile",
+            // SAFETY: the call takes one number and gives another.
+            code: unsafe { RtlNtStatusToDosError(status) },
+        });
     }
     // SAFETY: Windows just gave out this handle and nothing else holds it.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })

@@ -162,6 +162,9 @@ pub(crate) const RUN_WORD: &str = "run";
 /// The word that the app is started with to link this PC to an account.
 pub(crate) const LINK_WORD: &str = "link";
 
+/// The word that the app is started with to end the one that runs for this account.
+pub(crate) const STOP_WORD: &str = "stop";
+
 /// The word that the app is started with to end that link.
 pub(crate) const UNLINK_WORD: &str = "unlink";
 

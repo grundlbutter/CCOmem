@@ -386,6 +386,12 @@ fn app_started() -> Call {
     Call::Start(file, "run".to_string(), Window::Detached)
 }
 
+/// The app, asked to have the one that runs for this Windows account end.
+fn stop() -> Call {
+    let (file, word) = ("ccomem.exe".to_string(), "stop".to_string());
+    Call::Run(file, word, Window::Hidden, Some(Duration::from_secs(30)))
+}
+
 fn sign_in(command: Option<&str>) -> Call {
     Call::SignIn(command.map(str::to_string))
 }
@@ -436,6 +442,7 @@ fn an_install_that_starts_with_windows() {
         [
             first_notice(SITE),
             Call::Choices(true),
+            stop(),
             ask("elevated install service=auto"),
             kept_answer(false, SITE),
             kept_start("windows"),
@@ -478,6 +485,7 @@ fn an_install_that_starts_when_asked() {
             [
                 first_notice(SITE),
                 Call::Choices(with_service),
+                stop(),
                 ask(&format!("elevated install {service}")),
                 kept_answer(false, SITE),
                 kept_start("ask"),
@@ -512,7 +520,7 @@ fn closing_the_last_window_links_nothing() {
 
         assert_eq!(status, Status::Done);
         assert_eq!(
-            calls[6..],
+            calls[7..],
             [installed(&[say::NOTHING_SENT_YET]), app_started()]
         );
     }
@@ -544,7 +552,7 @@ fn the_box_about_other_players_is_theirs() {
         let (_, calls) = pc.install();
 
         assert_eq!(calls[0], first_notice(SITE));
-        assert_eq!(calls[3], kept_answer(share, SITE));
+        assert_eq!(calls[4], kept_answer(share, SITE));
         let kept = stored_decision(&pc.store).expect("a decision");
         assert_eq!(kept.share, share);
     }
@@ -583,7 +591,7 @@ fn the_notice_names_the_site_in_use() {
         let (_, calls) = pc.install();
 
         assert_eq!(calls[0], first_notice(site), "{kept:?}");
-        assert_eq!(calls[3], kept_answer(false, site), "{kept:?}");
+        assert_eq!(calls[4], kept_answer(false, site), "{kept:?}");
         assert_eq!(pc.store.get("site"), kept, "the site itself stays");
     }
 }
@@ -667,6 +675,7 @@ fn a_no_to_windows_installs_nothing() {
     assert_eq!(
         calls[2..],
         [
+            stop(),
             ask("elevated install service=auto"),
             told("Nothing was installed.", ""),
         ]
@@ -686,7 +695,7 @@ fn a_step_windows_cannot_start_is_said() {
     assert_eq!(status, Status::NotStarted);
     let sentence = "Windows could not start the step with administrator rights. Windows gave \
                     the error number 1155.";
-    assert_eq!(calls[3..], [told(sentence, "")]);
+    assert_eq!(calls[4..], [told(sentence, "")]);
 }
 
 /// Every way the part with administrator rights can end but the two that go on: its
@@ -708,7 +717,13 @@ fn a_failed_step_ends_the_install() {
             let (ended, calls) = pc.install();
 
             assert_eq!(ended, status);
-            assert_eq!(calls[3..], [told(status.sentence(), "")]);
+            // With the rights no app is run, and so none is asked to end.
+            let window = if elevated { 3 } else { 4 };
+            let text = match status {
+                Status::DataFolder | Status::ServiceNotRegistered => say::PROGRAMS_ARE_THERE,
+                _ => "",
+            };
+            assert_eq!(calls[window..], [told(status.sentence(), text)]);
             assert_eq!(pc.store, FakeStore::new());
         }
     }
@@ -721,7 +736,7 @@ fn a_failed_step_ends_the_install() {
         };
         let (ended, calls) = pc.install();
         assert_eq!(ended, Status::NotStarted, "{number}");
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 5);
     }
 }
 
@@ -737,7 +752,7 @@ fn a_missing_entry_goes_on() {
 
     assert_eq!(status, Status::NoEntry);
     assert_eq!(
-        calls[3..],
+        calls[4..],
         [
             kept_answer(false, SITE),
             kept_start("windows"),
@@ -745,6 +760,94 @@ fn a_missing_entry_goes_on() {
             installed(&[say::NOTHING_SENT_YET, Status::NoEntry.sentence()]),
             in_a_console("link"),
             app_started(),
+        ]
+    );
+}
+
+/// An app of an earlier install is ended before its files are replaced. When nothing comes
+/// of the install, one that starts with Windows is started again.
+#[test]
+fn an_app_that_was_ended_is_started_again() {
+    for (kept, stopped, started_again) in [
+        (Some(json!("windows")), Ok(Some(0)), true),
+        (Some(json!("windows")), Ok(None), false),
+        (Some(json!("windows")), Err(failure()), false),
+        (Some(json!("ask")), Ok(Some(0)), false),
+        (None, Ok(Some(0)), false),
+    ] {
+        for says in [Err(ElevateError::Declined), Ok(12)] {
+            let mut pc = Pc {
+                windows_says: says,
+                runs: vec![("stop", stopped)],
+                ..pc()
+            };
+            pc.store
+                .set("start", kept.clone())
+                .expect("the store works");
+
+            let (_, calls) = pc.install();
+
+            assert_eq!(calls[2], stop());
+            assert_eq!(calls.contains(&app_started()), started_again, "{kept:?}");
+        }
+    }
+}
+
+/// The app talks to a site and never runs with administrator rights. So a setup that has
+/// them starts no program at all, touches no file of the person in a removal, and says so.
+#[test]
+fn with_the_rights_no_program_is_started() {
+    for (start, own_sentence) in [
+        (Start::Windows, Some(say::STARTS_AT_NEXT_SIGN_IN)),
+        (Start::Ask, None),
+    ] {
+        let mut pc = Pc {
+            elevated: true,
+            choices: Ok(Some(Choices {
+                start,
+                home_assistant: true,
+            })),
+            ..pc()
+        };
+
+        let (status, calls) = pc.install();
+
+        assert_eq!(status, Status::Done);
+        let mut said = vec![
+            say::NOTHING_SENT_YET,
+            say::APP_NOT_STARTED_WITH_RIGHTS,
+            say::HOME_ASSISTANT_YOURSELF,
+        ];
+        said.extend(own_sentence);
+        let last = told("CCOmem is installed.", &said.join("\n\n"));
+        assert_eq!(calls.last(), Some(&last));
+        assert!(!calls
+            .iter()
+            .any(|call| matches!(call, Call::Run(..) | Call::Start(..))));
+    }
+
+    let mut pc = Pc {
+        elevated: true,
+        ..removing(true)
+    };
+    let (status, calls) = pc.go(Flow::Uninstall);
+    assert_eq!(status, Status::Done);
+    let question = Call::Message(Shown {
+        main: "Remove CCOmem from this PC?".to_string(),
+        text: [say::WHAT_IS_REMOVED, say::NO_UNLINK_WITH_RIGHTS].join("\n\n"),
+        yes: "Remove".to_string(),
+        no: Some("Cancel".to_string()),
+        box_text: None,
+        default: DefaultButton::No,
+    });
+    let said = [say::WHAT_STAYS, say::OWN_FILES_STAY].join("\n\n");
+    assert_eq!(
+        calls,
+        [
+            question,
+            sign_in(None),
+            Call::TakeHere(Step::Uninstall),
+            told("CCOmem is removed from this PC.", &said),
         ]
     );
 }
@@ -790,8 +893,8 @@ fn what_could_not_be_kept_is_said() {
     let (status, calls) = no_store.install();
     assert_eq!(status, Status::Done);
     let window = installed(&[say::NOTHING_SENT_YET, say::CHOICES_NOT_KEPT]);
-    assert_eq!(calls[6], window);
-    assert_eq!(calls[7..], [in_a_console("link"), app_started()]);
+    assert_eq!(calls[7], window);
+    assert_eq!(calls[8..], [in_a_console("link"), app_started()]);
 
     for (start, sentence) in [
         (Start::Windows, say::SIGN_IN_NOT_SET),
@@ -807,7 +910,7 @@ fn what_could_not_be_kept_is_said() {
         };
         let (status, calls) = no_entry.install();
         assert_eq!(status, Status::Done);
-        assert_eq!(calls[6], installed(&[say::NOTHING_SENT_YET, sentence]));
+        assert_eq!(calls[7], installed(&[say::NOTHING_SENT_YET, sentence]));
     }
 }
 
@@ -853,7 +956,7 @@ fn an_app_that_does_not_start_is_said() {
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        let (say, before) = calls[7..].split_last().expect("calls");
+        let (say, before) = calls[8..].split_last().expect("calls");
         assert_eq!(before, last);
         assert_eq!(*say, told(say::APP_NOT_STARTED, ""));
     }
@@ -863,7 +966,7 @@ fn an_app_that_does_not_start_is_said() {
         runs: vec![("link", Ok(Some(1)))],
         ..pc()
     };
-    assert_eq!(pc.install().1[7..], [in_a_console("link"), app_started()]);
+    assert_eq!(pc.install().1[8..], [in_a_console("link"), app_started()]);
 }
 
 // ---- The removal.
@@ -939,6 +1042,7 @@ fn a_removal_without_the_box() {
             calls,
             [
                 remove_question(),
+                stop(),
                 sign_in(None),
                 ask("elevated uninstall"),
                 told("CCOmem is removed from this PC.", &said.join("\n\n")),
@@ -960,6 +1064,7 @@ fn a_removal_with_the_box() {
         calls,
         [
             remove_question(),
+            stop(),
             unlink(),
             sign_in(None),
             ask("elevated uninstall"),
@@ -970,7 +1075,7 @@ fn a_removal_with_the_box() {
 }
 
 /// An unlinking that failed, did not end in time or could not be started is said, and the
-/// removal goes on.
+/// removal goes on. The person's own files stay then: only they say which key is CCOmem's.
 #[test]
 fn an_unlinking_that_failed_is_said() {
     for ended in [Ok(Some(1)), Ok(None), Err(failure())] {
@@ -981,15 +1086,14 @@ fn an_unlinking_that_failed_is_said() {
 
         let (status, calls) = pc.go(Flow::Uninstall);
 
-        assert_eq!(status, Status::Done);
-        let said = [say::WHAT_STAYS, say::NOT_UNLINKED].join("\n\n");
-        assert_eq!(
-            calls[4..],
-            [
-                Call::RemoveOwnFolder,
-                told("CCOmem is removed from this PC.", &said),
-            ]
-        );
+        assert_eq!(status, Status::NotAllRemoved);
+        let said = [
+            say::WHAT_STAYS,
+            say::NOT_UNLINKED,
+            say::OWN_FILES_AND_KEY_LEFT,
+        ];
+        let not_all = "Not everything could be removed.";
+        assert_eq!(calls[5..], [told(not_all, &said.join("\n\n"))]);
     }
 }
 
@@ -1021,17 +1125,23 @@ fn a_no_to_windows_removes_nothing() {
         };
         let (ended, calls) = pc.go(Flow::Uninstall);
         assert_eq!(ended, status);
-        let said = [say::ALREADY_UNLINKED, say::NO_LONGER_AT_SIGN_IN].join("\n\n");
-        assert_eq!(calls[3..], [ask("elevated uninstall"), told(main, &said)]);
+        let said = [
+            say::ALREADY_UNLINKED,
+            say::NOT_RUNNING_NOW,
+            say::NO_LONGER_AT_SIGN_IN,
+        ]
+        .join("\n\n");
+        assert_eq!(calls[4..], [ask("elevated uninstall"), told(main, &said)]);
 
         // Without the box, and with an entry that stayed, that is what is said.
         let mut pc = Pc {
             windows_says: says,
             sign_in_fails: true,
+            runs: vec![("stop", Ok(Some(1)))],
             ..removing(false)
         };
         let (_, calls) = pc.go(Flow::Uninstall);
-        assert_eq!(calls[3..], [told(main, say::SIGN_IN_NOT_REMOVED)]);
+        assert_eq!(calls[4..], [told(main, say::SIGN_IN_NOT_REMOVED)]);
     }
 }
 
@@ -1047,10 +1157,13 @@ fn a_removal_that_left_something() {
     };
     let (status, calls) = left_by_the_step.go(Flow::Uninstall);
     assert_eq!(status, Status::NotAllRemoved);
-    assert_eq!(
-        calls[4..],
-        [Call::RemoveOwnFolder, told(not_all, say::WHAT_STAYS)]
-    );
+    let said = [
+        say::WHAT_STAYS,
+        say::SETUP_FILE_GOES_LATER,
+        say::IN_USE_GOES_LATER,
+    ]
+    .join("\n\n");
+    assert_eq!(calls[5..], [Call::RemoveOwnFolder, told(not_all, &said)]);
 
     let mut own_files_left = Pc {
         own_folder_goes: false,
@@ -1059,7 +1172,7 @@ fn a_removal_that_left_something() {
     let (status, calls) = own_files_left.go(Flow::Uninstall);
     assert_eq!(status, Status::NotAllRemoved);
     let said = [say::WHAT_STAYS, say::OWN_FILES_NOT_REMOVED].join("\n\n");
-    assert_eq!(calls[5], told(not_all, &said));
+    assert_eq!(calls[6], told(not_all, &said));
 
     let mut entry_left = Pc {
         sign_in_fails: true,
@@ -1073,7 +1186,7 @@ fn a_removal_that_left_something() {
         say::SIGN_IN_NOT_REMOVED,
     ]
     .join("\n\n");
-    assert_eq!(calls[3], told(not_all, &said));
+    assert_eq!(calls[4], told(not_all, &said));
 }
 
 // ---- Raw access.

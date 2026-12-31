@@ -145,7 +145,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{joined, quoted, start_program, Window};
-    use crate::system_folder;
+    use crate::files::tests::TestFolder;
+    use crate::{remove_file, replace, system_folder};
 
     #[test]
     fn a_program_is_started_and_waited_for() {
@@ -174,6 +175,28 @@ mod tests {
         let started = start_program(&path, &["ccomemtest"], Window::Hidden).expect("it starts");
 
         assert_eq!(started.wait(Some(Duration::from_millis(50))), Ok(None));
+        end(&started);
+        assert_eq!(started.wait(Some(Duration::from_secs(30))), Ok(Some(7)));
+    }
+
+    /// A program that runs can be neither replaced nor removed, but it can be given another
+    /// name, and then another file can have its old one. The removal is built on that.
+    #[test]
+    fn a_running_program_can_be_moved_away() {
+        let test = TestFolder::new();
+        let (path, aside) = (test.0.join("a.exe"), test.0.join("a.exe.gone"));
+        let waitfor = system_folder().expect("a folder").join("waitfor.exe");
+        std::fs::copy(waitfor, &path).expect("a copy");
+        let started = start_program(&path, &["ccomemtesttwo"], Window::Hidden).expect("it starts");
+        assert_eq!(started.wait(Some(Duration::from_millis(50))), Ok(None));
+        let new = test.0.join("a.exe.new");
+        std::fs::write(&new, b"MZ new").expect("a file");
+
+        assert!(replace(&new, &path).is_err());
+        assert!(remove_file(&path).is_err());
+        assert_eq!(replace(&path, &aside), Ok(()));
+        assert_eq!(replace(&new, &path), Ok(()));
+        assert!(remove_file(&aside).is_err(), "it still runs");
         end(&started);
         assert_eq!(started.wait(Some(Duration::from_secs(30))), Ok(Some(7)));
     }

@@ -13,7 +13,7 @@ use ccomem_notice::{Answer, Notice};
 use ccomem_ports::{Clock, Store, StoreError};
 use ccomem_settings::FileStore;
 use ccomem_win_setup as win;
-use ccomem_win_setup::{ElevateError, Limits, Root, Window};
+use ccomem_win_setup::{ElevateError, HeldFile, Limits, Root, Window};
 use ccomem_win_ui as ui;
 use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer, UiError};
 use serde_json::Value;
@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::carried::{carried, Carried};
 use crate::elevated::{self, Step};
 use crate::flows::{self, Flow, OwnFolder, Ports, Rights, SignIn, Starter, Windows};
-use crate::machine::{taken, Outcome, Places, WindowsMachine};
+use crate::machine::{hold_own_file, taken, Outcome, Places, WindowsMachine};
 use crate::names::{FolderPath, ENTRY, SETTINGS_FILE, SETUP_FILE};
 use crate::sentences::{CLOSE_BUTTON, WINDOW_TITLE};
 use crate::status::Status;
@@ -63,15 +63,21 @@ pub fn go(flow: Flow) -> Status {
     };
     let own_folder = taken(win::local_app_data_folder()).map(|folder| folder.ccomem());
     let installed_setup = Path::new(install_folder.as_str()).join(SETUP_FILE);
+    let own_file = win::own_file();
+    // From before Windows is asked until the end, nobody can put another program in the
+    // place of this one. So what the person says yes to is what then runs.
+    let own = own_file
+        .clone()
+        .and_then(|own| hold_own_file(&own, &install_folder));
     // When nobody knows where setup runs from, the step with administrator rights takes the
     // way over the restart, and so the person is told of the restart.
-    let from_install_folder = win::own_file()
+    let from_install_folder = own_file
         .and_then(|own| win::same_file(&own, &installed_setup))
         .unwrap_or(true);
 
     let mut ports = Ports {
         windows: &mut RealWindows,
-        rights: &mut RealRights,
+        rights: &mut RealRights(own),
         store: &mut OwnSettings::in_folder(own_folder.as_ref()),
         sign_in: &mut SignInOf(Root::this_account()),
         starter: &mut InstalledPrograms(PathBuf::from(install_folder.as_str())),
@@ -108,8 +114,9 @@ impl Windows for RealWindows {
     }
 }
 
-/// The rights of this process, and Windows' question for more.
-struct RealRights;
+/// The rights of this process, and Windows' question for more. It keeps hold of the file of
+/// this program. Without that Windows is not asked.
+struct RealRights(Outcome<Option<HeldFile>>);
 
 impl Rights for RealRights {
     fn is_elevated(&self) -> bool {
@@ -117,7 +124,10 @@ impl Rights for RealRights {
     }
 
     fn ask_windows(&mut self, words: &[&str]) -> Result<u32, ElevateError> {
-        win::run_elevated(words)
+        match &self.0 {
+            Ok(_) => win::run_elevated(words),
+            Err(error) => Err(ElevateError::Failed(error.code)),
+        }
     }
 
     fn take_here(&mut self, step: Step) -> Status {

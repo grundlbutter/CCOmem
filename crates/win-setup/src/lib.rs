@@ -39,7 +39,7 @@ pub use access::{
 pub use console::attach_parent_console;
 pub use files::{
     exists, holds_only, in_use, mark_for_removal_at_restart, read_whole, remove_empty_folder,
-    remove_file, replace, same_file, write_new,
+    remove_file, replace, same_file, write_new, HeldFile,
 };
 pub use known::{
     local_app_data_folder, own_file, program_data_folder, program_folder, system_folder,

@@ -150,6 +150,16 @@ impl Machine for Fake {
         self.new_files.remove(file);
         Ok(())
     }
+    fn keep_old(&mut self, file: &str) -> Outcome<bool> {
+        self.note(format!("keep {file}")).map(|()| true)
+    }
+    fn put_back(&mut self, file: &str, had_old: bool) -> Outcome<()> {
+        assert!(had_old);
+        self.note(format!("back {file}"))
+    }
+    fn remove_old(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}.old"))
+    }
     fn runs_from_install_folder(&mut self) -> Outcome<bool> {
         Ok(self.from_the_folder)
     }
@@ -180,8 +190,11 @@ impl Machine for Fake {
     fn remove_install_folder(&mut self) -> Outcome<()> {
         self.note("remove folder")
     }
-    fn setup_goes_at_restart(&mut self) -> Outcome<()> {
-        self.note("setup at restart")
+    fn set_aside(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("aside {file}"))
+    }
+    fn remove_aside(&mut self, file: &str) -> Outcome<()> {
+        self.note(format!("remove {file}.gone"))
     }
     fn install_folder_goes_at_restart(&mut self) -> Outcome<()> {
         self.note("folder at restart")
@@ -215,33 +228,57 @@ const IN_USE: [&str; 4] = [
     "in use? ccomem-setup.exe",
 ];
 
-const WRITTEN: [&str; 9] = [
+const WRITTEN: [&str; 12] = [
     "remove ccomem-reader.exe.new",
     "write ccomem-reader.exe.new",
     "remove ccomem.exe.new",
     "write ccomem.exe.new",
     "remove ccomemw.exe.new",
     "write ccomemw.exe.new",
+    "remove ccomem-setup.exe.new",
+    "write ccomem-setup.exe.new",
     "read ccomem-reader.exe.new",
     "read ccomem.exe.new",
     "read ccomemw.exe.new",
+    "read ccomem-setup.exe.new",
 ];
 
-const PLACED: [&str; 3] = [
+/// The old files are kept until all new ones are in their places.
+const PLACED: [&str; 12] = [
+    "keep ccomem-reader.exe",
+    "keep ccomem.exe",
+    "keep ccomemw.exe",
+    "keep ccomem-setup.exe",
     "place ccomem-reader.exe",
     "place ccomem.exe",
     "place ccomemw.exe",
+    "place ccomem-setup.exe",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.old",
+    "remove ccomem-setup.exe.old",
 ];
 
-const COPIED: [&str; 4] = [
+/// Everything new, and every copy of an old file, when the files cannot be put in place.
+const CLEARED: [&str; 8] = [
+    "remove ccomem-reader.exe.new",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.new",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.new",
+    "remove ccomemw.exe.old",
     "remove ccomem-setup.exe.new",
-    "write ccomem-setup.exe.new",
-    "read ccomem-setup.exe.new",
-    "place ccomem-setup.exe",
+    "remove ccomem-setup.exe.old",
 ];
 
 fn all(parts: &[&[&str]]) -> Vec<String> {
     parts.concat().into_iter().map(str::to_string).collect()
+}
+
+/// The same calls without those for the copy of setup.
+fn without_setup<'a>(calls: &[&'a str]) -> Vec<&'a str> {
+    let others = calls.iter().filter(|call| !call.contains("setup"));
+    others.copied().collect()
 }
 
 #[test]
@@ -258,7 +295,6 @@ fn a_first_install_has_this_order() {
             &IN_USE,
             &WRITTEN,
             &PLACED,
-            &COPIED,
             &["inspect data", "make data", "inspect reader", "make reader"],
             &["register Automatic", "start", "entry 38"],
         ])
@@ -282,7 +318,6 @@ fn a_repair_stops_the_service_first() {
                 &IN_USE,
                 &WRITTEN,
                 &PLACED,
-                &COPIED,
                 &["inspect data", "access data"],
                 &["inspect reader", "access reader"],
                 &["register OnDemand", "entry 38"],
@@ -305,8 +340,8 @@ fn a_repair_from_the_folder_keeps_setup() {
         all(&[
             &["service?", "inspect install", "access install"],
             &IN_USE[..3],
-            &WRITTEN,
-            &PLACED,
+            &without_setup(&WRITTEN),
+            &without_setup(&PLACED),
             &["inspect data", "access data"],
             &["inspect reader", "access reader"],
             &["register Automatic", "start", "entry 38"],
@@ -425,48 +460,38 @@ fn a_program_that_runs_is_status_12() {
 /// Whatever goes wrong with a file, every new one is removed, and nothing comes after.
 #[test]
 fn a_bad_file_is_status_13() {
-    let removed = [
-        "remove ccomem-reader.exe.new",
-        "remove ccomem.exe.new",
-        "remove ccomemw.exe.new",
-    ];
     let start = &["service?", "inspect install", "make install"][..];
 
     let mut pc = Fake::new();
     pc.spoiled = Some("ccomem.exe".to_string());
     let status = install(&mut pc, &carried(), Service::Auto);
     assert_eq!(status, Status::BadFile);
-    // It was the second to be read, so the third was not read, and none was put in place.
-    assert_eq!(pc.calls, all(&[start, &IN_USE, &WRITTEN[..8], &removed]));
+    // It was the second to be read, so no other was read, and none was put in place.
+    assert_eq!(pc.calls, all(&[start, &IN_USE, &WRITTEN[..10], &CLEARED]));
     assert!(pc.new_files.is_empty());
 
-    for (count, call) in [(6, "write ccomemw.exe.new"), (7, WRITTEN[6])] {
+    // The copy of setup is written and read with the programs.
+    for (count, call) in [(6, WRITTEN[5]), (9, WRITTEN[8]), (12, WRITTEN[11])] {
         let mut pc = Fake::new().fails(call);
         let status = install(&mut pc, &carried(), Service::Auto);
         assert_eq!(status, Status::BadFile);
         assert_eq!(
             pc.calls,
-            all(&[start, &IN_USE, &WRITTEN[..count], &removed])
+            all(&[start, &IN_USE, &WRITTEN[..count], &CLEARED])
         );
         assert!(pc.new_files.is_empty());
     }
 
-    // The same for the copy of setup.
-    let mut pc = Fake::new();
-    pc.spoiled = Some("ccomem-setup.exe".to_string());
+    // What is in place already goes back when a later file cannot be put in place.
+    let mut pc = Fake::new().fails("place ccomemw.exe");
     let status = install(&mut pc, &carried(), Service::Auto);
     assert_eq!(status, Status::BadFile);
+    let back = &["back ccomem.exe", "back ccomem-reader.exe"][..];
     assert_eq!(
         pc.calls,
-        all(&[
-            start,
-            &IN_USE,
-            &WRITTEN,
-            &PLACED,
-            &COPIED[..3],
-            &["remove ccomem-setup.exe.new"],
-        ])
+        all(&[start, &IN_USE, &WRITTEN, &PLACED[..7], back, &CLEARED])
     );
+    assert!(pc.new_files.is_empty());
 }
 
 #[test]
@@ -512,14 +537,22 @@ fn no_entry_written_is_status_17() {
     assert!(pc.calls.contains(&"start".to_string()));
 }
 
-const REMOVED: [&str; 7] = [
+const REMOVED: [&str; 15] = [
+    "remove ccomem-reader.exe.gone",
+    "remove ccomem-reader.exe.new",
+    "remove ccomem-reader.exe.old",
+    "remove ccomem.exe.gone",
+    "remove ccomem.exe.new",
+    "remove ccomem.exe.old",
+    "remove ccomemw.exe.gone",
+    "remove ccomemw.exe.new",
+    "remove ccomemw.exe.old",
+    "remove ccomem-setup.exe.gone",
+    "remove ccomem-setup.exe.new",
+    "remove ccomem-setup.exe.old",
     "remove ccomem-reader.exe",
     "remove ccomem.exe",
     "remove ccomemw.exe",
-    "remove ccomem-reader.exe.new",
-    "remove ccomem.exe.new",
-    "remove ccomemw.exe.new",
-    "remove ccomem-setup.exe.new",
 ];
 
 const BEFORE_THE_FOLDERS: [&str; 6] = [
@@ -538,7 +571,7 @@ fn a_removal_has_this_order() {
     let mut pc = Fake::installed();
     pc.from_the_folder = true;
     assert_eq!(uninstall(&mut pc), Status::Done);
-    let last = &["setup at restart", "folder at restart"][..];
+    let last = &["aside ccomem-setup.exe", "folder at restart"][..];
     assert_eq!(pc.calls, all(&[&BEFORE_THE_FOLDERS, data, &REMOVED, last]));
 
     let mut pc = Fake::installed();
@@ -571,7 +604,9 @@ fn what_cannot_be_removed_is_status_18() {
         pc.calls
     };
     for call in &whole {
-        if call.starts_with("inspect") || call == "service?" {
+        // A program that is in use, and one that was set aside before, have their own test.
+        let in_use = call.ends_with(".exe") || call.ends_with(".gone");
+        if call.starts_with("inspect") || call == "service?" || in_use {
             continue;
         }
         let mut pc = Fake::installed().fails(call);
@@ -579,7 +614,7 @@ fn what_cannot_be_removed_is_status_18() {
         assert_eq!(uninstall(&mut pc), Status::NotAllRemoved, "{call}");
 
         let mut expected = whole.clone();
-        if REMOVED.contains(&call.as_str()) || call == "remove ccomem-setup.exe" {
+        if REMOVED.contains(&call.as_str()) {
             // The folder is not empty then, so it is not tried.
             expected.pop();
         }
@@ -595,6 +630,36 @@ fn what_cannot_be_removed_is_status_18() {
     pc.data_left = true;
     assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
     assert_eq!(pc.calls, whole);
+}
+
+/// A program that still runs is set aside, and goes with the folder at the next restart. So
+/// nothing is left that nobody can remove any more.
+#[test]
+fn a_program_in_use_goes_at_the_restart() {
+    for file in ["ccomem-reader.exe", "ccomemw.exe", "ccomem-setup.exe"] {
+        let call = format!("remove {file}");
+        let mut pc = Fake::installed().fails(&call);
+
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+
+        assert!(pc.calls.contains(&format!("aside {file}")), "{file}");
+        let last = pc.calls.last().map(String::as_str);
+        assert_eq!(last, Some("folder at restart"));
+
+        // One that cannot even be set aside keeps the folder.
+        let mut pc = Fake::installed()
+            .fails(&call)
+            .fails(&format!("aside {file}"));
+        assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
+        assert!(!pc.calls.iter().any(|call| call.contains("folder")));
+    }
+
+    // One that an earlier removal set aside still runs. Windows removes it at the restart,
+    // and all else is removed, so this removal is done.
+    let mut pc = Fake::installed().fails("remove ccomemw.exe.gone");
+    assert_eq!(uninstall(&mut pc), Status::Done);
+    let last = pc.calls.last().map(String::as_str);
+    assert_eq!(last, Some("folder at restart"));
 }
 
 /// A folder that setup would not have gone on with is not setup's to remove.
@@ -629,7 +694,7 @@ fn something_else_in_the_folder_stays() {
         assert_eq!(uninstall(&mut pc), Status::NotAllRemoved);
 
         let last = if from_the_folder {
-            "setup at restart"
+            "aside ccomem-setup.exe"
         } else {
             "remove ccomem-setup.exe"
         };
@@ -658,7 +723,9 @@ fn raw_starts_a_running_service_again() {
         for call in [switched.as_str(), "service?", "stop", "start"] {
             let mut pc = Fake::installed().fails(call);
             assert_eq!(raw(&mut pc, on), Status::RawNotSwitched, "{call}");
-            assert_eq!(pc.calls.last().map(String::as_str), Some(call));
+            // Raw access is never left on by a switch that failed.
+            let last = if on { "raw false" } else { call };
+            assert_eq!(pc.calls.last().map(String::as_str), Some(last));
         }
     }
 }

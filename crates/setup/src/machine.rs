@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use ccomem_win_setup as win;
 use ccomem_win_setup::{
-    Inspected, Limits, NewOwner, Root, ServiceConfig, ServiceStart, ServiceState, UninstallEntry,
-    Who, WinError,
+    HeldFile, Inspected, Limits, NewOwner, Root, ServiceConfig, ServiceStart, ServiceState,
+    UninstallEntry, Who, WinError,
 };
 
 use crate::carried::NAMES;
@@ -49,7 +49,9 @@ pub enum Place {
 /// A PC, as the steps with administrator rights see it.
 ///
 /// A file is named by its name in the install folder: one of the three programs, or the copy
-/// of setup. Its "new file" lies beside it, with `.new` after the name.
+/// of setup. Its "new file" lies beside it, with `.new` after the name. So does a copy of
+/// the old file while files are put in place, with `.old`, and a file that was set aside
+/// until the next restart, with `.gone`.
 pub trait Machine {
     /// The state of the reader's service.
     fn service_state(&mut self) -> Outcome<ServiceState>;
@@ -80,6 +82,15 @@ pub trait Machine {
     /// Puts the new file in the place of the file.
     fn put_in_place(&mut self, file: &str) -> Outcome<()>;
 
+    /// Keeps a copy of a file beside it, over a copy that was left. Gives whether there was
+    /// a file to keep.
+    fn keep_old(&mut self, file: &str) -> Outcome<bool>;
+    /// Puts the copy back in the place of the file, or removes the file when there was no
+    /// old one.
+    fn put_back(&mut self, file: &str, had_old: bool) -> Outcome<()>;
+    /// Removes that copy, when there is one.
+    fn remove_old(&mut self, file: &str) -> Outcome<()>;
+
     /// Whether this setup program runs from the install folder.
     fn runs_from_install_folder(&mut self) -> Outcome<bool>;
     /// The bytes of this setup program.
@@ -98,13 +109,18 @@ pub trait Machine {
     fn remove_data(&mut self) -> Outcome<bool>;
     /// Removes a file from the install folder.
     fn remove_file(&mut self, file: &str) -> Outcome<()>;
-    /// Whether the install folder holds nothing but the copy of setup.
+    /// Gives a file another name and has Windows remove it at the next restart. This works
+    /// with a program that is running, and a later install can use the name again.
+    fn set_aside(&mut self, file: &str) -> Outcome<()>;
+    /// Removes a file that was set aside, when there is one.
+    fn remove_aside(&mut self, file: &str) -> Outcome<()>;
+    /// Whether the install folder holds nothing but the copy of setup and files that were
+    /// set aside.
     fn only_setup_is_left(&mut self) -> Outcome<bool>;
     /// Removes the install folder, which is empty.
     fn remove_install_folder(&mut self) -> Outcome<()>;
-    /// Has Windows remove the copy of setup at the next restart.
-    fn setup_goes_at_restart(&mut self) -> Outcome<()>;
-    /// Has Windows remove the install folder at the next restart, after the copy of setup.
+    /// Has Windows remove the install folder at the next restart, after what was set aside.
+    /// Windows leaves it when something is in it by then.
     fn install_folder_goes_at_restart(&mut self) -> Outcome<()>;
 }
 
@@ -180,15 +196,19 @@ pub(crate) fn taken(folder: Outcome<PathBuf>) -> Option<FolderPath> {
 }
 
 /// A real PC, seen through the calls of Windows.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WindowsMachine {
     places: Places,
+    /// The file of this program, held from the start. What is copied into the install
+    /// folder is then the program that runs, and not one that was put in its place since.
+    own: Outcome<Option<HeldFile>>,
 }
 
 impl WindowsMachine {
     /// A PC on which setup works in these places.
     pub fn new(places: Places) -> WindowsMachine {
-        WindowsMachine { places }
+        let own = hold_own_file(&places.own_file, &places.install_folder);
+        WindowsMachine { places, own }
     }
 
     fn folder(&self, place: Place) -> PathBuf {
@@ -206,6 +226,30 @@ impl WindowsMachine {
     fn new_file(&self, name: &str) -> PathBuf {
         self.file(&format!("{name}.new"))
     }
+
+    fn old_file(&self, name: &str) -> PathBuf {
+        self.file(&format!("{name}.old"))
+    }
+
+    fn aside(&self, name: &str) -> PathBuf {
+        self.file(&aside_name(name))
+    }
+}
+
+/// The name of a file that was set aside.
+fn aside_name(name: &str) -> String {
+    format!("{name}.gone")
+}
+
+/// Holds the file of this program, so that nobody can put another one in its place. In the
+/// install folder only administrators could, and setup must be able to rename itself there,
+/// so then nothing is held.
+pub(crate) fn hold_own_file(own: &Path, install_folder: &FolderPath) -> Outcome<Option<HeldFile>> {
+    let installed = Path::new(install_folder.as_str()).join(SETUP_FILE);
+    if win::same_file(own, &installed)? {
+        return Ok(None);
+    }
+    HeldFile::hold(own).map(Some)
 }
 
 /// Who may do what in a folder of setup.
@@ -270,12 +314,41 @@ impl Machine for WindowsMachine {
         win::replace(&self.new_file(file), &self.file(file))
     }
 
+    fn keep_old(&mut self, file: &str) -> Outcome<bool> {
+        self.remove_old(file)?;
+        if !win::exists(&self.file(file))? {
+            return Ok(false);
+        }
+        let bytes = win::read_whole(&self.file(file), LARGEST_FILE)?;
+        win::write_new(&self.old_file(file), &bytes).map(|()| true)
+    }
+
+    fn put_back(&mut self, file: &str, had_old: bool) -> Outcome<()> {
+        let back = |machine: &WindowsMachine| match had_old {
+            true => win::replace(&machine.old_file(file), &machine.file(file)),
+            false => win::remove_file(&machine.file(file)),
+        };
+        // Somebody may have started the new file already. Then it is moved away first.
+        back(self).or_else(|_| {
+            self.set_aside(file)?;
+            back(self)
+        })
+    }
+
+    fn remove_old(&mut self, file: &str) -> Outcome<()> {
+        win::remove_file(&self.old_file(file))
+    }
+
     fn runs_from_install_folder(&mut self) -> Outcome<bool> {
         win::same_file(&self.places.own_file, &self.file(SETUP_FILE))
     }
 
     fn own_bytes(&mut self) -> Outcome<Vec<u8>> {
-        win::read_whole(&self.places.own_file, LARGEST_FILE)
+        match &self.own {
+            Ok(Some(held)) => held.read_whole(LARGEST_FILE),
+            Ok(None) => win::read_whole(&self.places.own_file, LARGEST_FILE),
+            Err(error) => Err(*error),
+        }
     }
 
     fn write_entry(&mut self, size: u64) -> Outcome<()> {
@@ -305,15 +378,27 @@ impl Machine for WindowsMachine {
     }
 
     fn only_setup_is_left(&mut self) -> Outcome<bool> {
-        win::holds_only(&self.folder(Place::Install), SETUP_FILE)
+        let [reader, app, quiet_app] = NAMES.map(aside_name);
+        let setup = aside_name(SETUP_FILE);
+        let ours = [SETUP_FILE, &setup, &reader, &app, &quiet_app];
+        win::holds_only(&self.folder(Place::Install), &ours)
     }
 
     fn remove_install_folder(&mut self) -> Outcome<()> {
         win::remove_empty_folder(&self.folder(Place::Install))
     }
 
-    fn setup_goes_at_restart(&mut self) -> Outcome<()> {
-        win::mark_for_removal_at_restart(&self.file(SETUP_FILE))
+    fn set_aside(&mut self, file: &str) -> Outcome<()> {
+        let (file, aside) = (self.file(file), self.aside(file));
+        win::replace(&file, &aside)?;
+        win::mark_for_removal_at_restart(&aside).inspect_err(|_| {
+            // Under its own name it is at least where the next removal looks for it.
+            let _ = win::replace(&aside, &file);
+        })
+    }
+
+    fn remove_aside(&mut self, file: &str) -> Outcome<()> {
+        win::remove_file(&self.aside(file))
     }
 
     fn install_folder_goes_at_restart(&mut self) -> Outcome<()> {

@@ -4,7 +4,7 @@
 //! that is opened, and it is refused or removed as a link.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
@@ -82,6 +82,44 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Reads a whole file of at most `limit` bytes. A larger file, a folder and a link are
 /// errors.
 pub fn read_whole(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    HeldFile::hold(path)?.read_whole(limit)
+}
+
+/// A file that is held open. Until this value is gone everybody can read the file and run
+/// it, and nobody can write to it, rename it or remove it. So its path leads to this file
+/// for that long.
+#[derive(Debug)]
+pub struct HeldFile(File);
+
+impl HeldFile {
+    /// Opens a file and holds it. A folder and a link are errors, and so is a file that
+    /// another program has open to write to it.
+    pub fn hold(path: &Path) -> Result<HeldFile> {
+        open_to_read(path).map(HeldFile)
+    }
+
+    /// Reads the file from its beginning. One of more than `limit` bytes is an error.
+    pub fn read_whole(&self, limit: u64) -> Result<Vec<u8>> {
+        let mut file = &self.0;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| from_io("SetFilePointerEx", &error))?;
+        // One byte more than the limit is asked for, to see whether there is more.
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| from_io("ReadFile", &error))?;
+        if bytes.len() as u64 > limit {
+            return Err(WinError {
+                call: "a file that is too large",
+                code: ERROR_FILE_TOO_LARGE,
+            });
+        }
+        Ok(bytes)
+    }
+}
+
+/// Opens a file to read it, and lets others only read it meanwhile.
+fn open_to_read(path: &Path) -> Result<File> {
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -95,20 +133,7 @@ pub fn read_whole(path: &Path, limit: u64) -> Result<Vec<u8>> {
             code: ERROR_CANT_ACCESS_FILE,
         });
     }
-
-    // One byte more than the limit is asked for, to see whether there is more.
-    let mut bytes = Vec::new();
-    File::from(handle)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| from_io("ReadFile", &error))?;
-    if bytes.len() as u64 > limit {
-        return Err(WinError {
-            call: "a file that is too large",
-            code: ERROR_FILE_TOO_LARGE,
-        });
-    }
-    Ok(bytes)
+    Ok(File::from(handle))
 }
 
 /// Puts the file `from` in the place of `to`, in one step, whether there is a file or not.
@@ -170,11 +195,12 @@ fn identity(path: &Path) -> Result<Option<(u32, u32, u32)>> {
     }
 }
 
-/// Whether a folder holds nothing, or nothing but a file with this name.
-pub fn holds_only(folder: &Path, name: &str) -> Result<bool> {
+/// Whether a folder holds nothing, or nothing but files with these names.
+pub fn holds_only(folder: &Path, names: &[&str]) -> Result<bool> {
     let error = |error: io::Error| from_io("FindFirstFileW", &error);
     for entry in fs::read_dir(folder).map_err(error)? {
-        if !entry.map_err(error)?.file_name().eq_ignore_ascii_case(name) {
+        let found = entry.map_err(error)?.file_name();
+        if !names.iter().any(|name| found.eq_ignore_ascii_case(name)) {
             return Ok(false);
         }
     }
@@ -218,7 +244,7 @@ pub(crate) mod tests {
 
     use super::{
         exists, holds_only, in_use, mark_for_removal_at_restart, read_whole, remove_empty_folder,
-        remove_file, replace, same_file, write_new,
+        remove_file, replace, same_file, write_new, HeldFile,
     };
     use crate::{is_elevated, own_file, system_folder};
 
@@ -302,12 +328,39 @@ pub(crate) mod tests {
         let none = test.0.join("none");
         assert_eq!(same_file(&none, &none), Ok(false));
 
-        assert_eq!(holds_only(&test.0, "alpha.exe"), Ok(false));
+        assert_eq!(holds_only(&test.0, &["alpha.exe"]), Ok(false));
         fs::remove_file(test.0.join("bravo.exe")).expect("it goes");
-        assert_eq!(holds_only(&test.0, "Alpha.exe"), Ok(true));
+        assert_eq!(holds_only(&test.0, &["none", "Alpha.exe"]), Ok(true));
         fs::remove_file(&file).expect("it goes");
-        assert_eq!(holds_only(&test.0, "alpha.exe"), Ok(true));
-        assert!(holds_only(&none, "alpha.exe").is_err());
+        assert_eq!(holds_only(&test.0, &["alpha.exe"]), Ok(true));
+        assert!(holds_only(&none, &["alpha.exe"]).is_err());
+    }
+
+    /// While a file is held, nobody can put another one in its place, and it can still be
+    /// read by others.
+    #[test]
+    fn a_held_file_stays_what_it_is() {
+        let test = TestFolder::new();
+        let (file, other) = (test.0.join("a.exe"), test.0.join("b.exe"));
+        fs::write(&file, b"the real one").expect("a file");
+        fs::write(&other, b"planted").expect("a file");
+
+        let held = HeldFile::hold(&file).expect("it is held");
+        assert!(fs::rename(&file, test.0.join("c.exe")).is_err());
+        assert!(fs::write(&file, b"planted").is_err());
+        assert!(fs::remove_file(&file).is_err());
+        assert!(replace(&other, &file).is_err());
+        assert_eq!(read_whole(&file, 99), Ok(b"the real one".to_vec()));
+        for _ in 0..2 {
+            assert_eq!(held.read_whole(99), Ok(b"the real one".to_vec()));
+        }
+        assert_eq!(held.read_whole(5).map_err(|e| e.code), Err(223));
+
+        drop(held);
+        assert_eq!(replace(&other, &file), Ok(()));
+        // One that somebody is writing to cannot be held.
+        let _open = fs::File::options().write(true).open(&file).expect("open");
+        assert!(HeldFile::hold(&file).is_err());
     }
 
     #[test]

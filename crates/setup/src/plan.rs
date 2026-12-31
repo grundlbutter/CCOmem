@@ -363,8 +363,9 @@ mod tests {
                 "and the system can change what is in it.",
             ),
             concat!(
-                "4. Check that no CCOmem program in that folder is still running. If one is, ",
-                "stop and write nothing.",
+                "4. Have the CCOmem that runs for this Windows account end. Then check that ",
+                "no CCOmem program in that folder is still running. If one is, stop and write ",
+                "nothing.",
             ),
             r"5. Replace X:\Program Files\CCOmem\ccomem-reader.exe.",
             r"6. Replace X:\Program Files\CCOmem\ccomem.exe.",
@@ -510,8 +511,9 @@ mod tests {
                 "is there already (not looked at yet).",
             ),
             concat!(
-                "4. Check that no CCOmem program in that folder is still running. If one is, ",
-                "stop and write nothing.",
+                "4. Have the CCOmem that runs for this Windows account end. Then check that ",
+                "no CCOmem program in that folder is still running. If one is, stop and write ",
+                "nothing.",
             ),
             concat!(
                 r"5. Write <the machine's program folder>\CCOmem\ccomem-reader.exe, or ",
@@ -601,8 +603,9 @@ mod tests {
         assert_eq!(
             lines[2],
             concat!(
-                "3. Check that no CCOmem program in that folder is still running. If one is, ",
-                "stop and write nothing.",
+                "3. Have the CCOmem that runs for this Windows account end. Then check that ",
+                "no CCOmem program in that folder is still running. If one is, stop and write ",
+                "nothing.",
             )
         );
         assert_eq!(
