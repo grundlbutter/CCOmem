@@ -3,10 +3,13 @@
 
 use crate::address::Page;
 use crate::outside::Browser;
+use crate::programs::Programs;
 use crate::reader::{Reader, ReaderError, Readers, StandInReader};
-use ccomem_win_user::{Error, PipeError};
+use ccomem_win_user::{Error, PipeError, ServiceState, SetupStep};
 use std::fmt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// What a development build was told before its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +131,60 @@ pub struct NoReader;
 impl Readers for NoReader {
     fn connect(&self) -> Result<Box<dyn Reader>, ReaderError> {
         Err(ReaderError::Pipe(PipeError::Away))
+    }
+}
+
+/// The other programs of a development build. It asks nothing of the
+/// installed reader and its service, starts neither of them, and knows no
+/// setup program. The app without a window it starts from its own folder, with
+/// the options that it was given itself.
+pub struct StandInPrograms(pub Options);
+
+impl Programs for StandInPrograms {
+    fn reader_there(&self) -> bool {
+        true
+    }
+
+    fn service(&self) -> ServiceState {
+        ServiceState::NotInstalled
+    }
+
+    fn with_windows(&self) -> Option<bool> {
+        None
+    }
+
+    fn start_service(&self) -> Result<(), Error> {
+        Err(Error::Input {
+            call: "a development build",
+        })
+    }
+
+    fn ask_for_reader(&self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    fn start_app(&self) -> Result<(), Error> {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        const CALL: &str = "CreateProcessW";
+        let own = std::env::current_exe().map_err(|_| Error::Answer { call: CALL })?;
+        let mut app = Command::new(own.with_file_name("ccomemw.exe"));
+        if let Some(reader) = &self.0.reader {
+            app.arg("--stand-in").arg(&reader.pipe).arg(&reader.program);
+        }
+        app.arg("--home").arg(&self.0.home).arg("run");
+        app.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(NO_WINDOW);
+        let code = |error: std::io::Error| error.raw_os_error().unwrap_or(0).unsigned_abs();
+        app.spawn().map(drop).map_err(|error| Error::Windows {
+            call: CALL,
+            code: code(error),
+        })
+    }
+
+    fn setup(&self, _step: SetupStep) -> Result<Option<u32>, Error> {
+        Ok(None)
     }
 }
 

@@ -4,12 +4,15 @@
 // Each of them uses its own part of this.
 #![allow(dead_code)]
 
+pub mod pc;
+
 use ccomem_app::outside::Window;
+use ccomem_app::programs::Programs;
 use ccomem_app::proto::{b64u_decode, b64u_encode, signed_text};
 use ccomem_app::state::Home;
 use ccomem_notice::{Answer, Notice, NOTICE_VERSION};
 use ccomem_ports::{Store, WebFailure};
-use ccomem_win_user::{sha256, verify};
+use ccomem_win_user::{sha256, verify, Error, ServiceState, SetupStep};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -55,6 +58,42 @@ pub struct NoHa;
 impl ccomem_ports::Web for NoHa {
     fn post_json(&self, _: &str, _: &[u8], _: u32) -> Result<(u16, Vec<u8>), WebFailure> {
         panic!("something was sent to Home Assistant");
+    }
+}
+
+/// A PC where the reader is there and has no service, and where nothing may
+/// be started. The value says whether Windows may ask the person all the same,
+/// who then says no.
+pub struct NoPrograms(pub bool);
+
+impl Programs for NoPrograms {
+    fn reader_there(&self) -> bool {
+        true
+    }
+
+    fn service(&self) -> ServiceState {
+        ServiceState::NotInstalled
+    }
+
+    fn with_windows(&self) -> Option<bool> {
+        None
+    }
+
+    fn start_service(&self) -> Result<(), Error> {
+        panic!("a service was started");
+    }
+
+    fn ask_for_reader(&self) -> Result<bool, Error> {
+        assert!(self.0, "Windows was made to ask the person");
+        Ok(false)
+    }
+
+    fn start_app(&self) -> Result<(), Error> {
+        panic!("the app was started");
+    }
+
+    fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
+        panic!("setup was started");
     }
 }
 

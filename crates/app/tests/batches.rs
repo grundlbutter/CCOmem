@@ -5,385 +5,18 @@
 
 mod common;
 
-use ccomem_app::address::{site_address, upload_address, Page};
-use ccomem_app::commands::{self, Command};
-use ccomem_app::door::SignedDoor;
-use ccomem_app::outside::{
-    Browser, Clock, Console, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys, WindowsRandom,
-};
+use ccomem_app::commands::Command;
+use ccomem_app::outside::{KeyStore, WindowsKeys};
 use ccomem_app::proto::b64u_encode;
-use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
-use ccomem_app::send::{End, Sender};
-use ccomem_app::state::{Choice, Home, Link};
-use ccomem_app::web::WinHttp;
-use ccomem_win_user::{sha256, Error, PipeError};
-use common::{agreed_to, random_text, set, NoHa, NoWindow, Server, NOW};
+use ccomem_app::reader::ReaderError;
+use ccomem_app::send::End;
+use ccomem_app::state::Choice;
+use ccomem_win_user::PipeError;
+use common::pc::{character, silver, test_name, Pc, ALPHA, AWAY, BRAVO, CHARLIE};
+use common::{agreed_to, NOW};
 use serde_json::{json, Value};
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
-
-const ALPHA: u64 = 1_000_001;
-const BRAVO: u64 = 1_000_002;
-const CHARLIE: u64 = 1_000_003;
-
-const AWAY: ReaderError = ReaderError::Pipe(PipeError::Away);
-
-/// What the reader has, and what was asked of it.
-struct Has {
-    /// Why it gives no answer, if it gives none.
-    error: Option<ReaderError>,
-    book: Book,
-    connects: usize,
-    books: usize,
-    /// The ids after `skip` and `unskip`.
-    skipped: Vec<u64>,
-    unskipped: Vec<u64>,
-}
-
-struct FakeReader(Rc<RefCell<Has>>);
-
-impl FakeReader {
-    fn or_error<T>(&self, answer: T) -> Result<T, ReaderError> {
-        self.0.borrow().error.map_or(Ok(answer), Err)
-    }
-}
-
-impl Reader for FakeReader {
-    fn info(&mut self) -> Result<Info, ReaderError> {
-        let rev = self.0.borrow().book.rev;
-        self.or_error(Info { serial: 1, rev })
-    }
-
-    fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
-        let client = |known, character| GameClient { known, character };
-        self.or_error(vec![client(true, Some(ALPHA)), client(false, None)])
-    }
-
-    fn book(&mut self) -> Result<Book, ReaderError> {
-        self.0.borrow_mut().books += 1;
-        let book = self.0.borrow().book.clone();
-        self.or_error(book)
-    }
-
-    fn skip(&mut self, uid: u64) -> Result<(), ReaderError> {
-        self.or_error(())?;
-        let mut has = self.0.borrow_mut();
-        has.skipped.push(uid);
-        has.book.characters.retain(|one| one.uid != uid);
-        has.book.rev += 1;
-        Ok(())
-    }
-
-    fn unskip(&mut self, uid: u64) -> Result<(), ReaderError> {
-        self.or_error(())?;
-        self.0.borrow_mut().unskipped.push(uid);
-        Ok(())
-    }
-}
-
-/// Something that happens at a moment of the run.
-type Event<'a> = (u64, Box<dyn Fn(&Pc) + 'a>);
-
-/// A linked PC with the person in front of it.
-struct Pc {
-    server: Option<Server>,
-    folder: PathBuf,
-    key_name: String,
-    running: Cell<Duration>,
-    /// The second at which the person presses Ctrl+C.
-    until: Cell<u64>,
-    said: RefCell<Vec<String>>,
-    typed: RefCell<VecDeque<&'static str>>,
-    shown: RefCell<Vec<u8>>,
-    has: Rc<RefCell<Has>>,
-    events: RefCell<Vec<Event<'static>>>,
-}
-
-fn silver(amount: u64) -> Value {
-    json!({"ts": NOW, "amount": amount})
-}
-
-fn character(uid: u64, name: &str, amount: u64) -> Character {
-    let bag = json!({"ts": NOW, "items": []});
-    let sections = [("silver", silver(amount)), ("bag", bag)];
-    Character {
-        uid,
-        name: name.to_owned(),
-        level: 70,
-        seen: NOW,
-        sections: sections.map(|(name, of)| (name.to_owned(), of)).into(),
-    }
-}
-
-impl Pc {
-    /// A PC that is linked, whose person agreed to the notice and allowed
-    /// Alpha. The reader knows Alpha, and Alpha is in the game.
-    fn new() -> Pc {
-        let folder = std::env::temp_dir().join(format!("ccomem-test-{}", random_text()));
-        let hex = &random_text()[..8];
-        let server = Server::start(folder.join("link.json"));
-        let mut pc = Pc {
-            server: None,
-            folder,
-            key_name: format!("ccomem-device-{hex}"),
-            running: Cell::default(),
-            until: Cell::new(3000),
-            said: RefCell::default(),
-            typed: RefCell::default(),
-            shown: RefCell::default(),
-            has: Rc::new(RefCell::new(Has {
-                error: None,
-                book: Book {
-                    rev: 1,
-                    serial: 1,
-                    online: vec![ALPHA],
-                    characters: vec![character(ALPHA, "Alpha", 5)],
-                },
-                connects: 0,
-                books: 0,
-                skipped: vec![],
-                unskipped: vec![],
-            })),
-            events: RefCell::default(),
-        };
-        let key = pc.create(&pc.key_name).unwrap();
-        let key_id = b64u_encode(&sha256(&key.public()).unwrap());
-        let mut door = server.door.lock().unwrap();
-        door.public = Some(key.public());
-        door.approved = Some(key_id.clone());
-        door.linked = true;
-        let site = site_address(&format!("http://127.0.0.1:{}", door.port)).unwrap();
-        drop(door);
-        pc.server = Some(server);
-        let link = Link {
-            upload: upload_address(&site.to_string(), &site).unwrap(),
-            site: site.clone(),
-            site_name: String::from("Example"),
-            key_name: pc.key_name.clone(),
-            key_id,
-            account: String::from("alpha"),
-            number: 7,
-            resend: String::from("r-1"),
-            skip: vec![],
-            allowed: vec![ALPHA],
-            refused: vec![],
-            sightings: false,
-            other: Default::default(),
-        };
-        pc.home().save_link(&link).unwrap();
-        pc.answer_notice(agreed_to(site.host()));
-        pc
-    }
-
-    fn answer_notice(&self, answer: Value) {
-        set(&self.home(), "consent", answer);
-    }
-
-    fn home(&self) -> Home {
-        Home::new(self.folder.clone())
-    }
-
-    fn link(&self) -> Link {
-        self.home().link().unwrap().unwrap()
-    }
-
-    /// Changes the kept link as another command would.
-    fn change(&self, change: impl FnOnce(&mut Link)) {
-        let id = self.link().key_id;
-        self.home().change_link(&id, change).unwrap().unwrap();
-    }
-
-    fn outside(&self) -> Outside<'_> {
-        Outside {
-            web: &WinHttp,
-            ha_web: &NoHa,
-            clock: self,
-            console: self,
-            keys: self,
-            browser: self,
-            random: &WindowsRandom,
-            readers: self,
-            window: &NoWindow,
-            stop: self,
-        }
-    }
-
-    fn door(&self) -> std::sync::MutexGuard<'_, common::Door> {
-        self.server.as_ref().unwrap().door.lock().unwrap()
-    }
-
-    /// What the door answers to the next batch, instead of the good answer.
-    fn instead(&self, status: u16, answer: Value) {
-        let one = ("/v1/batch", status, answer);
-        self.door().instead.push_back(one);
-    }
-
-    fn at(&self, second: u64, event: impl Fn(&Pc) + 'static) {
-        self.events.borrow_mut().push((second, Box::new(event)));
-    }
-
-    fn command(&self, command: Command) -> bool {
-        commands::run(command, &self.outside(), &self.home())
-    }
-
-    /// Runs `ccomem run` until this second.
-    fn run(&self, until: u64) -> bool {
-        self.until.set(until);
-        self.command(Command::Run)
-    }
-
-    fn has_key(&self) -> bool {
-        let key = WindowsKeys.open(&test_name(&self.key_name));
-        key.unwrap().is_some()
-    }
-
-    /// Gives a sender to a test that calls it by hand.
-    fn with_sender(&self, test: impl FnOnce(&mut Sender)) {
-        let (outside, home, link) = (self.outside(), self.home(), self.link());
-        let key = KeyStore::open(self, &link.key_name).unwrap().unwrap();
-        let signed = SignedDoor::new(outside.web, outside.clock, &link.upload, &*key).unwrap();
-        test(&mut Sender::new(&outside, &home, signed));
-    }
-
-    fn book(&self) -> Book {
-        self.has.borrow().book.clone()
-    }
-
-    fn set_silver(&self, amount: u64) {
-        let book = &mut self.has.borrow_mut().book;
-        let sections = &mut book.characters[0].sections;
-        sections.insert(String::from("silver"), silver(amount));
-        book.rev += 1;
-    }
-
-    /// The bodies the door got. Nothing was wrong with any request.
-    fn bodies(&self) -> Vec<Value> {
-        let door = self.door();
-        assert_eq!(door.problems, [""; 0]);
-        let bodies = door.batches.iter();
-        bodies
-            .map(|(.., body)| serde_json::from_slice(body).unwrap())
-            .collect()
-    }
-
-    /// The second of each request with a batch, counted from the start.
-    fn times(&self) -> Vec<u64> {
-        let door = self.door();
-        assert_eq!(door.problems, [""; 0]);
-        door.batches.iter().map(|(time, ..)| time - NOW).collect()
-    }
-
-    fn said(&self, text: &str) -> usize {
-        let said = self.said.borrow();
-        said.iter().filter(|said| said.contains(text)).count()
-    }
-
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.folder.join("app.log")).unwrap_or_default()
-    }
-
-    fn wait_seconds(&self, seconds: u64) {
-        self.wait(Duration::from_secs(seconds));
-    }
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        self.server.take();
-        let _may_be_gone = WindowsKeys.delete(&test_name(&self.key_name));
-        let _may_not_be_there = std::fs::remove_dir_all(&self.folder);
-    }
-}
-
-/// The name that a key of the program has in the key store of the tests.
-fn test_name(name: &str) -> String {
-    name.replace("ccomem-device-", "ccomem-test-")
-}
-
-impl KeyStore for Pc {
-    fn create(&self, name: &str) -> Result<Box<dyn PcKey>, Error> {
-        WindowsKeys.create(&test_name(name))
-    }
-
-    fn open(&self, name: &str) -> Result<Option<Box<dyn PcKey>>, Error> {
-        WindowsKeys.open(&test_name(name))
-    }
-
-    fn delete(&self, _name: &str) -> Result<bool, Error> {
-        panic!("sending never deletes a key");
-    }
-}
-
-impl Clock for Pc {
-    fn unix_ms(&self) -> u64 {
-        NOW * 1000 + self.running.get().as_millis() as u64
-    }
-
-    fn running(&self) -> Duration {
-        self.running.get()
-    }
-
-    fn wait(&self, time: Duration) {
-        self.running.set(self.running.get() + time);
-        let now = self.running.get().as_secs();
-        let (due, later) = self
-            .events
-            .take()
-            .into_iter()
-            .partition(|(at, _)| *at <= now);
-        *self.events.borrow_mut() = later;
-        let due: Vec<Event> = due;
-        due.iter().for_each(|(_, event)| event(self));
-    }
-}
-
-impl Stop for Pc {
-    fn asked(&self) -> bool {
-        self.running.get().as_secs() >= self.until.get()
-    }
-}
-
-impl Console for Pc {
-    fn say(&self, text: &str) {
-        self.said.borrow_mut().push(text.to_owned());
-    }
-
-    fn show(&self, bytes: &[u8]) {
-        self.shown.borrow_mut().extend_from_slice(bytes);
-    }
-
-    fn hear(&self, _most: Duration) -> Heard {
-        let typed = self.typed.borrow_mut().pop_front();
-        typed.map_or(Heard::Closed, |line| Heard::Line(line.to_owned()))
-    }
-
-    fn hear_secret(&self, _most: Duration) -> Heard {
-        panic!("no secret is asked for here");
-    }
-
-    fn attended(&self) -> bool {
-        false
-    }
-}
-
-impl Browser for Pc {
-    fn open(&self, _page: &Page) -> Result<(), Error> {
-        panic!("sending opens no browser");
-    }
-}
-
-impl Readers for Pc {
-    fn connect(&self) -> Result<Box<dyn Reader>, ReaderError> {
-        self.has.borrow_mut().connects += 1;
-        let reader = FakeReader(Rc::clone(&self.has));
-        reader.or_error(())?;
-        Ok(Box::new(reader))
-    }
-}
 
 fn no(error: &str) -> Value {
     json!({"ok": false, "error": error})
@@ -476,7 +109,7 @@ fn a_run_needs_a_link_and_its_key() {
     pc.home().remove_link().unwrap();
     pc.home().save_site(&site).unwrap();
     assert!(!pc.run(600));
-    assert_eq!(pc.said("This PC is not linked"), 1);
+    assert_eq!(pc.said("Nothing to do yet. Link this PC"), 1);
     assert_eq!(pc.has.borrow().connects, 0);
 }
 
@@ -977,10 +610,10 @@ fn a_second_run_is_refused() {
     let pc = Pc::new();
     pc.at(100, |pc| {
         pc.set_silver(6);
-        assert!(!pc.command(Command::Run));
+        assert!(pc.command(Command::Run));
     });
     assert!(pc.run(300));
-    assert_eq!(pc.said("CCOmem is running already"), 1);
+    assert_eq!(pc.said("CCOmem is already running"), 1);
     assert_eq!(pc.times(), [0, 100]);
     assert!(!pc.folder.join("run.lock").exists());
 }
@@ -1186,7 +819,10 @@ fn status_is_one_screen_of_facts() {
     pc.has.borrow_mut().error = Some(AWAY);
     assert!(pc.command(Command::Status));
     assert_eq!(pc.said("Last batch: 3 minutes ago, the site has it."), 1);
-    assert_eq!(pc.said("Reader: the reader does not run."), 1);
+    assert_eq!(
+        pc.said("The reader is not running. Start it with: ccomem start"),
+        1
+    );
 }
 
 #[test]

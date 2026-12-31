@@ -12,7 +12,7 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Security::{TOKEN_IMPERSONATE, TOKEN_QUERY};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_ProgramFiles, SHGetKnownFolderPath,
+    FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_System, SHGetKnownFolderPath,
 };
 
 /// A string that Windows allocated for the caller. Dropping this frees it.
@@ -37,6 +37,11 @@ pub fn local_app_data() -> Result<PathBuf> {
 /// `%ProgramFiles%` usually names), asked from Windows as well.
 pub fn program_files() -> Result<PathBuf> {
     known(&FOLDERID_ProgramFiles)
+}
+
+/// Windows' own folder for its programs and libraries.
+pub(crate) fn system_folder() -> Result<PathBuf> {
+    known(&FOLDERID_System)
 }
 
 /// Where Windows says one of its folders is.

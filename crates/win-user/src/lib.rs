@@ -1,11 +1,13 @@
 //! The Windows calls of the CCOmem app, each behind a safe function: hashing,
 //! random bytes, the key of a PC, protected storage, the person's own folder
 //! for application data, the machine's program folder, requests over HTTPS,
-//! opening their browser, asking the reader over its pipe, reading what is
-//! typed, and hearing Ctrl+C.
+//! opening their browser, asking the reader over its pipe, asking about its
+//! service and starting it, starting this project's other programs, reading
+//! what is typed, and hearing Ctrl+C.
 //!
-//! Nothing here needs administrator rights, and no window opens but
-//! the browser that [`open_browser`] is asked for.
+//! Nothing here needs administrator rights. No window opens but the browser
+//! that [`open_browser`] is asked for, and Windows' own question that
+//! [`start_reader_with_prompt`] leads to.
 //! The return value of every call is checked. A call that Windows refuses
 //! becomes an [`Error`] that names the call and carries the code Windows gave.
 //! No error holds any of the data that was passed in.
@@ -21,8 +23,10 @@ mod http;
 mod key;
 mod own_process;
 mod pipe;
+mod programs;
 mod protect;
 mod random;
+mod service;
 mod stop;
 
 pub use browser::open_browser;
@@ -33,8 +37,10 @@ pub use http::{request, request_unless, Address, HttpError, Limits, Response, St
 pub use key::{verify, Key};
 pub use own_process::{is_elevated, limit_library_search};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
+pub use programs::{run_setup, start_in_background, start_reader_with_prompt, Line, SetupStep};
 pub use protect::{protect, unprotect};
 pub use random::random;
+pub use service::{service_state, start_service, starts_with_windows, ServiceState};
 pub use stop::{listen_for_stop, stop_asked};
 
 use std::fmt;

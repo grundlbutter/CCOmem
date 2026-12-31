@@ -318,6 +318,15 @@ impl Link {
     }
 }
 
+/// How the app runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum App {
+    /// In a console window, where a person sees it.
+    Console,
+    /// Without one.
+    Background,
+}
+
 /// The program's own folder.
 pub struct Home {
     folder: PathBuf,
@@ -455,6 +464,36 @@ impl Home {
     pub fn ask_end(&self) -> Result<File, StateError> {
         self.held(APP_END, 1)
             .map_err(failed(APP_END, Trouble::Write))
+    }
+
+    /// Notes in the lock of the running app that it has no console window.
+    pub(crate) fn mark_background(&self, mut held: &File) -> Result<(), StateError> {
+        held.write_all(b"b").map_err(failed(APP, Trouble::Write))
+    }
+
+    /// The app of this Windows account that runs now, if there is one.
+    /// Asking leaves no trace.
+    pub fn running_app(&self) -> Option<App> {
+        const ALL: u32 = 7;
+        let place = self.place(APP);
+        let opened = File::options().read(true).share_mode(ALL).open(&place);
+        // Only a program that runs keeps others out. What a power cut left does not.
+        if opened.err()?.raw_os_error() != Some(HELD) {
+            return None;
+        }
+        match fs::metadata(&place).map_or(0, |about| about.len()) {
+            0 => Some(App::Console),
+            _ => Some(App::Background),
+        }
+    }
+
+    /// Removes a [`APP_END`] that nobody holds open, as a power cut leaves it.
+    /// The one that starts to run does this, so that it does not end at once.
+    pub fn forget_end(&self) {
+        // Windows removes the file when it closes. A command that waits for the end keeps it.
+        if self.end_asked() {
+            let _a_command_may_wait = self.held(APP_END, 1);
+        }
     }
 
     /// Whether another command wants the running app to end.

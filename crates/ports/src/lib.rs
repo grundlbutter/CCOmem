@@ -66,6 +66,20 @@ pub trait Web {
         body: &[u8],
         time_limit_ms: u32,
     ) -> Result<(u16, Vec<u8>), WebFailure>;
+
+    /// The same, for a program that may want to end meanwhile: as soon as `stop` says `true`,
+    /// the request may be given up, with [`WebFailure::TimedOut`]. One that cannot be given
+    /// up goes on to its end.
+    fn post_json_unless(
+        &self,
+        address: &str,
+        body: &[u8],
+        time_limit_ms: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(u16, Vec<u8>), WebFailure> {
+        let _cannot_be_given_up = stop;
+        self.post_json(address, body, time_limit_ms)
+    }
 }
 
 /// What time it is.

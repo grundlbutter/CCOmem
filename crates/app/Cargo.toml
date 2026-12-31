@@ -9,6 +9,11 @@ repository.workspace = true
 name = "ccomem"
 path = "src/main.rs"
 
+# The same without a console window.
+[[bin]]
+name = "ccomemw"
+path = "src/mainw.rs"
+
 [features]
 # A build for development and tests, never for a release. It asks a stand-in for the reader
 # and keeps its files in a folder that is named to it.
@@ -23,6 +28,9 @@ ccomem-win-ui = { path = "../win-ui" }
 ccomem-win-user = { path = "../win-user" }
 httparse = "1"
 serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[build-dependencies]
+embed-manifest = "1"
 
 [dev-dependencies]
 ccomem-ports = { path = "../ports", features = ["testkit"] }

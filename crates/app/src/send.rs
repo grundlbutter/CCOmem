@@ -44,6 +44,8 @@ pub enum End {
     NotAgreed,
     /// The link was ended or made anew on this PC while the program ran.
     LinkGone,
+    /// Home Assistant was switched off, and there is no site to send to.
+    NobodyLeft,
 }
 
 impl End {
@@ -87,6 +89,10 @@ impl fmt::Display for End {
                  To read it again: ccomem consent"
             }
             End::LinkGone => "The link of this PC was changed. This program run ends.",
+            End::NobodyLeft => {
+                "Home Assistant was switched off, and nothing goes to a site. \
+                 This program run ends."
+            }
         })
     }
 }

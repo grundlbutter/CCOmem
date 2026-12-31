@@ -5,6 +5,8 @@
 //! from outside is made of these in [`crate::ports`].
 
 use crate::address::Page;
+use crate::home_assistant::HaWay;
+use crate::programs::Programs;
 use crate::reader::Readers;
 use crate::state::Home;
 use crate::web::Web;
@@ -22,13 +24,15 @@ pub struct Outside<'a> {
     /// The way to the site.
     pub web: &'a dyn Web,
     /// The way to the person's own Home Assistant.
-    pub ha_web: &'a dyn ccomem_ports::Web,
+    pub ha_web: HaWay<'a>,
     pub clock: &'a dyn Clock,
     pub console: &'a dyn Console,
     pub keys: &'a dyn KeyStore,
     pub browser: &'a dyn Browser,
     pub random: &'a dyn Random,
     pub readers: &'a dyn Readers,
+    /// The other programs of this project, and the reader's service.
+    pub programs: &'a dyn Programs,
     pub window: &'a dyn Window,
     pub stop: &'a dyn Stop,
 }

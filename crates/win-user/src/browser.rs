@@ -17,10 +17,10 @@ const CALL: &str = "ShellExecuteExW";
 const LONGEST: usize = 2048;
 
 /// Windows' COM library, ready for this thread. Dropping this lets go of it.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn start() -> Com {
+    pub(crate) fn start() -> Com {
         // SAFETY: the first argument must be null, and a success is balanced by the one call in `drop`, on the same thread.
         let status = unsafe {
             CoInitializeEx(

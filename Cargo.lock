@@ -12,6 +12,7 @@ dependencies = [
  "ccomem-settings",
  "ccomem-win-ui",
  "ccomem-win-user",
+ "embed-manifest",
  "httparse",
  "serde_json",
 ]

@@ -2,10 +2,11 @@
 //! `characters`, `status`, `preview` and `sent`.
 
 use crate::batch::{self, BODY_MOST};
+use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::outside::{Heard, Outside};
 use crate::proto::shown;
-use crate::reader::{Book, Reader, ReaderError};
+use crate::reader::{Book, Reader};
 use crate::send::{seconds, End};
 use crate::state::{Choice, Home, Link, StateError};
 use ccomem_win_user::sha256;
@@ -28,9 +29,9 @@ fn linked(outside: &Outside, home: &Home) -> Option<Link> {
 
 type Connected = (Box<dyn Reader>, Book);
 
-fn ask_reader(outside: &Outside) -> Result<Connected, ReaderError> {
-    let mut reader = outside.readers.connect()?;
-    let book = reader.book()?;
+fn ask_reader(outside: &Outside) -> Result<Connected, NoReader> {
+    let mut reader = ensure::reader(outside, false)?;
+    let book = reader.book().map_err(NoReader::Failed)?;
     Ok((reader, book))
 }
 
@@ -38,8 +39,7 @@ fn ask_reader(outside: &Outside) -> Result<Connected, ReaderError> {
 fn reader_and_book(outside: &Outside) -> Option<Connected> {
     let asked = ask_reader(outside);
     if let Err(error) = &asked {
-        let text = format!("The reader could not be asked: {error}.");
-        outside.console.say(&text);
+        outside.console.say(&error.to_string());
     }
     asked.ok()
 }
@@ -184,7 +184,11 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
     if let Some(end) = end {
         say(end.to_string());
     }
-    let asked = ask_reader(outside).and_then(|(mut reader, book)| Ok((reader.clients()?, book)));
+    let mut whole = true;
+    let asked = ask_reader(outside).and_then(|(mut reader, book)| {
+        let clients = reader.clients().map_err(NoReader::Failed)?;
+        Ok((clients, book))
+    });
     let book = match asked {
         Ok((clients, book)) => {
             let unknown = clients.iter().filter(|client| !client.known).count();
@@ -204,15 +208,19 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
             }
             Some(book)
         }
-        Err(error) => {
-            say(format!("Reader: {error}."));
+        Err(why) => {
+            whole = why != NoReader::NotInstalled;
+            say(match why {
+                NoReader::Failed(error) => format!("Reader: {error}."),
+                why => why.to_string(),
+            });
             None
         }
     };
     let (link, last) = match (link, last) {
         (Some(link), Some(last)) => (link, last),
         // A link whose last batch cannot be told is not in order.
-        (link, _) => return link.is_none(),
+        (link, _) => return whole && link.is_none(),
     };
     say(match last.time {
         0 => String::from("Last batch: none yet."),
@@ -223,7 +231,7 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         ),
     });
     let Some(book) = book.filter(|_| end.is_none()) else {
-        return true;
+        return whole;
     };
     say(
         match batch::next(&book, &link, &last, false, BODY_MOST, &sha256) {

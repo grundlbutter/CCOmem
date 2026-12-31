@@ -168,6 +168,7 @@ impl Pc {
         Outside {
             web: self,
             ha_web: &common::NoHa,
+            programs: &common::NoPrograms(false),
             clock: self,
             console: self,
             keys: self,

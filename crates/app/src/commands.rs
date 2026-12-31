@@ -6,14 +6,14 @@ use crate::gate::{self, Shut};
 use crate::link;
 use crate::outside::Outside;
 use crate::ports::{Asking, HaKeyFile};
+use crate::send::seconds;
 use crate::show;
-use crate::state::{Home, StateError};
+use crate::startstop::{self, end_running};
+use crate::state::{App, Home, StateError};
 use ccomem_ha::{ha_off, ha_setup, ha_test, OffOutcome, SetupOutcome, TestOutcome, Verdict};
 use ccomem_ports::{Store, StoreError};
 use serde_json::Value;
 use std::fmt;
-use std::fs::File;
-use std::time::Duration;
 
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,10 +33,14 @@ pub enum Command {
     Characters,
     /// Read and send until the person ends it.
     Run,
+    /// The same without a console window. No word of a person means this.
+    RunInBackground,
     /// One screen of facts.
     Status,
-    /// Read and send in the background. It is not built yet.
+    /// Read and send in the background.
     Start,
+    /// Ask the running app to end.
+    Stop,
     /// The next batch, without sending it.
     Preview,
     /// The bodies that were sent last: a list, or the one with this place in it.
@@ -70,13 +74,15 @@ impl Command {
             | Command::Status
             | Command::Sent { .. }
             | Command::HaOff
+            | Command::RunInBackground
+            | Command::Stop
             | Command::NotYet => false,
         }
     }
 }
 
 /// The commands that are not in this build yet.
-const NOT_YET: [&str; 5] = ["install", "raw", "skip", "stop", "uninstall"];
+const NOT_YET: [&str; 3] = ["install", "raw", "uninstall"];
 
 /// The commands that there are, for a person.
 const COMMANDS: &str = "  ccomem link [--site <address>]   link this PC to your account
@@ -84,6 +90,8 @@ const COMMANDS: &str = "  ccomem link [--site <address>]   link this PC to your 
   ccomem consent                   the notice and your choices again
   ccomem characters                choose which characters are sent
   ccomem run                       read and send until you press Ctrl+C
+  ccomem start                     the same in the background
+  ccomem stop                      end it
   ccomem status                    where things stand
   ccomem preview                   the next batch, without sending it
   ccomem sent [<number>]           what was sent last
@@ -126,6 +134,7 @@ pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
         ["characters"] => Ok(Command::Characters),
         ["run"] => Ok(Command::Run),
         ["start"] => Ok(Command::Start),
+        ["stop"] => Ok(Command::Stop),
         ["status"] => Ok(Command::Status),
         ["preview"] => Ok(Command::Preview),
         ["sent"] => Ok(Command::Sent { which: None }),
@@ -173,6 +182,13 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         return false;
     }
     let outside = if open { outside } else { &shut };
+    if let Command::Link { site: Some(site) } = &command {
+        // The person agreed to the notice for this site, so it is theirs from now on.
+        if let Err(error) = keep_site(home, site) {
+            outside.console.say(&format!("{error}."));
+            return false;
+        }
+    }
     match command {
         Command::Version => {
             let version = crate::version();
@@ -189,18 +205,40 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         Command::Characters => show::characters(outside, home),
         Command::Run => {
             tidy(outside, home);
-            crate::run::run(outside, home)
+            crate::run::run(outside, home, App::Console)
         }
+        Command::RunInBackground => run_in_background(outside, home, open),
         Command::Status => show::status(outside, home),
         Command::Preview => show::preview(outside, home),
         Command::Sent { which } => show::sent(outside, home, which),
         Command::HaSetup | Command::HaTest | Command::HaOff => ha_command(&command, outside, home),
-        Command::Start | Command::NotYet => {
+        Command::Start => startstop::start(outside, home),
+        Command::Stop => startstop::stop(outside, home),
+        Command::NotYet => {
             outside
                 .console
                 .say("This command is not in this build yet.");
             false
         }
+    }
+}
+
+/// `ccomemw run`: the same without a console window. It asks nobody, so
+/// before the person agreed to the notice it ends at once.
+fn run_in_background(outside: &Outside, home: &Home, open: bool) -> bool {
+    if !open {
+        home.note(seconds(outside), "not-started", "not-agreed", 0);
+        return false;
+    }
+    tidy(outside, home);
+    crate::run::run(outside, home, App::Background)
+}
+
+/// Makes this the site of a PC that is not linked.
+fn keep_site(home: &Home, site: &Site) -> Result<(), StateError> {
+    match home.link()? {
+        None if home.settings()?.site() != site => home.save_site(site),
+        _ => Ok(()),
     }
 }
 
@@ -251,7 +289,10 @@ fn ha_command(command: &Command, outside: &Outside, home: &Home) -> bool {
             let done = ha_test(&mut console, outside.ha_web, &store, &key_file);
             done == TestOutcome::Answered(Verdict::Taken)
         }
-        _ => ha_off(&mut console, &mut store, &mut key_file) == OffOutcome::Off,
+        _ => {
+            home.forget_tried();
+            ha_off(&mut console, &mut store, &mut key_file) == OffOutcome::Off
+        }
     }
 }
 
@@ -266,57 +307,24 @@ fn tidy(outside: &Outside, home: &Home) {
     }
 }
 
-/// How long a command waits for the running app to end.
-const ENDING: Duration = Duration::from_secs(20);
-
-/// The time between two looks whether it has.
-const ENDING_LOOK: Duration = Duration::from_millis(200);
-
-/// Ends the running app of this Windows account, if there is one, and says
-/// so. No other one can start while the file it gives back is open. `None`
-/// when the app did not end in time.
-fn end_running(outside: &Outside, home: &Home) -> Option<File> {
-    let say = |text: &str| outside.console.say(text);
-    let asked = match home.only_app() {
-        Ok(Some(held)) => return Some(held),
-        Ok(None) => home.ask_end(),
-        Err(error) => Err(error),
-    };
-    let _asked = match asked {
-        Ok(asked) => asked,
-        Err(error) => {
-            say(&format!("{error}."));
-            return None;
-        }
-    };
-    say("CCOmem is running for this Windows account. It is ended first.");
-    let started = outside.clock.running();
-    while outside.clock.running().saturating_sub(started) < ENDING {
-        outside.clock.wait(ENDING_LOOK);
-        if let Ok(Some(held)) = home.only_app() {
-            say("It has ended.");
-            return Some(held);
-        }
-    }
-    say("It did not end in time.");
-    None
-}
-
 /// Ends the link of this PC, and the running app before that. An app that
 /// does not end in time cannot hold the unlinking up: it looks at the link
 /// before everything it sends.
 fn unlink_command(outside: &Outside, home: &Home) -> bool {
     tidy(outside, home);
-    let _held = match home.link() {
+    let ended = match home.link() {
         Ok(None) => None,
         _ => end_running(outside, home),
     };
-    link::unlink(outside, home)
+    let done = link::unlink(outside, home);
+    if let Some(ended) = ended {
+        ended.again(outside, home, false);
+    }
+    done
 }
 
-/// Links this PC, and asks which characters may be sent (PROTOCOL 3.9). A
-/// site that the person named becomes the site in the settings once the link
-/// stands, and not before.
+/// Links this PC, and asks which characters may be sent (PROTOCOL 3.9). An
+/// app that ran without a window is started again after that.
 fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     let settings = match home.settings() {
         Ok(settings) => settings,
@@ -327,32 +335,26 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     };
     let site = named.as_ref().unwrap_or(settings.site());
     // A PC that is linked already is told so, and its running app goes on.
-    let held = match home.link() {
+    let ended = match home.link() {
         Ok(None) => match end_running(outside, home) {
             None => return false,
-            held => held,
+            ended => ended,
         },
         _ => None,
     };
-    if held.is_some() {
+    if ended.is_some() {
         link::delete_unfinished(outside, home);
     }
-    if link::link(outside, home, site, settings.label()).is_err() {
-        return false;
-    }
-    drop(held);
-    if site != settings.site() {
-        if let Err(error) = home.save_site(site) {
-            let text = format!("The site was not kept for the next time: {error}.");
-            outside.console.say(&text);
-        }
-    }
-    if !show::characters(outside, home) {
+    let linked = link::link(outside, home, site, settings.label()).is_ok();
+    if linked && !show::characters(outside, home) {
         outside
             .console
             .say("To choose later which characters are sent: ccomem characters");
     }
-    true
+    if let Some(ended) = ended {
+        ended.again(outside, home, linked);
+    }
+    linked
 }
 
 #[cfg(test)]
@@ -380,18 +382,14 @@ mod tests {
             (&["help"], Command::Help),
             (&["consent"], Command::Consent),
             (&["start"], Command::Start),
+            (&["stop"], Command::Stop),
             (&["ha", "setup"], Command::HaSetup),
             (&["ha", "test"], Command::HaTest),
             (&["ha", "off"], Command::HaOff),
         ] {
             assert_eq!(parse(words), Ok(command));
         }
-        for words in [
-            vec!["install"],
-            vec!["uninstall"],
-            vec!["raw", "on"],
-            vec!["stop"],
-        ] {
+        for words in [vec!["install"], vec!["uninstall"], vec!["raw", "on"]] {
             assert_eq!(parse(&words), Ok(Command::NotYet), "{words:?}");
         }
     }

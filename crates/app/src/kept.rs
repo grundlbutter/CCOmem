@@ -3,8 +3,9 @@
 //! are sent; and its log, which holds the program's own words and whole
 //! numbers and never a text from outside.
 
+use crate::home_assistant::Tried;
 use crate::proto::{self, Standing};
-use crate::state::{broken, failed, Home, Keys, StateError, Trouble, LAST, SENT};
+use crate::state::{broken, failed, gone, Home, Keys, StateError, Trouble, LAST, SENT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -14,6 +15,9 @@ use std::io::Write;
 const SENT_KEPT: usize = 10;
 
 const LOG: &str = "app.log";
+
+/// What came of the last message to Home Assistant.
+const HA_LAST: &str = "ha-last.json";
 
 /// The most bytes of the log. Past that the older half is dropped.
 const LOG_MOST: u64 = 1024 * 1024;
@@ -135,6 +139,27 @@ impl Home {
     /// Keeps it, as long as this PC is linked with this key.
     pub fn save_last(&self, last: &Last) -> Result<(), StateError> {
         self.write_last(&last.key_id, &last.write())
+    }
+
+    /// Keeps what came of a message to Home Assistant, for `ccomem status`.
+    /// Nothing depends on it.
+    pub(crate) fn keep_tried(&self, tried: Tried) {
+        let mut keys = Keys::new();
+        keys.insert(String::from("time"), json!(tried.time));
+        keys.insert(String::from("result"), json!(tried.word));
+        let _only_a_screen_shows_it = self.write(HA_LAST, &keys);
+    }
+
+    /// What came of the last message to Home Assistant, as far as it is known.
+    pub fn tried(&self) -> Option<Tried> {
+        let keys = self.read(HA_LAST).ok()??;
+        let time = proto::whole(keys.get("time")?).ok()?;
+        Tried::read(time, keys.get("result")?.as_str()?)
+    }
+
+    /// Forgets it.
+    pub(crate) fn forget_tried(&self) {
+        let _only_a_screen_shows_it = gone(fs::remove_file(self.place(HA_LAST)));
     }
 
     /// Keeps a body before it is sent, under the number of its request.

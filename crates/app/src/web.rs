@@ -171,6 +171,16 @@ impl ccomem_ports::Web for HaWeb {
         body: &[u8],
         time_limit_ms: u32,
     ) -> Result<(u16, Vec<u8>), WebFailure> {
+        self.post_json_unless(address, body, time_limit_ms, &|| false)
+    }
+
+    fn post_json_unless(
+        &self,
+        address: &str,
+        body: &[u8],
+        time_limit_ms: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(u16, Vec<u8>), WebFailure> {
         let (secure, host, port, path) = allowed(address).ok_or(WebFailure::Other)?;
         let to = ccomem_win_user::Address {
             secure,
@@ -188,7 +198,7 @@ impl ccomem_ports::Web for HaWeb {
         };
         let headers = [("Content-Type", "application/json")];
         let started = Instant::now();
-        let over = || started.elapsed() >= whole;
+        let over = || started.elapsed() >= whole || stop();
         let answer = request_unless("POST", &to, &headers, body, &limits, &over);
         match answer.map_err(WebError::from) {
             Ok(Response { status, body }) => Ok((status, body)),

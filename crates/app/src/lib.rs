@@ -6,7 +6,8 @@
 //! unsafe code: what it needs from outside is passed in or reached through a
 //! small trait, so all of it can be tested without Windows. Next to such a
 //! trait stands the real thing, which only passes on to `ccomem-win-user`.
-//! The program `ccomem` only wires the two together.
+//! [`program`] wires the two together, for the program `ccomem` and for
+//! `ccomemw`, the same without a console window.
 
 #![forbid(unsafe_code)]
 
@@ -14,12 +15,16 @@ pub mod address;
 pub mod batch;
 pub mod commands;
 pub mod door;
+pub mod ensure;
 pub mod gate;
+pub mod home_assistant;
 pub mod kept;
 pub mod link;
 pub mod listener;
 pub mod outside;
 pub mod ports;
+pub mod program;
+pub mod programs;
 pub mod proto;
 pub mod reader;
 pub mod run;
@@ -27,6 +32,7 @@ pub mod send;
 pub mod show;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
+pub mod startstop;
 pub mod state;
 pub mod web;
 

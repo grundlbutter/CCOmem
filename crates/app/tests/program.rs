@@ -9,7 +9,11 @@ const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Runs the program with these words. Nobody can type into it.
 fn run(words: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_ccomem"))
+    run_file(env!("CARGO_BIN_EXE_ccomem"), words)
+}
+
+fn run_file(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(program)
         .args(words)
         .stdin(Stdio::null())
         .creation_flags(NO_WINDOW)
@@ -20,6 +24,50 @@ fn run(words: &[&str]) -> (Option<i32>, String) {
         output.status.code(),
         String::from_utf8(output.stdout).unwrap(),
     )
+}
+
+/// The program without a console window.
+const WINDOWLESS: &str = env!("CARGO_BIN_EXE_ccomemw");
+
+/// The number in a program's file that says whether Windows gives it a
+/// console: 3 with one, 2 without.
+fn subsystem(program: &str) -> u16 {
+    let file = std::fs::read(program).unwrap();
+    let start = u32::from_le_bytes(file[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&file[start..start + 4], b"PE\0\0");
+    // It stands 68 bytes into the header that follows the 24 bytes of the first one.
+    let place = start + 24 + 68;
+    u16::from_le_bytes(file[place..place + 2].try_into().unwrap())
+}
+
+#[test]
+fn one_has_a_console_and_one_has_none() {
+    assert_eq!(subsystem(env!("CARGO_BIN_EXE_ccomem")), 3);
+    assert_eq!(subsystem(WINDOWLESS), 2);
+}
+
+#[test]
+fn both_run_with_ordinary_rights() {
+    for program in [env!("CARGO_BIN_EXE_ccomem"), WINDOWLESS] {
+        let file = std::fs::read(program).unwrap();
+        let holds = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+        assert!(holds("level=\"asInvoker\"") && !holds("level=\"requireAdministrator\""));
+        assert!(holds("Microsoft.Windows.Common-Controls"));
+    }
+}
+
+#[test]
+fn the_one_without_a_window_takes_one_word() {
+    // The real folder is not touched: a wrong word ends the program before that.
+    for words in [
+        &[][..],
+        &["status"],
+        &["run", "now"],
+        &["help"],
+        &["--version"],
+    ] {
+        assert_eq!(run_file(WINDOWLESS, words), (Some(2), String::new()));
+    }
 }
 
 /// The normal build. Only commands that touch no file and no key are run,
@@ -47,7 +95,7 @@ mod release {
     #[test]
     fn a_command_of_a_later_build_says_so() {
         let text = String::from("This command is not in this build yet.\n");
-        for words in [&["install"][..], &["stop"], &["raw", "on"]] {
+        for words in [&["install"][..], &["uninstall"], &["raw", "on"]] {
             assert_eq!(run(words), (Some(1), text.clone()));
         }
     }

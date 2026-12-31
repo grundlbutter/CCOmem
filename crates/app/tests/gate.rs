@@ -5,7 +5,7 @@
 mod common;
 
 use ccomem_app::address::{site_address, upload_address, Address, Page, Site};
-use ccomem_app::commands::{parse, run};
+use ccomem_app::commands::{parse, run, Command};
 use ccomem_app::gate::{agreed, is_open, READ_FIRST};
 use ccomem_app::outside::{
     Browser, Clock, Console, Heard, KeyStore, Outside, PcKey, Stop, Window, WindowsRandom,
@@ -17,11 +17,12 @@ use ccomem_app::web::{Web, WebError};
 use ccomem_notice::{Answer, Notice};
 use ccomem_ports::{Store, WebFailure};
 use ccomem_win_user::{sha256, Error, PipeError};
-use common::{agreed_to, random_text, set, NOW};
+use common::{agreed_to, random_text, set, NoPrograms, NOW};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const SITE: &str = "https://example.com";
@@ -71,8 +72,12 @@ struct Pc {
     running: Cell<Duration>,
     connects: Cell<usize>,
     requests: Cell<usize>,
-    messages: Cell<usize>,
+    messages: Messages,
 }
+
+/// How many messages Home Assistant got.
+#[derive(Default)]
+struct Messages(AtomicUsize);
 
 impl Pc {
     fn new(attended: bool, answers: &[Option<Answer>]) -> Pc {
@@ -86,7 +91,7 @@ impl Pc {
             running: Cell::default(),
             connects: Cell::default(),
             requests: Cell::default(),
-            messages: Cell::default(),
+            messages: Messages::default(),
         }
     }
 
@@ -118,9 +123,14 @@ impl Pc {
     }
 
     fn command(&self, words: &[&str]) -> bool {
+        self.does(parse(words).unwrap())
+    }
+
+    fn does(&self, command: Command) -> bool {
         let outside = Outside {
             web: self,
-            ha_web: self,
+            ha_web: &self.messages,
+            programs: &NoPrograms(self.attended),
             clock: self,
             console: self,
             keys: self,
@@ -130,7 +140,7 @@ impl Pc {
             window: self,
             stop: self,
         };
-        run(parse(words).unwrap(), &outside, &self.home())
+        run(command, &outside, &self.home())
     }
 
     /// Pipe connections, requests to a site and messages to Home Assistant.
@@ -138,7 +148,7 @@ impl Pc {
         (
             self.connects.get(),
             self.requests.get(),
-            self.messages.get(),
+            self.messages.0.load(Ordering::SeqCst),
         )
     }
 
@@ -201,9 +211,9 @@ impl Web for Pc {
     }
 }
 
-impl ccomem_ports::Web for Pc {
+impl ccomem_ports::Web for Messages {
     fn post_json(&self, _: &str, _: &[u8], _: u32) -> Result<(u16, Vec<u8>), WebFailure> {
-        self.messages.set(self.messages.get() + 1);
+        self.0.fetch_add(1, Ordering::SeqCst);
         let taken = br#"{"ok": true, "integration": "cco", "format": 1}"#;
         Ok((200, taken.to_vec()))
     }
@@ -294,6 +304,17 @@ fn a_closed_gate_ends_the_command() {
     }
 }
 
+/// The program without a console window asks nobody and says nothing.
+#[test]
+fn without_a_window_nobody_is_asked() {
+    for pc in [Pc::new(true, &[]), Pc::linked(true, &[])] {
+        assert!(!pc.does(Command::RunInBackground));
+        assert_eq!((pc.said().len(), pc.used()), (0, (0, 0, 0)));
+        let log = std::fs::read_to_string(pc.folder.join("app.log")).unwrap();
+        assert_eq!(log, format!("{NOW} not-started not-agreed 0\n"));
+    }
+}
+
 #[test]
 fn a_person_sees_the_notice_first() {
     for words in GATED {
@@ -316,7 +337,7 @@ fn after_a_yes_the_command_goes_on() {
     // Where each command gets to: the reader, the site or Home Assistant.
     let key = ["http://127.0.0.1:8123", "made-up-secret-key"];
     for (words, on, used) in [
-        (&["run"][..], true, (4, 0, 0)),
+        (&["run"][..], true, (1, 0, 0)),
         (&["link", "--site", SITE], false, (0, 1, 0)),
         (&["characters"], true, (1, 0, 0)),
         (&["preview"], true, (1, 0, 0)),

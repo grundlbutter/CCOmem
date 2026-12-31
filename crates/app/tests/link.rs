@@ -7,20 +7,22 @@ mod common;
 
 use ccomem_app::address::{site_address, Address, Page, Site};
 use ccomem_app::commands::{self, Command};
+use ccomem_app::gate::Shut;
 use ccomem_app::link::{link, unlink, NotLinked};
 use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
     WindowsRandom,
 };
+use ccomem_app::programs::Programs;
 use ccomem_app::proto::{check_code, check_text, Refusal};
-use ccomem_app::reader::InstalledReader;
 use ccomem_app::state::{Home, Trouble};
 use ccomem_app::web::{Step, Web, WebError, WinHttp};
-use ccomem_win_user::{sha256, Error};
-use common::{agreed_to, random_text, set, Door, NoHa, NoWindow, Server, CODE, NOW};
+use ccomem_win_user::{sha256, Error, ServiceState, SetupStep};
+use common::{agreed_to, random_text, set, Door, NoHa, NoPrograms, NoWindow, Server, CODE, NOW};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::windows::fs::OpenOptionsExt;
@@ -107,12 +109,13 @@ impl Pc {
         Outside {
             web: &WinHttp,
             ha_web: &NoHa,
+            programs: &NoPrograms(false),
             clock: self,
             console: self,
             keys: self,
             browser: self,
             random: &WindowsRandom,
-            readers: &InstalledReader,
+            readers: &Shut,
             window: &NoWindow,
             stop: &CtrlC,
         }
@@ -850,6 +853,102 @@ fn unlinking_ends_a_running_app_first() {
     assert!(app.join().unwrap());
     assert!(pc.said("It is ended first.") && pc.said("It has ended."));
     pc.check_nothing_left_of_the_app();
+}
+
+/// The other programs of a PC whose app can be started without a window.
+struct Restarts {
+    home: Home,
+    starts: Cell<usize>,
+    app: RefCell<Option<File>>,
+}
+
+impl Programs for Restarts {
+    fn reader_there(&self) -> bool {
+        true
+    }
+
+    fn service(&self) -> ServiceState {
+        ServiceState::NotInstalled
+    }
+
+    fn with_windows(&self) -> Option<bool> {
+        None
+    }
+
+    fn start_service(&self) -> Result<(), Error> {
+        panic!("a service was started");
+    }
+
+    fn ask_for_reader(&self) -> Result<bool, Error> {
+        panic!("Windows was made to ask the person");
+    }
+
+    fn start_app(&self) -> Result<(), Error> {
+        self.starts.set(self.starts.get() + 1);
+        *self.app.borrow_mut() = self.home.only_app().unwrap();
+        Ok(())
+    }
+
+    fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
+        panic!("setup was started");
+    }
+}
+
+/// An app that runs until it is asked to end.
+fn runs_until_asked(home: Home, background: bool) -> JoinHandle<()> {
+    let mut held = home.only_app().unwrap().unwrap();
+    if background {
+        held.write_all(b"b").unwrap();
+    }
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while !home.end_asked() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+    })
+}
+
+#[test]
+fn only_a_link_starts_the_app_again() {
+    for (ran, answer, starts) in [
+        (Some(true), "yes", 1),
+        (Some(true), "no", 0),
+        (Some(false), "yes", 0),
+        (None, "yes", 0),
+    ] {
+        let pc = Pc::new(Plays::HandOver, &[(QUESTION, answer)]);
+        pc.agree();
+        let programs = Restarts {
+            home: pc.home(),
+            starts: Cell::new(0),
+            app: RefCell::default(),
+        };
+        let mut outside = pc.outside();
+        outside.programs = &programs;
+        let app = ran.map(|background| runs_until_asked(pc.home(), background));
+        let link = Command::Link {
+            site: Some(pc.site()),
+        };
+        let linked = commands::run(link, &outside, &pc.home());
+        pc.browser_is_done();
+        assert_eq!(linked, answer == "yes");
+        assert_eq!(programs.starts.get(), starts, "{ran:?} {answer}");
+        assert_eq!(pc.said("It has ended."), ran.is_some());
+        assert_eq!(pc.said("CCOmem is running in the background."), starts == 1);
+        app.map(JoinHandle::join);
+        // The site that the person agreed to is theirs, linked or not.
+        assert_eq!(pc.home().settings().unwrap().site(), &pc.site());
+        if !linked {
+            continue;
+        }
+        // Unlinking ends it too, and starts nothing.
+        drop(programs.app.take());
+        let app = runs_until_asked(pc.home(), true);
+        assert!(commands::run(Command::Unlink, &outside, &pc.home()));
+        app.join().unwrap();
+        assert_eq!(programs.starts.get(), starts);
+    }
 }
 
 #[test]
