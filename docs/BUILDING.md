@@ -160,8 +160,8 @@ The app can also be built with the cargo feature `stand-in` (a switch that is se
 That is for tests and development, and never used for a release. Such a build says DEVELOPMENT BUILD in its
 first line and in `status`, and refuses to run with administrator rights ([DESIGN.md](DESIGN.md), section 2).
 
-**Do not expect two builds to give the same bytes.** The hash of a file that you built says nothing about a file
-that somebody else built, and a difference between the two proves nothing either way.
+**Do not expect two builds to give the same bytes.** The hash of a file that you built says nothing about a
+file that somebody else built, and a difference between the two proves nothing either way.
 
 ## 5. The dependencies
 
