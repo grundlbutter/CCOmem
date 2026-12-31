@@ -145,9 +145,10 @@ pub const MIN_FRAMES: usize = 8;
 pub type Stale = BTreeMap<u64, u64>;
 
 /// The length of the frame whose header lies at `at`, when that header is
-/// plausible: a length from 4 to the shape's longest frame, and a message
-/// number in the shape's range. `None` when it is not, and when fewer than
-/// four bytes lie at `at`.
+/// plausible: a length from 4 to the shape's longest frame that is also less
+/// than the buffer's size (a longer one can never lie in it whole), and a
+/// message number in the shape's range. `None` when it is not, and when
+/// fewer than four bytes lie at `at`.
 ///
 /// A length of 4 is a frame with an empty payload. This check is wider than
 /// the one in [`crate::frames`], because here the place of the frame is
@@ -155,6 +156,7 @@ pub type Stale = BTreeMap<u64, u64>;
 pub fn header_ok(shape: &RingShape, bytes: &[u8], at: usize) -> Option<usize> {
     let (length, number) = frames::header_at(bytes, at)?;
     let believed = (HEADER..=shape.max_frame).contains(&length)
+        && length < shape.size
         && (shape.min_number..=shape.max_number).contains(&number);
     believed.then_some(length)
 }
@@ -341,8 +343,12 @@ pub fn confirm(
     if !shape.usable() {
         return Ok(0);
     }
-    let Ok(around) = Around::read(memory, shape, start) else {
-        return Ok(0);
+    let around = match Around::read(memory, shape, start) {
+        Ok(around) => around,
+        // A client that has ended has no memory to look at: that is an
+        // error, not "no buffer here".
+        Err(MemError::Gone) => return Err(MemError::Gone),
+        Err(_) => return Ok(0),
     };
     let Some(write) = around.write_position(shape) else {
         return Ok(0);
@@ -2464,10 +2470,12 @@ mod tests {
             client.store_write();
             assert_eq!(count(0, &none), whole);
 
-            // A client that is gone before the look: 0, as with check. One
-            // that goes during the look: an error.
+            // A client that is gone, before the look or during it: an error.
             memory.set_gone(true);
-            assert_eq!(confirm(&memory, &shape, start, 0, &none), Ok(0));
+            assert_eq!(
+                confirm(&memory, &shape, start, 0, &none),
+                Err(MemError::Gone)
+            );
             memory.set_gone(false);
             memory.set_gone_after(2);
             assert_eq!(
