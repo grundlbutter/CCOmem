@@ -7,6 +7,8 @@
 
 pub mod builds;
 pub mod hero;
+pub mod items;
+pub mod json;
 pub mod source;
 
 /// The version of this crate, as the workspace manifest declares it.

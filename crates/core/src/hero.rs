@@ -209,10 +209,10 @@ fn gives_a_character(character: &CharacterFields) -> bool {
 
 /// No address below this is a place in a program's memory: Windows keeps the
 /// first 64 KiB unused.
-const LOWEST: u64 = 0x1_0000;
+pub(crate) const LOWEST: u64 = 0x1_0000;
 
 /// The address that the eight bytes at `addr` hold.
-fn address_at(source: &dyn Source, addr: u64) -> Option<u64> {
+pub(crate) fn address_at(source: &dyn Source, addr: u64) -> Option<u64> {
     u64_at(&source.read(addr, 8)?, 0)
 }
 
@@ -253,7 +253,7 @@ fn is_record(source: &dyn Source, build: &Build, base: u64) -> bool {
 
 /// The number that `field` of the record at `base` holds. `None` when the
 /// field is a guess, cannot be read, or has no size that a number has.
-fn number(source: &dyn Source, base: u64, field: &Field) -> Option<u64> {
+pub(crate) fn number(source: &dyn Source, base: u64, field: &Field) -> Option<u64> {
     let (offset, size) = field.span()?;
     let bytes = source.read(base.checked_add(offset)?, size)?;
     number_at(&bytes, 0, size)
