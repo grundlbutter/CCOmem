@@ -32,7 +32,7 @@ pub struct Setup {
     pub data_pipe: String,
     /// The name of the raw pipe, if that is served.
     pub raw_pipe: Option<String>,
-    /// Whom the pipes belong to.
+    /// Whom the pipes and the files belong to.
     pub owner: Owner,
     /// When it ends by itself. `None`: only when it is told to.
     pub ends: Option<Ends>,
@@ -114,7 +114,7 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
     let pipe = |name: &str| PipeServer::create(name, Access::InteractiveUsers, setup.owner);
     let data_server = pipe(&setup.data_pipe)?;
     let raw_server = setup.raw_pipe.as_deref().map(pipe).transpose()?;
-    let store = Store::open(&setup.folder).map_err(RunError::Folder)?;
+    let store = Store::open(&setup.folder, setup.owner).map_err(RunError::Folder)?;
     let books = Arc::new(Books::new(&setup.folder, store.clone()));
     let reader = Reader {
         store,

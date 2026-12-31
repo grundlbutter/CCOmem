@@ -4,24 +4,23 @@
 //! the pipe and says who may open it, learns from Windows who is calling, and carries whole
 //! requests and answers, with limits on their size and on the time they may take.
 
+use crate::descriptor::Descriptor;
 use crate::token::Token;
 use crate::{last_code, last_error, Result, WinError};
 use std::cell::UnsafeCell;
-use std::ffi::c_void;
 use std::fmt;
-use std::mem::{replace, size_of};
+use std::mem::replace;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_OWNER, ERROR_IO_PENDING,
-    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_OWNER, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::SDDL_REVISION_1;
-use windows_sys::Win32::Security::{RevertToSelf, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::RevertToSelf;
 use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
@@ -64,15 +63,16 @@ pub enum Access {
     InteractiveUsers,
 }
 
-/// Whom a pipe belongs to. A caller can ask Windows for the owner of the pipe they opened,
-/// and tells by it whether the real reader is at the other end: Windows lets nobody without
-/// administrator rights make a pipe that belongs to Administrators.
+/// Whom the reader's pipes and files belong to. A caller can ask Windows for the owner of the
+/// pipe they opened, and tells by it whether the real reader is at the other end: Windows lets
+/// nobody without administrator rights make a pipe that belongs to Administrators. Nor a file,
+/// and by that the reader knows its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// The group Administrators. The service makes its pipes so.
+    /// The group Administrators. The service makes its pipes and its files so.
     Administrators,
     /// No owner is named, and Windows takes the account the program runs as. The way for
-    /// tests makes its pipes so.
+    /// tests makes them so.
     ThisAccount,
 }
 
@@ -410,45 +410,14 @@ fn ended(pipe: &OwnedHandle, notes: &Notes, wait: bool) -> Outcome {
     }
 }
 
-#[link(name = "advapi32")]
-extern "system" {
-    // This repository's check for keys refuses every word of 40 letters or more, and the
-    // name of this Windows call has 52. So the name is written in two halves, and the call
-    // has a shorter name in this file. It makes a security descriptor from its text.
-    #[link_name = concat!("ConvertStringSecurityDescriptor", "ToSecurityDescriptorW")]
-    fn descriptor_from_text(
-        text: *const u16,
-        revision: u32,
-        descriptor: *mut *mut c_void,
-        size: *mut u32,
-    ) -> BOOL;
-}
-
-/// The name of that call, for an error value.
-const DESCRIPTOR_FROM_TEXT: &str =
-    concat!("ConvertStringSecurityDescriptor", "ToSecurityDescriptorW");
-
 /// Makes one instance of a pipe. The first one is asked for in the way that fails when a
 /// pipe of this name exists already.
 fn instance(name: &str, who: Access, owner: Owner, first: bool) -> Result<OwnedHandle> {
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let path = wide(&format!(r"\\.\pipe\{name}"));
-    let text = wide(who.descriptor(owner));
-    let mut descriptor = null_mut();
-    // SAFETY: `text` is a UTF-16 string that ends with a zero, `descriptor` is a place for
-    // one pointer, and the size is not asked for.
-    let made = unsafe {
-        descriptor_from_text(text.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut())
-    };
-    if made == 0 {
-        return Err(last_error(DESCRIPTOR_FROM_TEXT));
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        // A program that this one starts does not get the pipe.
-        bInheritHandle: 0,
-    };
+    let descriptor = Descriptor::new(who.descriptor(owner))?;
+    // A program that this one starts does not get the pipe.
+    let attributes = descriptor.attributes();
     let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -469,22 +438,12 @@ fn instance(name: &str, who: Access, owner: Owner, first: bool) -> Result<OwnedH
             &attributes,
         )
     };
-    let created = if handle == INVALID_HANDLE_VALUE {
-        Err(last_error("CreateNamedPipeW"))
-    } else {
-        // SAFETY: Windows just gave out this handle and nothing else holds it, so this
-        // value alone closes it.
-        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
-    };
-    // SAFETY: Windows gave this pointer out to be freed with this call, and it is freed
-    // once: nothing uses it after this line.
-    let freed = unsafe { LocalFree(descriptor) }.is_null();
-    let pipe = created?;
-    // The call gives back nothing when it has freed the memory.
-    if !freed {
-        return Err(last_error("LocalFree"));
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(last_error("CreateNamedPipeW"));
     }
-    Ok(pipe)
+    // SAFETY: Windows just gave out this handle and nothing else holds it, so this value
+    // alone closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 /// The server's end of a pipe: where the reader waits for callers.
@@ -900,13 +859,6 @@ mod tests {
         }
         assert_eq!(Outcome::Stopped.moved("ReadFile"), Err(PipeError::Stopped));
         assert_eq!(Outcome::TimeUp.moved("ReadFile"), Err(PipeError::TimedOut));
-    }
-
-    #[test]
-    fn the_long_name_is_put_together() {
-        assert_eq!(DESCRIPTOR_FROM_TEXT.len(), 52);
-        assert!(DESCRIPTOR_FROM_TEXT.starts_with("ConvertString"));
-        assert!(DESCRIPTOR_FROM_TEXT.ends_with("DescriptorW"));
     }
 
     #[test]

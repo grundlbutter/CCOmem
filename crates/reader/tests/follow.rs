@@ -15,6 +15,7 @@ use ccomem_reader::follow::Follower;
 use ccomem_reader::ring_life::{Search, Searcher};
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::BookSource;
+use ccomem_win_read::Owner;
 use game::Folder;
 use ring::{attribute, compose, deposit, gold, item_gone, line, list, FakeRing};
 use std::collections::BTreeSet;
@@ -36,7 +37,7 @@ struct Bench {
 
 fn bench() -> Bench {
     let folder = Folder::new();
-    let store = Store::open(&folder.0).unwrap();
+    let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     let user = Sid::parse("S-1-5-21-1-2-3-1").unwrap();
     let memory = FakeMemory::new();
     let mut world = World::new(&all()[0]);

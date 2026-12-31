@@ -7,8 +7,8 @@
 //!
 //! It also makes the local pipes through which other programs on the same PC ask for data,
 //! and learns from Windows who is calling on one. And it speaks with Windows' service
-//! manager, asks where two of Windows' folders are and whose a folder is, and reads one
-//! number of the registry.
+//! manager, asks where two of Windows' folders are and whose a folder or a file is, makes the
+//! reader's own files, and reads one number of the registry.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
@@ -22,9 +22,11 @@
     )
 )]
 
+mod descriptor;
 mod folder;
 mod game;
 mod machine;
+mod own_file;
 mod own_process;
 mod pipe;
 mod service;
@@ -36,6 +38,7 @@ pub use game::{
     ACCESS_QUERY_AND_READ, GAME_CLIENT, MAX_READ,
 };
 pub use machine::{machine_number, program_data, program_files};
+pub use own_file::{make_file, open_file};
 pub use own_process::{
     is_elevated, is_local_system, keep_memory_out_of_reports, limit_library_search,
 };

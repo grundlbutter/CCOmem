@@ -8,9 +8,12 @@ use ccomem_core::kinds::Event;
 use ccomem_reader::books::{Books, SAVE_EVERY};
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::BookSource;
+use ccomem_win_read::{is_elevated, Owner};
 use game::Folder;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::{symlink_file, OpenOptionsExt};
 use std::sync::Arc;
 
 const ALPHA: u64 = 1_000_101;
@@ -22,7 +25,7 @@ fn user(last: u32) -> Sid {
 }
 
 fn books(folder: &Folder) -> Arc<Books> {
-    let store = Store::open(&folder.0).unwrap();
+    let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     Arc::new(Books::new(&folder.0, store))
 }
 
@@ -113,6 +116,100 @@ fn a_minute_of_changes_is_six_writes() {
     assert_eq!(SAVE_EVERY, 10_000);
 }
 
+/// Somebody put a file where a new book is written, and holds it open to read along. `sharing`
+/// says what others may do with it meanwhile.
+fn planted(path: &std::path::Path, sharing: u32) -> fs::File {
+    fs::write(path, "planted").unwrap();
+    let mut open = fs::OpenOptions::new();
+    open.read(true).share_mode(sharing).open(path).unwrap()
+}
+
+fn read_along(held: &mut fs::File) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    held.seek(SeekFrom::Start(0)).unwrap();
+    held.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+/// To read and to write, but not to remove.
+const NOT_REMOVED: u32 = 3;
+/// All three.
+const ALL: u32 = 7;
+
+#[test]
+fn a_file_that_somebody_holds_open_gets_no_book() {
+    for (sharing, before_the_start) in [
+        (NOT_REMOVED, true),
+        (NOT_REMOVED, false),
+        (ALL, true),
+        (ALL, false),
+    ] {
+        let folder = Folder::new();
+        let me = user(1);
+        let new = file(&folder, &me).with_extension("book.new");
+        let first = before_the_start.then(|| planted(&new, sharing));
+        let books = books(&folder);
+        let mut held = first.unwrap_or_else(|| planted(&new, sharing));
+
+        enter(&books, &me, 1, ALPHA, "Alpha");
+        books.save_all();
+
+        assert_eq!(read_along(&mut held), b"planted", "{sharing}");
+        if sharing == NOT_REMOVED {
+            assert_eq!(folder.names(), ["S-1-5-21-1-2-3-1.book.new"]);
+        }
+        // Nothing is lost: once nobody holds that file, the book is saved.
+        drop(held);
+        books.save_all();
+        assert_eq!(folder.names(), ["S-1-5-21-1-2-3-1.book"]);
+        assert!(holds(&fs::read(file(&folder, &me)).unwrap(), "Alpha"));
+    }
+}
+
+/// The real reader takes only files of administrators or the system for its own.
+#[test]
+fn a_planted_book_is_not_taken_for_the_readers_own() {
+    if is_elevated() != Ok(false) {
+        println!("skipped: what this process makes belongs to administrators");
+        return;
+    }
+    let folder = Folder::new();
+    let me = user(1);
+    let forger = books(&folder);
+    enter(&forger, &me, 1, ALPHA, "Alpha");
+    forger.save_all();
+
+    let store = Store::open(&folder.0, Owner::Administrators).unwrap();
+    let real = Arc::new(Books::new(&folder.0, store));
+
+    assert_eq!(json(&real, &me), "[]");
+    assert_eq!(folder.names(), ["S-1-5-21-1-2-3-1.book.bad"]);
+    // Nor does it write a book that would belong to somebody else.
+    enter(&real, &me, 1, BRAVO, "Bravo");
+    real.save_all();
+    assert_eq!(folder.names(), ["S-1-5-21-1-2-3-1.book.bad"]);
+}
+
+/// A link in the place of one account's book would lead to the book of another.
+#[test]
+fn a_link_is_no_book() {
+    let folder = Folder::new();
+    let (me, other) = (user(1), user(2));
+    let first = books(&folder);
+    enter(&first, &other, 1, BRAVO, "Bravo");
+    first.save_all();
+    let link = file(&folder, &me);
+    if symlink_file(file(&folder, &other), &link).is_err() {
+        println!("skipped: this account may not make a link to a file");
+        return;
+    }
+
+    let second = books(&folder);
+
+    assert_eq!(json(&second, &me), "[]");
+    assert!(json(&second, &other).contains("Bravo"));
+}
+
 #[test]
 fn a_damaged_file_is_put_aside() {
     let folder = Folder::new();
@@ -153,7 +250,7 @@ fn what_cannot_be_read_is_not_written_over() {
 fn a_skipped_character_leaves_the_file() {
     let folder = Folder::new();
     let me = user(1);
-    let store = Store::open(&folder.0).unwrap();
+    let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     let books = Arc::new(Books::new(&folder.0, store.clone()));
     enter(&books, &me, 1, ALPHA, "Alpha");
     enter(&books, &me, 2, BRAVO, "Bravo");

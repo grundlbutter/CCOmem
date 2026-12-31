@@ -33,6 +33,7 @@ pub mod args;
 pub mod books;
 pub mod client;
 pub mod console;
+mod files;
 pub mod follow;
 pub mod json;
 pub mod ops;

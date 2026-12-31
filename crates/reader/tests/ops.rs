@@ -12,7 +12,7 @@ use ccomem_reader::request::parse;
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::{BookSource, NoBooks, World};
 use ccomem_reader::{Answer, Handler};
-use ccomem_win_read::{Caller, StopFlag};
+use ccomem_win_read::{Caller, Owner, StopFlag};
 use game::driver::{Protect, StandIn};
 use game::{character, game, open, owner, Folder, MadeUp, SOMEBODY_ELSE};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ fn bench_with(books: impl FnOnce(&Caller) -> Box<dyn BookSource>) -> Bench {
     let folder = Folder::new();
     let reader = Reader {
         world: World::only(open(&game)).unwrap(),
-        store: Store::open(&folder.0).unwrap(),
+        store: Store::open(&folder.0, Owner::ThisAccount).unwrap(),
         books: books(&me),
         raw: false,
         stop: StopFlag::new().unwrap(),
@@ -379,7 +379,7 @@ fn a_skipped_character_is_not_in_the_book() {
     assert_eq!(bench.rev(), after);
     assert_eq!(bench.data("book"), book(&bench, "1003", &rest));
 
-    bench.reader.store = Store::open(&bench.folder.0).unwrap();
+    bench.reader.store = Store::open(&bench.folder.0, Owner::ThisAccount).unwrap();
     assert_eq!(bench.data("book"), book(&bench, "1003", &rest));
     assert_eq!(bench.data("unskip 1001"), "{\"ok\": true}");
     assert!(bench.rev() > after);

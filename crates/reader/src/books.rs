@@ -8,8 +8,9 @@
 //! The file is `<identifier>.book` in the reader's folder. It is read when the book is first
 //! needed, and written when the book has changed, at most every 10 seconds. It is written
 //! beside the old one and then takes its name, so there is always one whole file. A file that
-//! is no book is put aside under the name `<identifier>.book.bad`.
+//! is no book, or that somebody else made, is put aside under the name `<identifier>.book.bad`.
 
+use crate::files;
 use crate::store::{Sid, Store};
 use crate::world::{lock, BookSource};
 use crate::{note, Word};
@@ -18,8 +19,8 @@ use ccomem_core::bookfile::{from_bytes, to_bytes, MAX_FILE};
 use ccomem_core::builds::SERIAL;
 use ccomem_core::kinds::Event;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -64,7 +65,7 @@ impl Books {
     pub fn new(folder: &Path, store: Store) -> Books {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().ends_with(".book.new") {
-                // What stays is written over, or removed by a skip.
+                // One that stays is never written into. Its book is saved once it is gone.
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -149,10 +150,7 @@ impl Books {
         if unsaved {
             self.write(user, &shelf, &mut file, 0)?;
         }
-        let remove = |more| match fs::remove_file(self.path(user, more)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        let remove = |more| files::remove(&self.path(user, more));
         // One that stays does not keep the other.
         remove(".bad").and(remove(".new"))
     }
@@ -215,14 +213,8 @@ impl Books {
     }
 
     fn replace(&self, user: &Sid, bytes: &[u8]) -> io::Result<()> {
-        let new = self.path(user, ".new");
-        let written = File::create(&new)
-            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-            .and_then(|()| fs::rename(&new, self.path(user, "")));
-        if written.is_err() {
-            let _ = fs::remove_file(&new);
-        }
-        written
+        let (place, new) = (self.path(user, ""), self.path(user, ".new"));
+        files::replace(&place, &new, bytes, self.store.owner())
     }
 
     fn path(&self, user: &Sid, more: &str) -> PathBuf {
@@ -249,18 +241,13 @@ impl Books {
     }
 
     /// Reads the file of an account. A book without a character when there is none, or when it
-    /// is no book: then it is put aside. `None` when it cannot be read, or not be put aside.
-    /// Then nothing is kept, because writing would destroy it, and the next call tries again.
+    /// is no book of the reader's own: then it is put aside. `None` when it cannot be read, or
+    /// not be put aside. Then nothing is kept, because writing would destroy it, and the next
+    /// call tries again.
     fn read(&self, user: &Sid) -> Option<Book> {
         let path = self.path(user, "");
-        let bytes = File::open(&path).and_then(|file| {
-            let mut bytes = Vec::new();
-            // One byte more than is allowed shows that it is too long.
-            file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        });
-        let book = match bytes {
-            Ok(bytes) => from_bytes(&bytes),
+        let book = match files::read(&path, MAX_FILE as u64, self.store.owner()) {
+            Ok(bytes) => bytes.and_then(|bytes| from_bytes(&bytes)),
             Err(error) if error.kind() == ErrorKind::NotFound => return Some(Book::new()),
             Err(_) => {
                 note(Word::BookRefused, &[]);

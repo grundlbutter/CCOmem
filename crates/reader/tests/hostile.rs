@@ -13,7 +13,7 @@ use ccomem_reader::request::{parse, Request};
 use ccomem_reader::store::Store;
 use ccomem_reader::world::{NoBooks, World};
 use ccomem_reader::{Answer, Handler, Limits};
-use ccomem_win_read::{Caller, GameProcess, StopFlag, GAME_CLIENT, MAX_CONNECTIONS};
+use ccomem_win_read::{Caller, GameProcess, Owner, StopFlag, GAME_CLIENT, MAX_CONNECTIONS};
 use common::client::Client;
 use common::{limits, Served, With};
 use game::driver::CREATE_NO_WINDOW;
@@ -141,7 +141,7 @@ impl Played {
         };
         let reader = Reader {
             world: World::only(process).unwrap(),
-            store: Store::open(&folder.0).unwrap(),
+            store: Store::open(&folder.0, Owner::ThisAccount).unwrap(),
             books: Box::new(NoBooks),
             raw: true,
             stop: StopFlag::new().unwrap(),
@@ -233,7 +233,7 @@ fn a_client_that_ended_with_259_is_dropped() {
 fn a_folder_in_the_place_of_a_list() {
     let folder = Folder::new();
     std::fs::create_dir(folder.0.join("skip-S-1-5-18.txt")).unwrap();
-    let opened = Store::open(&folder.0);
+    let opened = Store::open(&folder.0, Owner::ThisAccount);
     assert!(opened.is_ok(), "{opened:?}");
 }
 

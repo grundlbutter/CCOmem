@@ -5,10 +5,12 @@
 //! of the user, which is checked before it is used ([`Sid`]). The file is plain text: a
 //! first line that says what it is, and then one id on each line.
 
+use crate::files;
 use crate::world::lock;
+use ccomem_win_read::Owner;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +60,8 @@ pub enum StoreError {
 #[derive(Debug, Clone)]
 pub struct Store {
     folder: PathBuf,
+    /// Whom the reader's files belong to.
+    owner: Owner,
     lists: Arc<Mutex<BTreeMap<Sid, Arc<List>>>>,
 }
 
@@ -73,11 +77,11 @@ struct List {
 impl Store {
     /// Reads the lists that are kept in this folder. The folder must be there.
     ///
-    /// A file that is not what this program writes, or that cannot be read, is renamed, with
-    /// `.broken` after its name, and that user's list is empty. If it cannot be renamed
-    /// either, it stays: nothing in the place of one user's list stops the others from being
-    /// served. Files with other names are left alone.
-    pub fn open(folder: &Path) -> io::Result<Store> {
+    /// A file that is not what this program writes, that does not belong to `owner`, or that
+    /// cannot be read, is renamed, with `.broken` after its name, and that user's list is
+    /// empty. If it cannot be renamed either, it stays: nothing in the place of one user's
+    /// list stops the others from being served. Files with other names are left alone.
+    pub fn open(folder: &Path, owner: Owner) -> io::Result<Store> {
         let mut lists = BTreeMap::new();
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -86,7 +90,8 @@ impl Store {
                 continue;
             };
             let path = entry.path();
-            match read_file(&path).ok().and_then(|bytes| read_list(&bytes)) {
+            let bytes = files::read(&path, MAX_FILE, owner).ok().flatten();
+            match bytes.and_then(|bytes| read_list(&bytes)) {
                 Some(ids) => {
                     let list = List {
                         ids: Mutex::new(ids),
@@ -102,8 +107,14 @@ impl Store {
         }
         Ok(Store {
             folder: folder.to_path_buf(),
+            owner,
             lists: Arc::new(Mutex::new(lists)),
         })
+    }
+
+    /// Whom the reader's files belong to.
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
     }
 
     /// The ids that this user said to skip.
@@ -143,19 +154,15 @@ impl Store {
         Ok(true)
     }
 
-    /// Writes a new file and then gives it the name of the old one. So at every moment
-    /// there is one whole file under that name.
+    /// Writes the file of one user.
     fn write(&self, user: &Sid, list: &BTreeSet<u64>) -> io::Result<()> {
         let mut text = FIRST_LINE.to_string();
         for uid in list {
             text.push_str(&format!("{uid}\n"));
         }
         let new = self.folder.join(format!("skip-{}.new", user.as_str()));
-        let mut file = File::create(&new)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&new, self.folder.join(file_name(user)))
+        let place = self.folder.join(file_name(user));
+        files::replace(&place, &new, text.as_bytes(), self.owner)
     }
 }
 
@@ -167,15 +174,6 @@ fn file_name(user: &Sid) -> String {
 /// The user whose file has this name, if it is the name of such a file.
 fn user_of(name: &str) -> Option<Sid> {
     Sid::parse(name.strip_prefix("skip-")?.strip_suffix(".txt")?)
-}
-
-/// What is in a file. One byte more than is allowed shows that it is too long.
-fn read_file(path: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 /// The ids in a file, or `None` when it is not what [`Store::write`] writes.

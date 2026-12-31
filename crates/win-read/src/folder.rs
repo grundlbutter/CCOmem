@@ -1,4 +1,4 @@
-//! Whose a folder is.
+//! Whose a folder or a file is.
 
 use crate::token::identifier_text;
 use crate::{last_error, Result, WinError};
@@ -25,23 +25,30 @@ const TRUSTED: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
 /// Both questions are asked of one open handle, so both answers are about the same folder.
 /// The folder is opened for asking only, and an error says that it could not be asked.
 pub fn is_administrators_folder(path: &Path) -> Result<bool> {
-    let failed = |call| {
-        move |error: std::io::Error| WinError {
-            call,
-            code: error.raw_os_error().unwrap_or(0) as u32,
-        }
-    };
     let folder = OpenOptions::new()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
         // The first lets a folder be opened at all. The second opens a link itself and not
         // what it leads to.
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(failed("CreateFileW"))?;
+        .map_err(from_io("CreateFileW"))?;
     let about = folder.metadata();
-    let kind = about.map_err(failed("GetFileInformationByHandle"))?;
+    let kind = about.map_err(from_io("GetFileInformationByHandle"))?;
     let kind = kind.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
-    Ok(kind == FILE_ATTRIBUTE_DIRECTORY && TRUSTED.contains(&owner(&folder)?.as_str()))
+    Ok(kind == FILE_ATTRIBUTE_DIRECTORY && owner_is_trusted(&folder)?)
+}
+
+/// The error value for a call that the standard library made.
+pub(crate) fn from_io(call: &'static str) -> impl Fn(std::io::Error) -> WinError {
+    move |error| WinError {
+        call,
+        code: error.raw_os_error().unwrap_or(0) as u32,
+    }
+}
+
+/// Whether an open file or folder belongs to the system or to the group Administrators.
+pub(crate) fn owner_is_trusted(file: &File) -> Result<bool> {
+    Ok(TRUSTED.contains(&owner(file)?.as_str()))
 }
 
 /// The owner of an open file or folder, as the text of a security identifier.

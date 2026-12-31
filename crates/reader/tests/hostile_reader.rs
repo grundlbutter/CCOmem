@@ -23,7 +23,7 @@ use ccomem_reader::source::ProcessMemory;
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::{BookSource, World as Table};
 use ccomem_reader::Handler;
-use ccomem_win_read::{Caller, StopFlag};
+use ccomem_win_read::{Caller, Owner, StopFlag};
 use game::{game, open, Folder, SOMEBODY_ELSE};
 use ring::{gold, list, FakeRing};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -80,7 +80,7 @@ fn user() -> Sid {
 }
 
 fn books(folder: &Folder) -> Arc<Books> {
-    let store = Store::open(&folder.0).unwrap();
+    let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     Arc::new(Books::new(&folder.0, store))
 }
 
@@ -245,7 +245,7 @@ fn a_65th_character_takes_place_of_oldest() {
 #[test]
 fn skip_and_unskip_at_once_agree() {
     let folder = Folder::new();
-    let store = Store::open(&folder.0).unwrap();
+    let store = Store::open(&folder.0, Owner::ThisAccount).unwrap();
     let books = Arc::new(Books::new(&folder.0, store.clone()));
     let reader = Reader {
         world: Table::with(Way::StandIn, || Ok(Vec::new()), |_| unreachable!()),

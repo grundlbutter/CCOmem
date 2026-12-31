@@ -88,7 +88,8 @@ rights.
     crates/core        no dependencies, no unsafe, no Windows calls: protobuf and frame reading, the receive buffer,
                        the numbers per game build, decoding, the guards, the book, JSON writing
     crates/win-read    Windows calls of the reader: process list, opening and reading a game client, the pipe
-                       server, the service. The only crate that may read another process's memory.
+                       server, the service, the reader's own files. The only crate that may read another
+                       process's memory.
     crates/win-user    Windows calls of the app: hashing, the key store, protected storage, random bytes, HTTPS,
                        the pipe client, opening the browser
     crates/win-ui      Windows calls of the windows: the notice of section 6, and setup's choices and messages
@@ -173,7 +174,9 @@ built on.
 6. **The book.** One per Windows user, keyed by character id: what is known of each character, in the shape
    `PROTOCOL.md` section 5 gives a character. Kept in memory and in `%ProgramData%\CCOmem\reader\` (a folder
    only administrators and the system can open), written at most every 10 s, so warehouses seen yesterday are
-   still known today. Its file is replaced in one step (written beside, flushed, renamed). At most 64
+   still known today. Its file is replaced in one step (written beside, flushed, renamed). The new file is
+   always made afresh, for administrators and the system only: the reader never writes into one that is
+   there, and reads none that belongs to anybody else, or a link. At most 64
    characters; when a 65th comes, the one seen longest ago is dropped. `skip <id>` deletes what is kept of
    that character at once and keeps it away until `unskip <id>`; the skipped ids lie in a file beside the
    book. After a power cut the file can be older than
