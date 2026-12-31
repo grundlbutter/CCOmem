@@ -67,10 +67,11 @@ not asked for (section 3, point 2); the first 8 bytes of the record still are. I
 reader's pipe names.
 
 The app has no such switch in a normal build. A build with the cargo feature `stand-in` (a switch that is
-set when the program is built, and never used for a release) adds two options:
+set when the program is built, and never used for a release) adds these options:
 `--stand-in <data pipe name> <reader program file>` (which pipe to ask, and which program must be answering
-on it) and `--home <folder>` (where its own files lie instead of the person's folder). Such a build refuses
-to run with administrator rights and says DEVELOPMENT BUILD in its first line and in `status`.
+on it), `--home <folder>` (where its own files lie instead of the person's folder) and `--no-browser`
+(linking prints the address instead of opening a browser). Such a build refuses to run with administrator
+rights and says DEVELOPMENT BUILD in its first line and in `status`.
 
 Why two halves: the part that needs administrator rights is the part that should be small and should not be
 able to talk to the internet; the part that talks to the internet should have no more rights than the person.
