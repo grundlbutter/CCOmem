@@ -69,7 +69,8 @@ put data in, until the member unlinks it.
 - **An upload proves nothing about the game.** A person can send made-up data into their own account. A site
   must not treat what it gets as proof.
 - **Home Assistant over `http`.** In your own network the message and the key of the integration may travel
-  without encryption.
+  without encryption. On a PC that is taken along to another network, they go to whatever answers at that
+  address there. For such a PC use an `https` address, or run `ccomem ha off` before you leave.
 - **An administrator of the PC** can read all of it, and can change the programs.
 - **The numbers per game build are compiled in.** A new build of the game needs a new version of CCOmem.
   Until then it reads none of your data from that build and says so.

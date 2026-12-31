@@ -27,6 +27,10 @@ const TRIES: usize = 3;
 const WHAT_IT_SENDS: &str = "This sends the names, levels and silver of your characters, who is \
      online, and your totals to the Home Assistant whose address you give.";
 const WHAT_IT_NEEDS: &str = "It needs the Classic Conquer integration there, which shows a key.";
+/// Said when the address starts with `http://`, before anything is sent there or kept.
+const NOT_ENCRYPTED: &str = "This address is not encrypted: whoever can listen in the network can \
+     read the messages and the key. On a PC that you take along to other networks, use an https \
+     address, or run ccomem ha off before you leave.";
 const KEY_QUESTION: &str = "The key the integration shows (it is not shown as you type):";
 const CONNECTED: &str = "Connected. The sensors appear in Home Assistant with the first message.";
 const TEST_TAKEN: &str = "Home Assistant took the test message. The connection works.";
@@ -100,6 +104,9 @@ pub fn ha_setup(
         }
     };
 
+    if address.as_str().starts_with("http://") {
+        console.say(NOT_ENCRYPTED);
+    }
     console.say(&format!("Sending a test message to {address}"));
     let target = webhook(&address, &key);
     let result = post(web, &target, &test_message(), TIME_LIMIT_MS);
@@ -446,6 +453,11 @@ mod tests {
                 said("It needs the Classic Conquer integration there, which shows a key."),
                 Line::Asked(ADDRESS_QUESTION.to_string()),
                 Line::AskedSecret(KEY_QUESTION.to_string()),
+                said(
+                    "This address is not encrypted: whoever can listen in the network can read \
+                     the messages and the key. On a PC that you take along to other networks, \
+                     use an https address, or run ccomem ha off before you leave."
+                ),
                 said("Sending a test message to http://homeassistant.local:8123"),
                 said("Connected. The sensors appear in Home Assistant with the first message."),
             ]
@@ -467,8 +479,9 @@ mod tests {
     fn setup_with_a_typed_address() {
         let mut pc = Pc::new();
         pc.web.answer(200, TAKEN);
-        let (outcome, _) = pc.setup(&[" HTTPS://Example.com/ ", &format!(" {} ", secret())]);
+        let (outcome, console) = pc.setup(&[" HTTPS://Example.com/ ", &format!(" {} ", secret())]);
         assert_eq!(outcome, SetupOutcome::Connected);
+        assert!(!console.said().iter().any(|text| text.contains("encrypted")));
         assert_eq!(
             pc.addresses(),
             [format!("https://example.com/api/webhook/{}", secret())]

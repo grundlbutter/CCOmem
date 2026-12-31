@@ -218,6 +218,9 @@ ends, it sends one last message that says so. `ccomem ha test` sends a message w
 
 An address inside your own network may start with `http://`. **Then the message and the integration's key
 travel over that network without encryption.** For any other address the program insists on `https://`. The
+program does not know which network the PC is in. On a PC that you take along to another network, the message
+and the key go to whatever answers at that address there. For such a PC use an `https://` address, or run
+`ccomem ha off` before you leave. `ccomem ha setup` says so too when the address starts with `http://`. The
 key is kept on this PC in `ha.bin`, protected by Windows for your Windows account.
 
 `ccomem ha off` ends this and removes the key from the PC. Unlinking from a site does not.
