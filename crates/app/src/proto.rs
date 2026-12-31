@@ -500,8 +500,9 @@ pub struct Standing {
     /// Seconds to wait between batches. Never below 60, whatever the answer said.
     pub interval: u64,
     /// Ids of characters that must not be sent again, at most 64. They are
-    /// checked against nothing else: the door may name only characters of
-    /// the batch it answers, and the code that sent the batch knows which.
+    /// checked against nothing else here: the door may name only characters
+    /// of the batch it answers. `Sender::send` drops every other id, and
+    /// linking, which sends no batch, drops them all.
     pub skip: Vec<u64>,
     /// Whether the account allows sightings of other players at all.
     pub players: bool,

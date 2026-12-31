@@ -267,7 +267,13 @@ impl<'a> Sender<'a> {
         self.seen = last.time;
         let done = match answer {
             Ok((200, body)) => match proto::standing(&body) {
-                Ok(standing) => self.accepted(&batch, &mut last, size.get(), &standing),
+                Ok(mut standing) => {
+                    // The reader deletes what it is told to skip, so a site has
+                    // a say only over the characters that it was just sent.
+                    let sent = |uid: &u64| batch.sections.contains_key(uid);
+                    standing.skip.retain(sent);
+                    self.accepted(&batch, &mut last, size.get(), &standing)
+                }
                 Err(_) => self.not_understood(&mut last),
             },
             Ok((status, body)) => match proto::refusal(status, &body) {

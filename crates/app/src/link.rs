@@ -351,7 +351,7 @@ impl Attempt<'_> {
                 return Err(why);
             }
         };
-        let mut link = Link {
+        let link = Link {
             site: self.site.clone(),
             site_name: self.found.name.clone(),
             upload: self.found.door.clone(),
@@ -360,13 +360,13 @@ impl Attempt<'_> {
             account,
             number,
             resend: standing.resend.clone(),
+            // No character was sent yet, so what the answer says to skip does not count.
             skip: Vec::new(),
             allowed: Vec::new(),
             refused: Vec::new(),
             sightings: gate::shares(self.home, self.site),
             other: Default::default(),
         };
-        link.remember_skip(&standing.skip);
         if let Err(error) = self.home.save_link(&link) {
             let mut next = |clock_ms: u64| Ok(proto::next_number(number, clock_ms));
             self.take_back(&signed, &["/v1/unlink"], &mut next);

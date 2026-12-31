@@ -227,6 +227,58 @@ fn a_skipped_character_is_dropped() {
     assert!(last.accepted.contains_key(&ALPHA) && !last.accepted.contains_key(&BRAVO));
 }
 
+/// PROTOCOL 6: the door names only characters of the batch that it answers. A
+/// door that names others must not have the reader delete what the site was
+/// never sent, nor push a real entry off the list with made-up ids.
+#[test]
+fn a_site_skips_only_what_it_was_just_sent() {
+    let pc = Pc::new();
+    let charlie = character(CHARLIE, "Charlie", 1);
+    let bravo = character(BRAVO, "Bravo", 1);
+    let characters = [bravo, charlie];
+    pc.has.borrow_mut().book.characters.extend(characters);
+    // Never for Bravo, no answer yet for Charlie.
+    pc.change(|link| link.choose(BRAVO, false));
+    let before = pc.link();
+    let unknown = CHARLIE + 1_000;
+    pc.door().standing["skip"] = json!([BRAVO, CHARLIE, unknown]);
+    for second in (60..600).step_by(60) {
+        pc.at(second, move |pc| {
+            pc.set_silver(second);
+            let from = unknown + second * 64;
+            let made_up: Vec<u64> = (from..from + 64).collect();
+            pc.door().standing["skip"] = json!(made_up);
+        });
+    }
+    assert!(pc.run(600));
+    assert!(pc.times().len() > 5);
+    assert!(pc.bodies().iter().all(|body| {
+        let body = body.to_string();
+        body.contains("Alpha") && !body.contains("Bravo") && !body.contains("Charlie")
+    }));
+    assert_eq!(pc.has.borrow().skipped, [0u64; 0]);
+    assert_eq!(pc.link().skip, before.skip);
+    assert_eq!(pc.link().choice(BRAVO), Choice::Never);
+    assert_eq!(pc.link().choice(CHARLIE), Choice::NotAsked);
+    assert_eq!(pc.said("the site says to skip"), 0);
+    let last = pc.home().last(&before.key_id).unwrap();
+    assert!(last.skip.is_empty() && last.accepted.contains_key(&ALPHA));
+
+    // A character that was allowed, but is not in this very batch, stays too.
+    let pc = Pc::new();
+    let bravo = character(BRAVO, "Bravo", 1);
+    pc.has.borrow_mut().book.characters.push(bravo);
+    pc.change(|link| link.choose(BRAVO, true));
+    pc.at(60, |pc| {
+        pc.set_silver(7);
+        pc.door().standing["skip"] = json!([BRAVO, ALPHA]);
+    });
+    assert!(pc.run(100));
+    assert!(!pc.bodies()[1].to_string().contains("Bravo"));
+    assert_eq!(pc.has.borrow().skipped, [ALPHA]);
+    assert_eq!(pc.link().skip, [ALPHA]);
+}
+
 // ---- The answers of the door ----
 
 /// A status with its answers one after the other, whether the run goes on,

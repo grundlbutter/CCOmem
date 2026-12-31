@@ -367,10 +367,9 @@ fn a_pc_is_linked_and_unlinked() {
         (kept.account.as_str(), kept.site_name.as_str()),
         ("alpha", "Example")
     );
-    assert_eq!(
-        (kept.resend.as_str(), kept.skip.as_slice()),
-        ("r-1", &[7][..])
-    );
+    // The door's answer named a character to skip, but was sent none.
+    assert_eq!(kept.resend, "r-1");
+    assert_eq!(kept.skip, [0u64; 0]);
     assert_eq!(
         Some(&kept.key_id),
         pc.door.lock().unwrap().approved.as_ref()

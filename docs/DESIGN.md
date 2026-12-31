@@ -255,9 +255,10 @@ built on.
    batch's bytes for `preview` and for sending. The last ten sent bodies are kept in
    `%LOCALAPPDATA%\CCOmem\sent\`; `ccomem sent` lists them, and `ccomem unlink` removes them.
 6. **The narrowing rule.** An answer of the site can make the app send less (skip a character, wait longer,
-   stop). Nothing in an answer makes it send more, changes its numbers, or deletes its key. Of an answer's
-   text only the account's name and the site's name are ever shown, and only cleaned: printable characters,
-   at most 64 of them.
+   stop). It can have the app skip only characters of the batch that it answers; every other id in it is
+   ignored, for the reader deletes what it keeps of a skipped character. Nothing in an answer makes it send
+   more, changes its numbers, or deletes its key. Of an answer's text only the account's name and the site's
+   name are ever shown, and only cleaned: printable characters, at most 64 of them.
 7. **Files.** `%LOCALAPPDATA%\CCOmem\`: `settings.json` (the site's address, the person's choices),
    `link.json` (`PROTOCOL.md` 9), `last.json` (what came of the last batch, and hashes of what the site
    has), `skipped.json` (the ids that a site said to skip on a link that is gone; each leaves the file by the

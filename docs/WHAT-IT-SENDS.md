@@ -188,6 +188,9 @@ An answer of the site can make the program send **less**: skip a character, wait
 ask for a full batch, which holds only what you allowed anyway, and say that a newer version exists. The
 program then tells you, and downloads nothing.
 
+The reader on your PC deletes what it keeps of a skipped character (`WHAT-IT-READS.md`). So a site can have
+the program skip only characters that were in the batch it is answering. Other ids in an answer are ignored.
+
 No answer can make the program send a character that you did not allow, or anything about other players.
 None can change the address it sends to, make it open an address, run something, or delete its key. The
 rules are in [PROTOCOL.md](PROTOCOL.md), section 6.

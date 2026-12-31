@@ -28,6 +28,7 @@ There is no e-mail address for reports. Leave out keys, account names and charac
 | Only this PC's key can send for this PC. | The key is made by Windows' own key store and marked as not exportable. Every request is signed. |
 | Nobody can link a PC from a browser on another device. | See below. |
 | A false answer of a site cannot make the program send more. | Answers can only narrow what is sent (`PROTOCOL.md`, rule 4). What is sent for the first time, or again, needs a yes at the PC. |
+| A site cannot have the reader delete a character that it was not sent. | "Skip" counts only for characters of the batch that the site is answering. A character that you refused, or were not asked about, is never in a batch. |
 | Batches go to one place. | The upload address is on the site's host or a name under it, is shown before linking, and is kept with the link. |
 | Setup is not led astray. | The part with administrator rights takes no path and no folder from an environment variable, starts no command shell, follows no link, and does not work in a temporary folder. |
 
