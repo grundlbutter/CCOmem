@@ -331,11 +331,12 @@ mod tests {
             ),
             concat!(
                 r"11. Make the folder X:\People\alpha\Local Data\CCOmem for your own CCOmem ",
-                "settings.",
+                "settings. If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
                 r#"12. Keep your answer to the notice and "start" = "windows" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
+                " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
                 "13. Write the sign-in entry CCOmem for your Windows account. Its command: ",
@@ -401,6 +402,7 @@ mod tests {
             concat!(
                 r#"13. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
+                " If setup was started with administrator rights, it leaves that out.",
             ),
             "14. Remove the sign-in entry CCOmem of your Windows account, if there is one.",
         ];
@@ -431,6 +433,7 @@ mod tests {
             concat!(
                 r#"12. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
+                " If setup was started with administrator rights, it leaves that out.",
             )
         );
         assert_eq!(
@@ -556,11 +559,13 @@ mod tests {
             ),
             concat!(
                 r"13. Make the folder <your local application data folder>\CCOmem for your ",
-                "own CCOmem settings, if it is not there (not looked at yet).",
+                "own CCOmem settings, if it is not there (not looked at yet). If setup was ",
+                "started with administrator rights, it leaves that out.",
             ),
             concat!(
                 r#"14. Keep your answer to the notice and "start" = "windows" in "#,
                 r"<your local application data folder>\CCOmem\settings.json.",
+                " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
                 "15. Write the sign-in entry CCOmem for your Windows account. Its command: ",

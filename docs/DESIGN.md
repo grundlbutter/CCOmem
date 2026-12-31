@@ -460,7 +460,12 @@ them on a real PC yet.
    also after "Close": it needs no link.
 
 A setup program that was itself started with administrator rights installs in one go. It does not start the
-app or the link then, and says how the person does that.
+app or the link then, and says how the person does that. It also writes nothing into the person's own folder:
+any program of theirs can put a link there that leads somewhere else, and what is written through it would be
+written with these rights. So the answers of step 3 are not kept. The last window says that, and the app shows
+the notice again, with the question about other players, before it does anything for the first time. An answer
+from an earlier install still counts. The entry among the person's sign-in programs is set all the same: it
+is in the registry, and holds a fixed command. Until the person agreed, that program ends at once.
 
 **Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks one question, with a box that
 is not ticked: "Also unlink this PC and remove my own CCOmem files and key (this Windows account only)".

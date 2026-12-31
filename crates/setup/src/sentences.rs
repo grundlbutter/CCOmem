@@ -124,13 +124,22 @@ pub const APP_NOT_STARTED_WITH_RIGHTS: &str =
      not start it. To link this PC, open an ordinary console window and start ccomem.exe from \
      the program folder with the word link.";
 
+/// Added to it. In the person's own folder any program of theirs can put a link that leads
+/// somewhere else, so a process with these rights does not write there.
+pub const NOTHING_KEPT_WITH_RIGHTS: &str =
+    "Setup with administrator rights writes nothing into your own folders, so your answers in \
+     this setup were not kept. CCOmem shows you the notice again, with the question about other \
+     players, before it does anything for the first time. If you agreed to it before, that \
+     answer still counts.";
+
 /// Added to it for a person who ticked the box for Home Assistant.
 pub const HOME_ASSISTANT_YOURSELF: &str =
     "To set up Home Assistant, start it there with the words ha setup.";
 
 /// Added to it for a person who chose "Start with Windows".
 pub const STARTS_AT_NEXT_SIGN_IN: &str =
-    "CCOmem starts by itself the next time you sign in to Windows.";
+    "CCOmem starts by itself the next time you sign in to Windows, and does nothing before you \
+     agreed to the notice.";
 
 /// Added to the sentence of a step that ended after the programs were put in place.
 pub const PROGRAMS_ARE_THERE: &str =
@@ -446,20 +455,26 @@ pub fn plan_write_entry(command: &str) -> String {
 
 /// The folder of the person's own settings is not there.
 pub fn plan_make_settings_folder(folder: &str) -> String {
-    format!("Make the folder {folder} for your own CCOmem settings.")
+    format!("Make the folder {folder} for your own CCOmem settings. {PLAN_NOT_WITH_RIGHTS}")
 }
 
 /// Nobody looked whether the folder of the person's own settings is there.
 pub fn plan_make_settings_folder_if_missing(folder: &str) -> String {
     format!(
         "Make the folder {folder} for your own CCOmem settings, if it is not there \
-         {NOT_LOOKED_AT}."
+         {NOT_LOOKED_AT}. {PLAN_NOT_WITH_RIGHTS}"
     )
 }
 
+/// Said of the person's own settings and the folder for them.
+pub const PLAN_NOT_WITH_RIGHTS: &str =
+    "If setup was started with administrator rights, it leaves that out.";
+
 /// The person's settings: their answer to the notice, and the word for their choice of start.
 pub fn plan_keep_choices(key: &str, word: &str, file: &str) -> String {
-    format!("Keep your answer to the notice and \"{key}\" = \"{word}\" in {file}.")
+    format!(
+        "Keep your answer to the notice and \"{key}\" = \"{word}\" in {file}. {PLAN_NOT_WITH_RIGHTS}"
+    )
 }
 
 /// CCOmem starts when the person signs in. The command is the last thing in the line.
@@ -523,7 +538,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 50] = [
+    const OF_THE_WINDOWS: [(&str, &str); 51] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -588,12 +603,20 @@ mod tests {
              start ccomem.exe from the program folder with the word link.",
         ),
         (
+            NOTHING_KEPT_WITH_RIGHTS,
+            "Setup with administrator rights writes nothing into your own folders, so your \
+             answers in this setup were not kept. CCOmem shows you the notice again, with the \
+             question about other players, before it does anything for the first time. If you \
+             agreed to it before, that answer still counts.",
+        ),
+        (
             HOME_ASSISTANT_YOURSELF,
             "To set up Home Assistant, start it there with the words ha setup.",
         ),
         (
             STARTS_AT_NEXT_SIGN_IN,
-            "CCOmem starts by itself the next time you sign in to Windows.",
+            "CCOmem starts by itself the next time you sign in to Windows, and does nothing \
+             before you agreed to the notice.",
         ),
         (
             PROGRAMS_ARE_THERE,
@@ -813,16 +836,19 @@ mod tests {
             ),
             (
                 plan_make_settings_folder("X:\\Bravo"),
-                "Make the folder X:\\Bravo for your own CCOmem settings.",
+                "Make the folder X:\\Bravo for your own CCOmem settings. If setup was started \
+                 with administrator rights, it leaves that out.",
             ),
             (
                 plan_make_settings_folder_if_missing("X:\\Bravo"),
                 "Make the folder X:\\Bravo for your own CCOmem settings, if it is not there \
-                 (not looked at yet).",
+                 (not looked at yet). If setup was started with administrator rights, it \
+                 leaves that out.",
             ),
             (
                 plan_keep_choices("key", "word", "X:\\Bravo\\a.json"),
-                "Keep your answer to the notice and \"key\" = \"word\" in X:\\Bravo\\a.json.",
+                "Keep your answer to the notice and \"key\" = \"word\" in X:\\Bravo\\a.json. If \
+                 setup was started with administrator rights, it leaves that out.",
             ),
             (
                 plan_write_sign_in_entry("Alpha", "COMMAND"),

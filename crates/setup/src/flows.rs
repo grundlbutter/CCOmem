@@ -296,7 +296,11 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     if status == Status::NoEntry {
         said.push(status.sentence());
     }
-    if !keep(ports.store, &decision, choice) {
+    // In the person's own folder any program of theirs can put a link that leads somewhere
+    // else. So nothing is written there with administrator rights, and CCOmem asks again: a
+    // missing answer is no yes.
+    let elevated = ports.rights.is_elevated();
+    if !elevated && !keep(ports.store, &decision, choice) {
         said.push(say::CHOICES_NOT_KEPT);
     }
     let with_windows = choice == Choice::StartWithWindows;
@@ -312,8 +316,9 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
 
     // The app talks to a site, and nothing that does may have administrator rights. A
     // program that this process starts would have them too.
-    if ports.rights.is_elevated() {
+    if elevated {
         said.push(say::APP_NOT_STARTED_WITH_RIGHTS);
+        said.push(say::NOTHING_KEPT_WITH_RIGHTS);
         if chosen.home_assistant {
             said.push(say::HOME_ASSISTANT_YOURSELF);
         }

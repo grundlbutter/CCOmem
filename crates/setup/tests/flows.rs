@@ -796,7 +796,8 @@ fn an_app_that_was_ended_is_started_again() {
 }
 
 /// The app talks to a site and never runs with administrator rights. So a setup that has
-/// them starts no program at all, touches no file of the person in a removal, and says so.
+/// them starts no program at all, touches no file of the person, and says so. In their own
+/// folder any program of theirs can put a link that leads somewhere else.
 #[test]
 fn with_the_rights_no_program_is_started() {
     for (start, own_sentence) in [
@@ -819,6 +820,7 @@ fn with_the_rights_no_program_is_started() {
             say::SENT_WHILE_LINKED,
             say::SENT_TO_HOME_ASSISTANT,
             say::APP_NOT_STARTED_WITH_RIGHTS,
+            say::NOTHING_KEPT_WITH_RIGHTS,
             say::HOME_ASSISTANT_YOURSELF,
         ];
         said.extend(own_sentence);
@@ -826,7 +828,9 @@ fn with_the_rights_no_program_is_started() {
         assert_eq!(calls.last(), Some(&last));
         assert!(!calls
             .iter()
-            .any(|call| matches!(call, Call::Run(..) | Call::Start(..))));
+            .any(|call| matches!(call, Call::Run(..) | Call::Start(..) | Call::Keep(..))));
+        // The missing answer is no yes: CCOmem asks before it does anything.
+        assert!(needs_notice(stored_decision(&pc.store).as_ref(), SITE));
     }
 
     let mut pc = Pc {

@@ -30,7 +30,7 @@ There is no e-mail address for reports. Leave out keys, account names and charac
 | A false answer of a site cannot make the program send more. | Answers can only narrow what is sent (`PROTOCOL.md`, rule 4). What is sent for the first time, or again, needs a yes at the PC. |
 | A site cannot have the reader delete a character that it was not sent. | "Skip" counts only for characters of the batch that the site is answering. A character that you refused, or were not asked about, is never in a batch. |
 | Batches go to one place. | The upload address is on the site's host or a name under it, is shown before linking, and is kept with the link. |
-| Setup is not led astray. | The part with administrator rights takes no path and no folder from an environment variable, starts no command shell, follows no link, and does not work in a temporary folder. |
+| Setup is not led astray. | The part with administrator rights takes no path and no folder from an environment variable, starts no command shell, follows no link, and does not work in a temporary folder. A setup that was started with those rights writes nothing into a person's own folder, where a link could lead it elsewhere. |
 | Nobody can put files into the reader's data folder beforehand. | Setup makes that folder itself, closed to ordinary accounts from its first moment. It goes on with one that is there only when Windows lists CCOmem as installed. |
 | Nobody reads along in the reader's own files. | Each is made new, for administrators and the system only, whatever its folder allows. The reader never writes into a file that is there, and does not take one for its own that somebody else made, or a link. |
 
