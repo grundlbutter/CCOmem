@@ -13,14 +13,17 @@ tells the reader who is calling.
 
 Both refuse callers from other machines. Up to 32 connections each.
 
-**Opening one (client).** Open with exactly the rights to read data, write data and read attributes, plus
-"synchronize" (0x00100000 | 0x0001 | 0x0002 | 0x0080); a request for "generic write" is refused, because it
-contains the right to create a pipe instance, which only the reader has. Ask for identification-level
-impersonation only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so the other end can learn who you are
-and nothing more. Then **check the other end**, on either pipe and before you send anything: ask Windows for
-the server's process id (`GetNamedPipeServerProcessId`) and its program file (`QueryFullProcessImageNameW`);
-it must be `ccomem-reader.exe` in the folder CCOmem is installed in. (Tests pass their own path.) If it is
-anything else, close and say so: something else took the name.
+**Opening one (client).** Open with exactly the rights to read data, write data, read attributes and read the
+descriptor, plus "synchronize" (0x00100000 | 0x00020000 | 0x0001 | 0x0002 | 0x0080); a request for "generic
+write" is refused, because it contains the right to create a pipe instance, which only the reader has. Ask for
+identification-level impersonation only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so the other end
+can learn who you are and nothing more. Then **check the other end**, on either pipe and before you send
+anything: ask the open pipe for its owner (`GetSecurityInfo`, a kernel object, owner information). It must be
+LocalSystem (`S-1-5-18`) or the group Administrators (`S-1-5-32-544`). Windows lets no program without
+administrator rights make a pipe with such an owner, so a stranger who took the name first is recognised. If
+the owner is anybody else, close and say so: another program answered in the reader's place. (Asking for the
+server's program file does not work here: Windows does not tell it to an ordinary program when the reader runs
+as a service. A reader in its test way belongs to the plain account; there, tests compare the program file.)
 
 **Who is served (reader).** For each connection the reader asks Windows for the caller's process, session and
 user. A caller sees game clients that run in the same session as the same user, and that user's book. Nothing
