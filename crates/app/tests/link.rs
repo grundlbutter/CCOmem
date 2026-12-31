@@ -1033,7 +1033,7 @@ fn a_link_that_the_site_ended_is_made_anew() {
 }
 
 #[test]
-fn an_ended_link_stays_when_the_notice_is_refused() {
+fn an_ended_link_stays_without_a_yes() {
     let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
     assert_eq!(pc.link(), Ok(()));
     last_result(&pc, "unlinked");

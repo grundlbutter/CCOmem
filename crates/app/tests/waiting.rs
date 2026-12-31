@@ -38,7 +38,7 @@ fn appears(pc: &Pc) {
 }
 
 #[test]
-fn a_character_that_comes_later_is_waited_for() {
+fn a_late_character_is_waited_for() {
     let pc = cold(NOTHING);
     pc.at(1, |pc| {
         pc.has.borrow_mut().counts = Some(Counts { seen: 1, ..NOTHING });
@@ -53,14 +53,14 @@ fn a_character_that_comes_later_is_waited_for() {
 }
 
 #[test]
-fn a_character_that_is_there_is_not_waited_for() {
+fn a_character_at_hand_is_not_waited_for() {
     let pc = Pc::new();
     assert!(pc.command(Command::Characters));
     assert_eq!((pc.running.get(), pc.said(LOOKING)), (Duration::ZERO, 0));
 }
 
 #[test]
-fn the_reason_is_said_as_soon_as_it_is_sure() {
+fn a_reason_is_said_once_it_is_sure() {
     let one = Counts { seen: 1, ..NOTHING };
     for (counts, millis, text) in [
         (NOTHING, 3000, "No game client is running."),
@@ -117,7 +117,7 @@ fn the_reason_is_said_as_soon_as_it_is_sure() {
 }
 
 #[test]
-fn no_game_client_must_be_seen_twice_in_a_row() {
+fn no_game_client_must_be_seen_twice() {
     // A client that is seen in between starts the three seconds anew.
     let pc = cold(NOTHING);
     pc.at(2, |pc| {
@@ -129,7 +129,7 @@ fn no_game_client_must_be_seen_twice_in_a_row() {
 }
 
 #[test]
-fn a_reader_that_counts_nothing_is_waited_for_too() {
+fn without_counts_it_waits_too() {
     let pc = cold(NOTHING);
     pc.has.borrow_mut().counts = None;
     assert!(pc.command(Command::Characters));
@@ -138,7 +138,7 @@ fn a_reader_that_counts_nothing_is_waited_for_too() {
 }
 
 #[test]
-fn a_skipped_character_in_the_world_is_enough() {
+fn a_skipped_character_is_enough() {
     // The reader keeps nothing of a skipped one, so it will never be in the book.
     let pc = cold(Counts {
         seen: 1,
@@ -158,7 +158,7 @@ fn a_skipped_character_in_the_world_is_enough() {
 }
 
 #[test]
-fn the_other_commands_do_not_wait_and_say_the_same() {
+fn the_other_commands_do_not_wait() {
     for command in [Command::Status, Command::Overview, Command::Preview] {
         let pc = cold(Counts {
             seen: 1,
