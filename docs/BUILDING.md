@@ -3,9 +3,9 @@
 How to build CCOmem from the source in this repository, and how to run its checks. Written for somebody who
 has never built a Rust program. (Rust is the programming language that CCOmem is written in.)
 
-Version 0.1 is still being written, and no release exists yet. The commands below build and test what is in
-the repository today. Not every part that [DESIGN.md](DESIGN.md) names is there yet: where this page names a
-part, a program or a test that you do not find, it is not written yet.
+No release exists yet. The commands below build and test what is in the repository today: all the parts of
+version 0.1 that [DESIGN.md](DESIGN.md) names. They were run with the one toolchain that this page names,
+and with no other.
 
 ## 1. What you need
 
@@ -27,20 +27,25 @@ part, a program or a test that you do not find, it is not written yet.
 - **A connection to the internet for the first build.** Cargo fetches the dependencies (section 5) once and
   keeps them on your PC.
 
-Two commands install it all:
+Two commands install it all, in two terminals. The first installs rustup:
 
     winget install --id Rustlang.Rustup --exact
+
+`winget` is Windows' own package manager, a tool that fetches programs and installs them: it is part of
+Windows 11 and of current versions of Windows 10. Here it fetches the Rust project's installer and runs it,
+without asking you anything. The installer also fetches a toolchain of the `msvc` kind and makes it the
+default one. This project does not use it: every command on this page names its own toolchain. If your PC
+does not have `winget`, or you would rather not use it, the Rust project's website offers the same installer
+as a file, `rustup-init.exe`. That one asks questions. If it says that Visual Studio's build tools are
+missing, go on without them.
+
+**Now close the terminal and open a new one** in the repository's folder. The old one does not find the new
+programs. The second command fetches the toolchain that this project names, with the two tools that the
+checks of section 2 use, `rustfmt` and `clippy`:
+
     rustup toolchain install stable-x86_64-pc-windows-gnu --component rustfmt,clippy
 
-The first installs rustup. `winget` is Windows' own package manager, a tool that fetches programs and installs
-them: it is part of Windows 11 and of current versions of Windows 10. Here it fetches the Rust project's
-installer and runs it. If your PC does not have `winget`, or you would rather not use it, the Rust project's
-website offers the same installer as a file, `rustup-init.exe`. If the installer says that Visual Studio's
-build tools are missing, go on without them: this project does not use them. Then close the terminal and open
-a new one, so that it finds the new programs.
-
-The second fetches the toolchain that this project names, with the two tools that the checks of section 2 use:
-`rustfmt` and `clippy`. To see that it worked:
+To see that it worked:
 
     cargo +stable-x86_64-pc-windows-gnu --version
 
@@ -73,10 +78,11 @@ that the code does the right thing.
 **The tests.** Every test of every crate passes on your PC: each group of tests ends with a line that starts
 with `test result: ok`. `--locked` makes Cargo use exactly the versions of the dependencies that `Cargo.lock`
 names, and stop if that file would have to change. The tests prove what they test, and they test against
-stand-ins, not against the game (section 3). The design also asks for two tests on the built files themselves
-([DESIGN.md](DESIGN.md), section 2.1): that the reader imports no network library, and that no built file
-holds a path of the PC it was built on. What no test can prove: that the places in the game's memory, which
-are compiled in for each game build, are right. No test starts the game.
+stand-ins, not against the game (section 3). Some look at the built files themselves: that the reader and
+the setup program import no network library, and hold no path of the PC they were built on. For that, the
+tests build those programs once more the way a release is built, so the first run takes some minutes longer.
+What no test can prove: that the places in the game's memory, which are compiled in for each game build, are
+right. No test starts the game.
 
 The repository's CI file, `.github/workflows/ci.yml`, runs the same three checks with the same toolchain, and
 then builds what a release holds (section 4). (CI: checks that the service which hosts a repository runs by
@@ -111,14 +117,18 @@ Two things that the tests do, and that you may want to know before you run them:
 
     cargo +stable-x86_64-pc-windows-gnu build --release --workspace
 
-The files land in `target\release`, inside the repository's folder. The design names three programs that come
-out of this step: `ccomem-reader.exe`, `ccomem.exe` and `ccomemw.exe` ([DESIGN.md](DESIGN.md), section 2).
-Other files in that folder belong to the build or to the tests, the stand-in game among them. They are no part
-of what gets installed.
+The files land in `target\release`, inside the repository's folder. Three programs of CCOmem come out of
+this step: `ccomem-reader.exe`, `ccomem.exe` and `ccomemw.exe` ([DESIGN.md](DESIGN.md), section 2). Other
+files in that folder belong to the build or to the tests, the stand-in game among them. They are no part of
+what gets installed.
 
 The fourth file, the setup program `ccomem-setup.exe`, carries those three inside itself. The command above
-builds one that carries nothing, and such a setup program cannot install. To build one with the three programs
-in it, use the script.
+builds one that carries nothing, and such a setup program cannot install. To build one with the three
+programs in it, use the script.
+
+Started without a word, `ccomem-setup.exe` opens its window and installs, after your yes and Windows'
+question for permission. Nobody has tried that part on a real PC yet: installing, and the reader as a
+Windows service.
 
 ### 4.1 Everything that a release holds, with one command
 
@@ -166,16 +176,17 @@ file that somebody else built, and a difference between the two proves nothing e
 ## 5. The dependencies
 
 A dependency is a crate from outside this repository. Cargo fetches it from the Rust project's public
-registry. The design asks for four, all of them listed in [DESIGN.md](DESIGN.md) section 2.1:
+registry. This project names four:
 
 | Crate | What it is for | Who uses it |
 |---|---|---|
-| `windows-sys` 0.60 | the declarations of Windows' own functions, so that Rust code can call them | the four crates that hold the Windows calls (their names start with `win-`) and the stand-in game |
-| `serde_json` | reads and writes JSON, the text form of the settings and of everything the protocol sends | the app and the libraries around it (the design names `ports` and `notice`); not the reader |
+| `windows-sys` 0.60 | the declarations of Windows' own functions, so that Rust code can call them | the four crates that hold the Windows calls (`win-read`, `win-user`, `win-ui`, `win-setup`), the stand-in game, and some tests |
+| `serde_json` | reads and writes JSON, the text form of the settings and of everything the protocol sends | the app and the setup program, and the libraries `ha`, `notice`, `ports` and `settings`; not the reader |
 | `httparse` | takes an HTTP message apart | the app only |
 | `embed-manifest` | puts a manifest into a program file (a manifest: a short text inside a program file that tells Windows how to start it) | used while the programs are built |
 
-The reader has `windows-sys` and the project's own `core`, and nothing else. `core` has no dependencies.
+The reader is built from the project's own `core` and `win-read` and from `windows-sys`, and nothing else.
+`core` has no dependencies.
 
 A dependency can ask for crates of its own: `windows-sys` and `serde_json` do. `Cargo.lock` names every crate
 with its exact version and a checksum of its source, and Cargo refuses a download that does not match. It also

@@ -41,7 +41,8 @@ release exists yet, so there is nothing to download yet: section 10.)
   account of Windows itself, with at least the rights of an administrator. It is registered in one of two
   ways, as the person chose:
   - "Start with Windows": start type automatic; the service's command is `ccomem-reader.exe service`. It
-    stays up, and reads nothing while no program asks (section 3, point 10).
+    stays up, and reads nothing while no program asks (section 3, point 10). The app is such a program too:
+    in this way it starts at the person's sign-in, and while it runs the game is read whenever it runs.
   - "Start when I ask": start type manual; the command is `ccomem-reader.exe service --on-demand`. That
     reader ends by itself 30 s after its last pipe client left (60 s after its start if none ever came), so
     nothing of CCOmem keeps running in the background. (A pipe client: a program that holds a connection to
@@ -58,16 +59,17 @@ where a service cannot read the game.
 
 `ccomem run` (in the console) and `ccomem start` (in the background) make sure the reader runs: they start a
 stopped service, and where there is no service they have Windows ask. The program that Windows starts at
-sign-in never causes a Windows prompt: it starts a stopped service, else it waits.
+sign-in never causes a Windows prompt: it starts a stopped service, else it waits. `ccomem status`, `preview`
+and `characters` start a stopped service too, and never cause a prompt.
 
 There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence.
 
-For tests and for development the reader has a third way, `console --stand-in <process id>`. It needs no
-administrator rights and refuses to start with them. It reads only the one process with that id (a stand-in
-game that a test started), serves it on pipe names of its own that carry the word `test`, keeps its files in
-a folder the caller names, and ends when its input closes. In this way the image's time stamp and size are
-not asked for (section 3, point 2); the first 8 bytes of the record still are. It can never take the real
-reader's pipe names.
+For tests and for development the reader has a third way, `console --stand-in <process id> --data <folder>`
+(`LOCAL-API.md`, section 6). It needs no administrator rights and refuses to start with them. It reads only
+the one process with that id (a stand-in game that a test started), serves it on pipe names of its own that
+carry the word `test`, keeps its files in the folder that the caller names, and ends when its input closes.
+In this way the image's time stamp and size are not asked for (section 3, point 2); the first 8 bytes of the
+record still are. It can never take the real reader's pipe names.
 
 The app has no such switch in a normal build. A build with the cargo feature `stand-in` (a switch that is
 set when the program is built, and never used for a release) adds these options:
@@ -89,25 +91,31 @@ rights.
                        server, the service. The only crate that may read another process's memory.
     crates/win-user    Windows calls of the app: hashing, the key store, protected storage, random bytes, HTTPS,
                        the pipe client, opening the browser
-    crates/win-ui      Windows calls of the notice's window: the notice of section 6 as a window
-    crates/win-admin   Windows calls of setup
+    crates/win-ui      Windows calls of the windows: the notice of section 6, and setup's choices and messages
+    crates/win-setup   Windows calls of setup: its folders and files, the service, the entries that Windows keeps,
+                       and starting itself again with administrator rights
     crates/ports       what the app needs from outside its own rules, each as a small interface: a person at a
                        console, the settings file, the file that keeps one secret, a web request, the time
     crates/notice      the notice of section 6: its words, the notice as a form for a console, the person's
                        answer and how it is kept. It opens no window and makes no Windows calls.
+    crates/settings    settings.json: the one place that reads and writes it, for the app and for setup
+    crates/ha          Home Assistant (section 7): which addresses are allowed, the key, the message, when it is
+                       sent, and the three commands
     crates/reader      ccomem-reader.exe
     crates/app         ccomem.exe and ccomemw.exe
     crates/setup       ccomem-setup.exe
     tools/fakegame     a stand-in game for tests: a program that lays out memory the way a build's numbers say
+    tools/pipeclient   the caller's side of a pipe, for tests
 
-Dependencies, all of them: `windows-sys` 0.60 (the four Windows crates and the stand-in), `serde_json` (the
-app, `ports` and `notice`), `httparse` (the app only), `embed-manifest` (at build time, for the programs'
-manifests). The reader has `windows-sys` and `core` and nothing else. Before a crate is added: `cargo tree`
-must show no `windows-sys` above 0.60 and no `windows-link` (they do not build with the toolchain the
-instructions name).
+Dependencies, all of them: `windows-sys` 0.60 (the four Windows crates, the stand-in and some tests),
+`serde_json` (`app`, `setup`, `ha`, `notice`, `ports` and `settings`), `httparse` (the app only),
+`embed-manifest` (at build time, for the programs' manifests). The reader has `core`, `win-read` and
+`windows-sys` and nothing else. Before a crate is added: `cargo tree` must show no `windows-sys` above 0.60
+and no `windows-link` (they do not build with the toolchain the instructions name).
 
-Two things are held by tests on the built files: the reader imports no network library (`ws2_32`, `winhttp`,
-`wininet`, `urlmon`, `mswsock`), and no built file holds a path of the PC it was built on.
+Two things are held by tests on built files: the reader and the setup program name no network library
+(`ws2_32`, `winhttp`, `wininet`, `urlmon`, `mswsock` and others), and neither holds a path of the PC it was
+built on.
 
 ## 3. The reader
 
@@ -118,20 +126,22 @@ Two things are held by tests on the built files: the reader imports no network l
    desktop); and it runs under that program's Windows user (point 10). Whether a game client runs with
    administrator rights is not a condition: the game's own file does not ask for them (its launcher does on
    many PCs), so a PC where the game runs without them is read all the same. The status (`info` in
-   `LOCAL-API.md`) counts how many of the read clients run with them. The reader opens a client with the
+   `LOCAL-API.md`) counts how many of the opened clients run with them. The reader opens a client with the
    rights to ask about it and to read its memory (0x0410; where Windows refuses that, 0x1010). Never another
    right, and the reader never switches a privilege on (a privilege: a special right, such as the one to
    debug other programs, that counts only after a program switched it on). A client that Windows does not
-   let it open with these rights is left alone; the status counts it as "not read: refused". It notes the
-   client's Windows session and user.
+   let it open with these rights is left alone and tried again after 30 s; the status counts it as "not
+   read: refused". At most 16 clients of one Windows user and session are open at a time.
 2. **Which build.** The numbers per game build are a table compiled into `core`. A build is known only if all
    of these match the table: the time stamp and the size of image in the header of the client's program
    image, and the first 8 bytes of the own character's record. Where the table also names the first 8 bytes
    of the map object or of an item, those must match too. Otherwise the client's state is `unknown_build` and
    nothing more is read from it: no record, no bag, no receive buffer. It does not guess. For build 1108 the
-   time stamp is 0x6b28bc6d and the size of image is 0x28cc000.
+   time stamp is 0x6b28bc6d and the size of image is 0x28cc000. The table names seven older builds too, but
+   their time stamps and sizes were never measured, so 1108 is the only build that is read.
 3. **What it reads from memory, and how often:** the own character's record (id, name, level, silver) once a
-   second, read just before each look. The bag when its head changed, or every 2 s. The worn pieces when a
+   second, read just before each look, and the id of the map that the character stands on: it says which
+   warehouse a list belongs to. The bag when its head changed, or every 2 s. The worn pieces when a
    pointer changed, or every 10 s. After the item reads, the id and the record's self pointer are read again;
    if either changed, the look is dropped. Exact ranges, not blocks around them. (A look: one pass of the
    reader over a client, once a second. The bag's head: the few numbers in the record that describe the bag.
@@ -139,10 +149,14 @@ Two things are held by tests on the built files: the reader imports no network l
    holds its own address.)
 4. **What it reads from the game's receive buffer, ten times a second:** it finds the buffer by its shape and
    takes whole messages from it. Five kinds are decoded: a warehouse's list (1102), the warehouse's gold and
-   an item leaving the bag (1009), the own character's silver (1017), four fixed sentences of the bank keeper
-   (2032), the Compose Bank's counts (7015). Everything else is skipped by its length without being decoded:
-   chat, other players, movement. To find the buffer it must look through the memory that the client keeps
-   its own data in; what it passes on the way is not decoded, not kept and not logged. The buffer's life:
+   an item leaving the bag (1009), the own character's silver (1017), the bank keeper's fixed lines (2032:
+   any other line that a game figure says is compared with them and dropped), the Compose Bank's counts
+   (7015). Of a 1017 message about somebody else only the id and the kind of value are looked at (point 12).
+   Everything else is skipped by its length without being decoded: chat, other players, movement. To find
+   the buffer it must look through the memory that the client keeps its own data in; what it passes on the
+   way is not decoded, not kept and not logged. The search runs beside the looks, so the character goes on
+   being read meanwhile. It reads at most 4 GiB, 64 KiB at a time, and after a search that found nothing it
+   waits 10, 20, 40 and then 60 s. How long it takes in a real client was never measured. The buffer's life:
    - silent for 25 s: the buffer is retired;
    - up to 16 retired buffers are remembered, with their write position;
    - quiet for 15 s: looked at again every 5 s;
@@ -161,18 +175,19 @@ Two things are held by tests on the built files: the reader imports no network l
    only administrators and the system can open), written at most every 10 s, so warehouses seen yesterday are
    still known today. Its file is replaced in one step (written beside, flushed, renamed). At most 64
    characters; when a 65th comes, the one seen longest ago is dropped. `skip <id>` deletes what is kept of
-   that character at once and keeps it away until `unskip <id>`. After a power cut the file can be older than
+   that character at once and keeps it away until `unskip <id>`; the skipped ids lie in a file beside the
+   book. After a power cut the file can be older than
    what was already sent: there is nothing to repair, a site keeps the newer time.
 7. **Who is served.** A caller on the pipe gets the book of their own Windows user and nothing of anybody
    else's. The reader finds out who the caller is from Windows, never from what the caller says.
 8. **Raw access is off.** A second pipe that lets a local program read the game client's memory directly
    (for an overlay that draws live values) exists only after an administrator switched it on (section 9).
 9. One client's failure drops that client only. The reader's log takes an event number and whole numbers; no
-   text from the game can be passed to it. The text of a panic (what a program leaves when it stops on an
-   error of its own) is fixed. The reader asks Windows not to keep a copy of its memory when it fails.
+   text from the game can be passed to it. It goes to the error output only. A Windows service has none, so
+   an installed reader leaves no log. The text of a panic (what a program leaves when it stops on an error
+   of its own) is fixed. The reader asks Windows not to keep a copy of its memory when it fails.
 10. **Only while somebody asks.** The reader opens the game clients of a Windows user only while a program of
-    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its
-    handles for 60 s (so that a restarted app costs no new search) and then closes them and reads nothing.
+    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its handles and goes on reading for 60 s (so that a restarted app costs no new search); then it closes them and reads nothing. The app is such a program: while `run` is going, the game is read whenever it runs. The list of processes is asked for all the time, but that opens none of them.
 11. **Limits in code that no data can raise:** a record span of at most 0x2000 bytes, an item of at most
     0x100, a bag of at most 64 items, a list of at most 4096 places, a name of at most 31 printable ASCII
     characters, an id of at least 1,000,000, a level below 256, eight worn places.
@@ -241,10 +256,14 @@ Two things are held by tests on the built files: the reader imports no network l
    text only the account's name and the site's name are ever shown, and only cleaned: printable characters,
    at most 64 of them.
 7. **Files.** `%LOCALAPPDATA%\CCOmem\`: `settings.json` (the site's address, the person's choices),
-   `link.json` (`PROTOCOL.md` 9), `ha.bin` (section 7), `sent\`, `app.log` (event words and numbers; at most
-   1 MiB, then the older half is dropped). The person's yes or no about other players is kept once, with the
-   answer to the notice, in `settings.json`. Where `link.json` has a field for it, it is written from there
-   and never read. Version 0.1 sends nothing of other players, whatever it says.
+   `link.json` (`PROTOCOL.md` 9), `last.json` (what came of the last batch, and hashes of what the site
+   has), `ha.bin` (section 7), `ha-last.json` (the time and the result of the last message to Home
+   Assistant), `sent\`, `app.log` (event words and numbers; at most 1 MiB, then the older half is dropped).
+   For a short time also `new-key.json` (the name of the key while a link is being made), `run.lock`,
+   `link.lock` and `run.stop` (so that one app runs, and can be asked to end). The person's yes or no about
+   other players is kept once, with the answer to the notice, in `settings.json`. Where `link.json` has a
+   field for it, it is written from there and never read. Version 0.1 sends nothing of other players,
+   whatever it says.
 8. **One running app per Windows user.** `ccomem run` reads and sends in the console until it is closed.
    `ccomem start` does the same in the background: it makes sure the reader runs (section 2) and starts
    `ccomemw.exe run` from its own folder. A second `run` for the same Windows user says that one is running
@@ -265,11 +284,12 @@ Two things are held by tests on the built files: the reader imports no network l
     ccomem characters      which characters are sent
     ccomem run             read and send until closed            ccomem status     one screen of facts
     ccomem preview         the next batch, exactly, without sending it
-    ccomem sent            the last ten bodies that were sent (unlinking removes them)
+    ccomem sent            the last ten bodies that were sent (unlinking removes them); sent <number> prints one
     ccomem ha setup        connect your Home Assistant           ccomem ha test | ha off
     ccomem start | stop    read and send in the background | ask the running app to end (section 4, point 8)
     ccomem install | uninstall | raw on | raw off      only start the installed setup program, or say where
                                                        to get it (section 9)
+    ccomem help | version  the list of commands | the version of the program
 
 ## 5. The built-in site
 
@@ -349,6 +369,11 @@ does not switch it off: `ccomem ha off` does. So `ccomem ha setup` says first wh
 
 The ids never change. A value that is not known is `null`.
 
+An address may start with `http://` only where it lies in the person's own network by its form: a name
+without a dot, a name such as `homeassistant.local`, or an address range that is kept for such networks.
+Then the message and the key travel over that network without encryption. Every other address needs
+`https://`.
+
 ## 8. What may see what
 
 - **The site** gets what the person lets this PC send, and nothing else. It cannot make the PC send more.
@@ -370,47 +395,66 @@ The ids never change. A value that is not known is `null`.
 `ccomem-setup.exe` does all of it: installing, repairing, removing, and switching raw access.
 `ccomem install`, `ccomem uninstall`, `ccomem raw on` and `ccomem raw off` only start the installed setup
 program, or say where to get it. No release exists yet, so there is no setup program to download yet
-(section 10).
+(section 10). The steps with administrator rights were tested against a stand-in for Windows; nobody has run
+them on a real PC yet.
 
 **Installing.** What the person sees, in order:
 
 1. They start `ccomem-setup.exe`, from a new, empty folder (the end of this section says why). It starts
-   without administrator rights. It shows the notice of section 6 and three choices. Cancel changes nothing
-   on the PC. The choices:
-   - "Start with Windows" or "Start when I ask";
-   - the box about other players, never ticked for the person;
-   - "Set up Home Assistant afterwards", not ticked.
-2. It asks Windows for administrator rights, once: the person sees the Windows prompt. For that, setup starts
+   without administrator rights. It shows two windows, and Cancel in either changes nothing on the PC:
+   - the notice of section 6, with the box about other players. The box is never ticked for the person, also
+     not when they ticked it before;
+   - "How should CCOmem start?": "Start with Windows" or "Start when I ask", and the box "Set up Home
+     Assistant afterwards", not ticked.
+2. After "Install" it ends a running app of an earlier version. Then it asks Windows for administrator
+   rights, once: the person sees the Windows prompt. For that, setup starts
    itself again and hands over the choices as a few fixed words; no path is ever passed. The elevated part
    takes no folder from an environment variable, starts no command shell, follows no link and never works in
    a temporary folder. (An environment variable: a named setting that a program is handed when it starts. A
    command shell: a program that runs typed commands. A link: a folder entry that points to another place.)
    What it does:
+   - it stops the service, if one runs;
    - it makes `%ProgramFiles%\CCOmem\` (administrators and the system may change it; everybody may read and
-     run), and refuses to go on if the folder exists and is a link, or is not owned by administrators or the
-     system;
-   - it writes the three files it carries, then checks each written file's SHA-256 (a fingerprint worked
-     out from the file's bytes) against the list inside itself, and removes them all if one differs;
-   - it copies itself there as `ccomem-setup.exe`, for repair and removal;
+     run), and refuses to go on if the folder exists and is a link, or is not owned by administrators, the
+     system or Windows' own installer;
+   - it writes the three files it carries, and a copy of itself for repair and removal, beside the places
+     where they belong. It reads each one back and checks its SHA-256 (a fingerprint worked out from the
+     file's bytes) against the list inside itself. Only when all are right does it put them in place. If
+     something fails, it removes the new ones and puts the old ones back;
    - it makes `%ProgramData%\CCOmem\reader\` for administrators and the system only;
    - it registers the service as chosen (section 2), and lets people who are signed in start it and ask
-     about it, and nothing more;
+     about it, and nothing more. For "Start with Windows" it starts the service. With `--no-service` it
+     removes one that is there;
    - it writes the entry that Windows shows under installed programs.
 3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the site
-   that the notice named, the choice about other players) in the person's `settings.json`. For
-   "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs. It offers
-   "Link this PC now", which starts `ccomem link`, and, if "Set up Home Assistant afterwards" was ticked,
-   `ccomem ha setup`.
+   that the notice named, the choice about other players) and the way to start in the person's
+   `settings.json`. For "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs and
+   starts it; for "Start when I ask" it takes that entry away. It offers "Link this PC now", which starts
+   `ccomem link` and, if "Set up Home Assistant afterwards" was ticked, `ccomem ha setup` as well. After
+   "Close" neither starts, also when the box was ticked: the person types `ccomem ha setup` themselves.
 
-**Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks first. Then it asks Windows for
-administrator rights, stops and removes the service, and removes `%ProgramData%\CCOmem\` and the install
-folder; its own file is marked to be removed at the next restart. Asked separately, for the person who runs
-it: unlink first, then remove their own files and key. It never opens another Windows user's folders, and it
-says plainly what stays behind. Removing the program deletes nothing that was sent: that stays in the
-person's account on the site until they delete it there (My data, then Options).
+A setup program that was itself started with administrator rights installs in one go. It does not start the
+app or the link then, and says how the person does that.
 
-**Raw access.** `ccomem-setup.exe raw on` and `ccomem-setup.exe raw off` each ask in an elevated window of
-their own, in plain words, before raw access is switched.
+**Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks one question, with a box that
+is not ticked: "Also unlink this PC and remove my own CCOmem files and key (this Windows account only)".
+Then, in this order:
+
+1. as the person: it ends the running app, unlinks if the box was ticked, and takes the app out of this
+   person's sign-in programs;
+2. after the Windows prompt: it stops and removes the service, the switch for raw access, the entry under
+   installed programs, `%ProgramData%\CCOmem\` with the books of all Windows users, and the install folder.
+   Its own file, and any program that still runs, is marked to be removed at the next restart;
+3. as the person again: it removes their folder `%LOCALAPPDATA%\CCOmem\`, only if the box was ticked and the
+   unlinking worked.
+
+What stays: without the tick, the person's own files and key; always, the files, keys and sign-in entries of
+other Windows users, whose folders it never opens; and everything that was sent. That stays in the person's
+account on the site until they delete it there (My data, then Options).
+
+**Raw access.** `ccomem-setup.exe raw on` asks first, in an ordinary window and in plain words. After a yes
+comes the Windows prompt, and then raw access is switched on. `ccomem-setup.exe raw off` has no question of
+its own: only the Windows prompt. A running service is started again, so that the change counts at once.
 
 Either way (service or prompt, section 2) the reader only ever runs with its high rights from
 `%ProgramFiles%\CCOmem\`, where an ordinary program cannot change it: there is no "run the reader from a
@@ -428,8 +472,7 @@ is closed, the instructions say to start setup from a new, empty folder (section
 - A build-data file fetched from the site: the numbers per game build are compiled in, so a new game build
   needs a new version of the program. The program says so plainly when it meets an unknown build.
 - A tray icon, updating itself, signed releases. No release exists yet; when the first one does, a release
-  page with hashes, and building it yourself, are what there will be (see `VERIFY-A-RELEASE.md` when the
-  first release exists).
+  page with hashes, and building it yourself, are what there will be.
 - A fix for one open point, which `SECURITY.md` names too: started from a download folder, setup may load a
   library that somebody planted beside it. Until that is closed, the instructions say to start setup from a
   new, empty folder.

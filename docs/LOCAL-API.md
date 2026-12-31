@@ -11,7 +11,11 @@ tells the reader who is calling.
 | `\\.\pipe\ccomem-data` | while the reader runs | decoded data of the caller's own game clients |
 | `\\.\pipe\ccomem-raw` | only after an administrator ran `ccomem raw on` | reads of the caller's own game clients' memory |
 
-Both refuse callers from other machines. Up to 32 connections each.
+Both refuse callers from other machines. Each has 32 connections, shared by all Windows accounts of the PC.
+A caller that finds them all taken gets the answer `busy` and is hung up.
+
+While a connection to either pipe is open, and for up to 60 seconds after the last one is closed, the reader
+keeps the caller's game clients open and reads them. The app of CCOmem is such a caller as well.
 
 **Opening one (client).** Open with exactly the rights to read data, write data, read attributes and read the
 descriptor, plus "synchronize" (0x00100000 | 0x00020000 | 0x0001 | 0x0002 | 0x0080); a request for "generic
@@ -45,7 +49,8 @@ Answer: a 4-byte length (little-endian, at most 8 MiB), then one kind byte, then
 - `B` then bytes (raw pipe only).
 
 One answer per request, in order. A connection may carry any number of requests; one that sends nothing for
-5 minutes is closed. A request the reader cannot read closes the connection after one answer.
+5 minutes is closed, and so is one that does not take an answer within 10 seconds. A request the reader
+cannot read closes the connection after one answer.
 
 An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words>"}`:
 `bad-request`, `unknown-op`, `not-allowed`, `gone` (the game client is no longer there), `unreadable`
@@ -54,17 +59,19 @@ An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words
 ## 3. The data pipe
 
     info
-      -> {"ok": true, "api": 1, "program": "0.1.0", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>}
+      -> {"ok": true, "api": 1, "program": "0.1.0", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>,
+          "game_clients": {"seen": <n>, "read": <n>, "no_character": <n>, "unknown_build": <n>,
+                           "unreadable": <n>, "stopped": <n>, "refused": <n>, "elevated": <n>,
+                           "own_message": [<pid>, ...]}}
+         raw: whether raw access is switched on.
          rev rises whenever the caller's book or list of game clients changed. Ask for `book` again only then.
-         info also counts: the game clients seen; those read; those of an unknown build (`unknown_build`);
-         those "not read: refused" (Windows did not let the reader open them); how many of the read clients
-         run with administrator rights; and, for each client that is read, whether a message 1017 with an
-         own-only attribute for its own id was seen. `DESIGN.md` section 3 says what each of these is.
+         game_clients: counts of the caller's own game clients, explained below.
 
     clients
       -> {"ok": true, "clients": [{"pid": <n>, "build": "<name>" | null, "known": <bool>,
                                     "character": <uid> | null}]}
-         known false: a game build the program has no numbers for; nothing is read from its records.
+         known false: a game build the program has no numbers for; nothing is read from its records. A client
+         that was opened and not looked at yet is shown the same way for a moment.
 
     book
       -> {"ok": true, "rev": <n>, "builds": {"serial": <n>}, "online": [<uid>, ...],
@@ -75,6 +82,23 @@ An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words
     skip <uid>      -> {"ok": true}     the reader drops that character and keeps nothing of it from now on
     unskip <uid>    -> {"ok": true}     it is kept again from the next look
 
+For `skip` and `unskip`, `<uid>` is a whole number from 1 to 4294967295. The reader keeps at most 1024 skipped
+ids for each Windows account; one more gets `too-large`. If it cannot write the list, the answer is `busy`.
+
+The members of `game_clients`:
+
+| Member | What it counts |
+|---|---|
+| `seen` | the caller's game clients that run: same Windows account, same session |
+| `read` | those whose character is read |
+| `no_character` | those of a known build in which no character is in the game world |
+| `unknown_build` | those of a build that the program has no numbers for |
+| `unreadable` | those whose memory made no sense at the last look |
+| `stopped` | those that showed one character and got the messages of another. Nothing more is taken from such a client until its character changes |
+| `refused` | those that Windows did not let the reader open |
+| `elevated` | those of the opened ones that run with administrator rights. They are counted above as well |
+| `own_message` | not a count: the process ids of the clients that got a message which the game sends only about a client's own character, for the character that the client shows |
+
 ## 4. The raw pipe
 
 Addresses are hexadecimal without a prefix; lengths and counts are decimal.
@@ -83,12 +107,13 @@ Addresses are hexadecimal without a prefix; lengths and counts are decimal.
       -> J {"ok": true, "procs": [{"pid": <n>, "build": "<name>" | null}]}
 
     where <pid>
-      -> J {"ok": true, "build": "<name>", "hero": "<addr>" | null, "ring": "<addr>" | null,
+      -> J {"ok": true, "build": "<name>" | null, "hero": "<addr>" | null, "ring": "<addr>" | null,
             "ring_size": <n> | null}
          what the reader already found in this game client, so a local tool needs no search of its own.
          hero: the address of the own character's record. ring: the address where the receive buffer
          starts, and ring_size its length in bytes. null: not found. An address here is text, hexadecimal
-         without a prefix as elsewhere.
+         without a prefix as elsewhere. build null: a build that the program has no numbers for. The other
+         requests of this pipe work for such a client too.
 
     regions <pid>
       -> J {"ok": true, "regions": [[<base>, <size>, <protection>, <type>], ...]}      numbers as Windows gives them
@@ -108,3 +133,33 @@ whatever process it names.
 It does not write to the game, start or stop it, or send input. It does not serve another user's data. It has
 no operation that takes a file path, runs a program or changes a setting. Switching raw access on is not an
 operation: it is a step an administrator takes at the PC.
+
+## 6. A reader for tests
+
+A program that uses this API can be tested without the game, without administrator rights and without the
+installed reader. The reader has a way to run for that:
+
+    ccomem-reader.exe console --stand-in <process id> --data <folder> [--raw] [--keep <seconds>]
+
+- It reads the one process with that id. Its program file must be named `ImConquer.exe`: a stand-in for the
+  game, such as the one in `tools/fakegame`.
+- `--data` names the folder where it keeps its book.
+- `--raw` makes the raw pipe as well.
+- `--keep` says for how many seconds, 1 to 60, a client is kept open after the last connection. Without it,
+  60.
+- It refuses to run with administrator rights, and ends when its standard input closes.
+
+It prints the names of its pipes, one on a line: `data pipe: ccomem-data-test-<n>` and, with `--raw`,
+`raw pipe: ccomem-raw-test-<n>`, where `<n>` is its own process id. It cannot take the names of section 1. Its
+pipes belong to the plain account that started it, not to administrators, so the check of the owner in
+section 1 fails there: a test compares the program file of the process that serves the pipe instead.
+
+**How the reader ends**, in each of its ways to run:
+
+| Exit status | What it means |
+|---|---|
+| 0 | it ended as it should |
+| 1 | it failed, or it was started with words that it does not know |
+| 2 | it was told to run as a service, and Windows did not start it as one |
+| 3 | it refused: its rights, its folder or its data folder are not as they must be |
+| 4 | another reader has the pipes already |
