@@ -1,0 +1,16 @@
+[package]
+name = "ccomem-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ccomem"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ccomem-win-user = { path = "../win-user" }
