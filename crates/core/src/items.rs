@@ -29,10 +29,10 @@
 //! - An address is followed only if a program can have memory there: at
 //!   least 64 KiB up, below the end of a program's own memory, and a
 //!   multiple of eight. Nothing is read at any other address.
-//! - The reading of each item ends with a second read of what tells an item
-//!   and of the item's id. If either is no longer what it was, the record
-//!   was given to something else while it was read, and the item is not
-//!   kept.
+//! - Each item is read twice: what tells an item, and then all its numbers.
+//!   If any of it is no longer what it was, the item was changed, or its
+//!   record was given to something else, while it was read. What was read may
+//!   then be a mix of old and new numbers, and the item is not kept.
 //! - After the last item, everything that led to the items is read a second
 //!   time: for the bag the way to each item and the four numbers, for the
 //!   worn pieces the eight addresses. If any of it is no longer what it was,
@@ -40,8 +40,13 @@
 //!   them is kept.
 //!
 //! What these checks cannot see is a change that was undone again before
-//! the second read: the same addresses at the same places, or the same id
-//! in the same record.
+//! the second read: the same addresses at the same places, or the same
+//! numbers in the same record.
+//!
+//! The bag and the worn pieces are read one after the other. A piece that is
+//! put on or taken off between the two would be seen twice or not at all. So
+//! a look that keeps both ends with one more read of everything that led to
+//! the items of both ([`same_bag`], [`same_worn`]).
 //!
 //! **What comes out.** An item that could not be read does not spoil the
 //! others. It is left out, and its place is named in a second list, so that
@@ -59,13 +64,13 @@
 //! written down next to it ([`READ_BAG_MOST`], [`READ_WORN_MOST`]). It does
 //! not depend on what the memory holds. With the bounds of [`crate::hero`],
 //! one whole look at a client (find the record, read the character, the bag
-//! and the worn pieces, end the look) asks for at most 1276 reads and 5928
+//! and the worn pieces, end the look) asks for at most 2072 reads and 8496
 //! bytes.
 //!
 //! Nothing here can panic, whatever the memory holds.
 
-use crate::builds::{Field, ItemFields};
-use crate::hero::{address_at, number, Located, LOWEST};
+use crate::builds::{BagFields, Field, ItemFields};
+use crate::hero::{address_at, number, Located, END, LOWEST};
 use crate::source::{Cost, Source};
 
 /// One item, in the bag or worn. Its members are the ones section 5 of the
@@ -131,27 +136,41 @@ pub const BAG_MOST: usize = 64;
 /// The most entries the list of a bag is believed to have.
 const LIST_MOST: u64 = 4096;
 
-/// No address from this one on is a place in a program's own memory: Windows
-/// keeps the 64 KiB from here on unused, and what lies above them is its own.
-const END: u64 = 0x7FFF_FFFF_0000;
-
 /// The most [`read_bag`] asks of a source on a build of the table, whatever
 /// the memory holds: the bag's four numbers twice, and for each of 64 items
-/// 17 reads of 76 bytes in all. It asks this much for a bag of 64 legendary
+/// 26 reads of 96 bytes in all. It asks this much for a bag of 64 legendary
 /// pieces.
 pub const READ_BAG_MOST: Cost = Cost {
-    reads: 1096,
-    bytes: 4928,
+    reads: 1672,
+    bytes: 6208,
 };
 
 /// The most [`read_worn`] asks of a source on a build of the table, whatever
 /// the memory holds: the eight addresses twice, and for each of eight pieces
-/// 14 reads of 45 bytes in all. It asks this much when a legendary piece is
+/// 24 reads of 66 bytes in all. It asks this much when a legendary piece is
 /// worn at every place.
 pub const READ_WORN_MOST: Cost = Cost {
-    reads: 128,
-    bytes: 488,
+    reads: 208,
+    bytes: 656,
 };
+
+/// The most [`same_bag`] and [`same_worn`] together ask of a source: the
+/// bag's four numbers, the way to each of 64 items, and the eight addresses,
+/// eight bytes each.
+pub(crate) const SAME_PLACES_MOST: Cost = Cost {
+    reads: 140,
+    bytes: 1120,
+};
+
+/// Everything that led to the items of a bag, as it was read.
+pub(crate) struct BagWay {
+    /// The bag's four numbers: the list's address, how many entries it has,
+    /// the first entry, how many items.
+    four: [u64; 4],
+    /// Where the record of the item in each slot lies. `None` where the way
+    /// to it could not be read or believed.
+    led: Vec<Option<u64>>,
+}
 
 /// Reads the bag of the own character whose record lies at `located`.
 ///
@@ -170,38 +189,38 @@ pub const READ_WORN_MOST: Cost = Cost {
 /// whose item could not be read is left out of `items` and named in
 /// `unreadable`: an address on the way to the item cannot be one or cannot
 /// be read, the record is not an item's or cannot be read, the item has no
-/// id or no type, or the record was given to something else while it was
-/// read.
+/// id or no type, or the item was changed or its record given to something
+/// else while it was read.
 ///
 /// An empty bag is `Some`, with no items.
 pub fn read_bag(source: &dyn Source, located: &Located) -> Option<Bag> {
+    read_bag_and_way(source, located).map(|(bag, _)| bag)
+}
+
+/// Does what [`read_bag`] says, and also gives what led to the items, for
+/// [`same_bag`].
+pub(crate) fn read_bag_and_way(source: &dyn Source, located: &Located) -> Option<(Bag, BagWay)> {
     let (bag, fields) = (located.build.bag.as_ref()?, located.build.item.as_ref()?);
-    let four = [bag.list, bag.list_len, bag.first, bag.count];
+    let four = four_of(bag);
     if !are_numbers(&four) || !are_numbers(&of_every_item(fields)) {
         return None;
     }
     let tell = source.image_base().checked_add(u64::from(fields.tell))?;
-    let read = numbers(source, located.base, &four)?;
-    let [list, list_len, first, count] = read;
+    let four = numbers(source, located.base, &four)?;
+    let [list, list_len, _, count] = four;
     if count > BAG_MOST as u64 || list_len > LIST_MOST || count > list_len {
         return None;
     }
     if count > 0 && !possible(list) {
         return None;
     }
-    // Where the list says the record of the item in `slot` lies. After the
-    // list's last entry comes its first again.
-    let lead = |slot: u64| {
-        let entry = first.checked_rem(list_len)?.checked_add(slot)?;
-        item_address(source, list, entry.checked_rem(list_len)?)
-    };
     let mut found = Bag {
         items: Vec::new(),
         unreadable: Vec::new(),
     };
     let mut led = Vec::new();
     for slot in 0..count {
-        let at = lead(slot);
+        let at = lead(source, &four, slot);
         led.push(at);
         match at.and_then(|at| read_item(source, fields, tell, at, false)) {
             Some(item) => found.items.push(Item {
@@ -211,10 +230,33 @@ pub fn read_bag(source: &dyn Source, located: &Located) -> Option<Bag> {
             None => found.unreadable.push(slot),
         }
     }
-    // The second read of everything that led to the items.
-    let same = (0..count).zip(&led).all(|(slot, at)| lead(slot) == *at)
-        && numbers(source, located.base, &four)? == read;
-    same.then_some(found)
+    let way = BagWay { four, led };
+    same_bag(source, located, &way).then_some((found, way))
+}
+
+/// Whether everything that led to the items of the bag is still what it was
+/// when `way` was read: the way to each item, and then the four numbers.
+pub(crate) fn same_bag(source: &dyn Source, located: &Located, way: &BagWay) -> bool {
+    let Some(bag) = &located.build.bag else {
+        return false;
+    };
+    (0u64..)
+        .zip(&way.led)
+        .all(|(slot, at)| lead(source, &way.four, slot) == *at)
+        && numbers(source, located.base, &four_of(bag)) == Some(way.four)
+}
+
+/// The places of the bag's four numbers, in the order of [`BagWay`].
+fn four_of(bag: &BagFields) -> [Field; 4] {
+    [bag.list, bag.list_len, bag.first, bag.count]
+}
+
+/// Where the list of the bag with these four numbers says the record of the
+/// item in `slot` lies. After the list's last entry comes its first again.
+fn lead(source: &dyn Source, four: &[u64; 4], slot: u64) -> Option<u64> {
+    let [list, list_len, first, _] = *four;
+    let entry = first.checked_rem(list_len)?.checked_add(slot)?;
+    item_address(source, list, entry.checked_rem(list_len)?)
 }
 
 /// Reads the pieces worn by the own character whose record lies at
@@ -233,9 +275,18 @@ pub fn read_bag(source: &dyn Source, located: &Located) -> Option<Bag> {
 /// holds 0 has nothing worn. A place whose piece could not be read is `None`
 /// in `pieces` and marked in `unreadable`: what the place holds cannot be an
 /// address, the record there is not an item's or cannot be read, the item
-/// has no id or no type, or the record was given to something else while it
-/// was read.
+/// has no id or no type, or the item was changed or its record given to
+/// something else while it was read.
 pub fn read_worn(source: &dyn Source, located: &Located) -> Option<Worn> {
+    read_worn_and_way(source, located).map(|(worn, _)| worn)
+}
+
+/// Does what [`read_worn`] says, and also gives the eight addresses that led
+/// to the pieces, for [`same_worn`].
+pub(crate) fn read_worn_and_way(
+    source: &dyn Source,
+    located: &Located,
+) -> Option<(Worn, [u64; 8])> {
     let (places, fields) = (located.build.worn.as_ref()?, located.build.item.as_ref()?);
     let known = are_numbers(places) && are_numbers(&of_every_item(fields));
     if !known || !are_numbers(&[fields.effect]) {
@@ -257,7 +308,13 @@ pub fn read_worn(source: &dyn Source, located: &Located) -> Option<Worn> {
         }
     }
     // The second read of what led to the pieces.
-    (numbers(source, located.base, places)? == held).then_some(worn)
+    same_worn(source, located, &held).then_some((worn, held))
+}
+
+/// Whether the eight worn places still hold the addresses `held`.
+pub(crate) fn same_worn(source: &dyn Source, located: &Located, held: &[u64; 8]) -> bool {
+    let places = located.build.worn.as_ref();
+    places.and_then(|places| numbers(source, located.base, places)) == Some(*held)
 }
 
 /// The numbers that may be read of any item's record, in the bag or worn.
@@ -332,8 +389,8 @@ fn item_address(source: &dyn Source, list: u64, entry: u64) -> Option<u64> {
 /// effect is read too.
 ///
 /// `None` when the record is not an item's, when a part of it cannot be
-/// read, when the item has no id or no type, and when the record no longer
-/// held the same item after its last number was read.
+/// read, when the item has no id or no type, and when a second read of it all
+/// did not find the same.
 fn read_item(
     source: &dyn Source,
     fields: &ItemFields,
@@ -341,9 +398,20 @@ fn read_item(
     at: u64,
     worn: bool,
 ) -> Option<Item> {
-    if address_at(source, at)? != tell {
-        return None;
-    }
+    let read = || {
+        let is_item = address_at(source, at)? == tell;
+        is_item.then(|| item_numbers(source, fields, at, worn))?
+    };
+    // The numbers are read one by one, so the game can change the item
+    // between two of them. A number that was read before such a change is
+    // no longer the same in the second read.
+    let item = read()?;
+    (read()? == item).then_some(item)
+}
+
+/// Reads the numbers of the item whose record lies at `at`, each once.
+/// `None` when one cannot be read, and when the item has no id or no type.
+fn item_numbers(source: &dyn Source, fields: &ItemFields, at: u64, worn: bool) -> Option<Item> {
     let number = |field: &Field| number(source, at, field);
     let mut item = Item {
         uid: number(&fields.uid).filter(|uid| *uid != 0)?,
@@ -365,10 +433,7 @@ fn read_item(
     if worn {
         item.effect = Some(number(&fields.effect)?);
     }
-    // The numbers were read one by one. They are one item's only if the
-    // record held the same item from the first of them to the last.
-    let same = address_at(source, at)? == tell && number(&fields.uid)? == item.uid;
-    same.then_some(item)
+    Some(item)
 }
 
 /// Whether a type of item is gear: a thing a character wears or fights with.
@@ -391,7 +456,7 @@ fn is_gear(type_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_gear, read_bag, read_worn, Bag, Item, Worn};
-    use super::{BAG_MOST, READ_BAG_MOST, READ_WORN_MOST};
+    use super::{BAG_MOST, READ_BAG_MOST, READ_WORN_MOST, SAME_PLACES_MOST};
     use crate::builds::{
         self, BagFields, Build, Field, Grade, ItemFields, IMAGE_BASE, WORN_PLACES,
     };
@@ -1788,7 +1853,7 @@ mod tests {
             (base + 0xCD0, 8),
         ];
         let mut said: Vec<(u64, usize)> = numbers.to_vec();
-        // What every item's record is asked for first: what tells an item,
+        // What every item's record is asked for, twice: what tells an item,
         // the id, the type, the plus, the durability and its highest, the
         // two sockets, the enchantment.
         let start = |at: u64| {
@@ -1804,8 +1869,6 @@ mod tests {
                 (at + 0xBC, 4),
             ]
         };
-        // And last: what tells an item and the id, once more.
-        let end = |at: u64| [(at, 8), (at + 0x08, 4)];
         // The list has eight entries, and the first item is led to by the
         // last of them.
         let list = world.bag_list();
@@ -1814,16 +1877,17 @@ mod tests {
             let at = world.bag_item(slot);
             // The entry of the list, then the place it leads to.
             said.extend([(entry, 8), (world.bag_place(slot), 8)]);
-            said.extend(start(at));
-            match slot {
-                // A legendary piece: the mark, then the legendary id.
-                1 => said.extend([(at + 0xE0, 1), (at + 0xE4, 4)]),
-                // Gear without the mark: the mark alone.
-                2 => said.push((at + 0xE0, 1)),
-                // No gear: neither.
-                _ => {}
+            for _ in 0..2 {
+                said.extend(start(at));
+                match slot {
+                    // A legendary piece: the mark, then the legendary id.
+                    1 => said.extend([(at + 0xE0, 1), (at + 0xE4, 4)]),
+                    // Gear without the mark: the mark alone.
+                    2 => said.push((at + 0xE0, 1)),
+                    // No gear: neither.
+                    _ => {}
+                }
             }
-            said.extend(end(at));
         }
         // After the last item, the way to each item once more: its entry
         // of the list and its place. Then the four numbers once more.
@@ -1840,13 +1904,14 @@ mod tests {
         let mut said = places.clone();
         for place in [1, 6] {
             let at = world.worn_item(place);
-            said.extend(start(at));
-            if place == 1 {
-                said.extend([(at + 0xE0, 1), (at + 0xE4, 4)]);
+            for _ in 0..2 {
+                said.extend(start(at));
+                if place == 1 {
+                    said.extend([(at + 0xE0, 1), (at + 0xE4, 4)]);
+                }
+                // A worn piece's effect is read too.
+                said.push((at + 0x69, 1));
             }
-            // A worn piece's effect is read too.
-            said.push((at + 0x69, 1));
-            said.extend(end(at));
         }
         // The eight addresses once more.
         said.extend(places);
@@ -1859,15 +1924,15 @@ mod tests {
         // Each row: an item, what reading it costs in the bag, and what
         // reading it costs when it is worn.
         let rows = [
-            // No gear. In the bag: its entry, its place, what tells an
-            // item, eight numbers, then what tells an item and the id once
-            // more, and after the last item its entry and its place once
-            // more. Worn: no entry and no place, and the effect.
-            (thing(1), cost(15, 71), cost(12, 40)),
-            // Gear without the mark: one byte more, the mark.
-            (dull(1), cost(16, 72), cost(13, 41)),
-            // A legendary piece: four bytes more, the legendary id.
-            (gear(1), cost(17, 76), cost(14, 45)),
+            // No gear. In the bag: its entry, its place, what tells an item
+            // and eight numbers, both twice, and after the last item its
+            // entry and its place once more. Worn: no entry and no place,
+            // and the effect, twice.
+            (thing(1), cost(22, 86), cost(20, 56)),
+            // Gear without the mark: one byte more, the mark, twice.
+            (dull(1), cost(24, 88), cost(22, 58)),
+            // A legendary piece: four bytes more, the legendary id, twice.
+            (gear(1), cost(26, 96), cost(24, 66)),
         ];
         // The bag's four numbers twice, and the eight addresses twice.
         let (numbers, places) = (cost(8, 64), cost(16, 128));
@@ -1913,8 +1978,8 @@ mod tests {
     /// this file gives it: the record is found, the character is read, then
     /// the bag and the worn pieces, and the look is ended.
     const LOOK_MOST: Cost = Cost {
-        reads: 1276,
-        bytes: 5928,
+        reads: 2072,
+        bytes: 8496,
     };
 
     /// The larger of two costs, in reads and in bytes.
@@ -1947,8 +2012,7 @@ mod tests {
                 effect,
             } = item;
             // The most that is read of an item's record: what tells an item
-            // (eight bytes), ten numbers, then what tells an item and the id
-            // once more.
+            // (eight bytes) and ten numbers, all of it twice.
             let ten = [
                 uid,
                 type_id,
@@ -1962,8 +2026,8 @@ mod tests {
                 legendary,
             ];
             let record = Cost {
-                reads: 1 + ten.len() + 2,
-                bytes: 8 + ten.iter().map(size).sum::<usize>() + 8 + size(&uid),
+                reads: 2 * (1 + ten.len()),
+                bytes: 2 * (8 + ten.iter().map(size).sum::<usize>()),
             };
             if let Some(bag) = build.bag {
                 // The bag's four numbers.
@@ -1991,10 +2055,10 @@ mod tests {
                     reads: places.len(),
                     bytes: places.iter().map(size).sum(),
                 };
-                // A worn piece: the same record, and its effect.
+                // A worn piece: the same record, and its effect twice.
                 let piece = record.plus(Cost {
-                    reads: 1,
-                    bytes: size(&effect),
+                    reads: 2,
+                    bytes: 2 * size(&effect),
                 });
                 // The eight addresses are read twice.
                 let mut most = eight.plus(eight);
@@ -2008,20 +2072,22 @@ mod tests {
         assert_eq!(READ_WORN_MOST, worn_most);
         // The same two bounds, written out.
         let bag = Cost {
-            reads: 1096,
-            bytes: 4928,
+            reads: 1672,
+            bytes: 6208,
         };
         let worn = Cost {
-            reads: 128,
-            bytes: 488,
+            reads: 208,
+            bytes: 656,
         };
         assert_eq!((READ_BAG_MOST, READ_WORN_MOST), (bag, worn));
         // One whole look at a client: the record is found, the character is
-        // read, then the bag and the worn pieces, and the look is ended.
+        // read, then the bag and the worn pieces, then what led to them once
+        // more, and the look is ended.
         let look = LOCATE_MOST
             .plus(READ_HERO_MOST)
             .plus(READ_BAG_MOST)
             .plus(READ_WORN_MOST)
+            .plus(SAME_PLACES_MOST)
             .plus(SAME_HERO_MOST);
         assert_eq!(look, LOOK_MOST);
     }
@@ -2249,21 +2315,23 @@ mod tests {
         };
         assert_eq!(bag.items[1], said);
         // How many bytes each read asked for: the four numbers, then each
-        // item (the second with its mark and its id), then the entry and the
-        // place of each item once more, then the four numbers once more.
+        // item (its entry, its place, and its record twice; the second with
+        // its mark and its id), then the entry and the place of each item
+        // once more, then the four numbers once more.
         let lengths = |source: &FakeSource| -> Vec<usize> {
             source.asked().iter().map(|(_, len)| *len).collect()
         };
         let four = [4, 2, 1, 1];
-        let first = [8, 8, 8, 8, 8, 2, 4, 4, 2, 2, 8, 8, 8];
-        let second = [8, 8, 8, 8, 8, 2, 4, 4, 2, 2, 8, 4, 8, 8, 8];
-        let ways = [8; 4];
+        let way = [8; 2];
+        let first = [8, 8, 8, 2, 4, 4, 2, 2, 8];
+        let second = [8, 8, 8, 2, 4, 4, 2, 2, 8, 4, 8];
+        let items = [&way[..], &first, &first, &way, &second, &second].concat();
         assert_eq!(
             lengths(&source),
-            [&four[..], &first, &second, &ways, &four].concat()
+            [&four[..], &items, &way, &way, &four].concat()
         );
         // The worn piece: the eight addresses of four bytes, the piece with
-        // its effect of two bytes, the eight again.
+        // its effect of two bytes, twice, the eight again.
         source.count_anew();
         let worn = read_worn(&source, &located).expect("the eight places");
         let said = Item {
@@ -2274,8 +2342,8 @@ mod tests {
         assert_eq!(worn.pieces[2], Some(said));
         assert_eq!(worn.unreadable, [false; 8]);
         let eight = [4; 8];
-        let one = [8, 8, 8, 2, 4, 4, 2, 2, 8, 4, 8, 2, 8, 8];
-        assert_eq!(lengths(&source), [&eight[..], &one, &eight].concat());
+        let one = [8, 8, 8, 2, 4, 4, 2, 2, 8, 4, 8, 2];
+        assert_eq!(lengths(&source), [&eight[..], &one, &one, &eight].concat());
         // A size that no number has, anywhere: nothing is read at all.
         for size in [0, 3, 5, 6, 7, 9, 16, 32, u32::MAX] {
             let mut resized = *odd;
@@ -2532,11 +2600,11 @@ mod tests {
             let whole = read_bag(&first, &located).expect("the bag before");
             assert_eq!(whole, whole_bag(&before));
             // The reads of the bag before, counted from 0: the four numbers,
-            // then 13 for each item (its entry, its place and 11 of its
-            // record), then from read 82 on each item's entry and place once
-            // more, then from read 94 on the four numbers once more.
+            // then 20 for each item (its entry, its place and twice 9 of its
+            // record), then from read 124 on each item's entry and place once
+            // more, then from read 136 on the four numbers once more.
             let reads = first.cost().reads;
-            assert_eq!(reads, 4 + 6 * 13 + 6 * 2 + 4);
+            assert_eq!(reads, 4 + 6 * 20 + 6 * 2 + 4);
             // The same client a moment later, in five ways.
             // One item was taken out of the middle: the last of the four
             // numbers is another.
@@ -2555,7 +2623,7 @@ mod tests {
             moved.bag = (11..=16).map(gear).collect();
             // The second item and the fifth traded places. The four numbers
             // are as they were. Only the two places hold other addresses:
-            // they are read as reads 18 and 57, and once more as 85 and 91.
+            // they are read as reads 25 and 85, and once more as 127 and 133.
             let mut traded = first.clone();
             set(&mut traded, before.bag_place(1), before.bag_item(4));
             set(&mut traded, before.bag_place(4), before.bag_item(1));
@@ -2570,7 +2638,7 @@ mod tests {
                 (more.source(), "one more", 4..=reads - 1),
                 (turned.source(), "another first entry", 3..=reads - 2),
                 (moved.source(), "a new list", 1..=reads - 4),
-                (traded, "two traded places", 19..=91),
+                (traded, "two traded places", 26..=133),
             ];
             for (then, what, noticed) in cases {
                 let later = read_bag(&then, &located).expect("the bag after");
@@ -2605,10 +2673,10 @@ mod tests {
             let whole = read_worn(&first, &located).expect("the pieces before");
             assert_eq!(whole, whole_worn(&before));
             // The reads of the pieces before, counted from 0: the eight
-            // addresses, then 14, 12 and 13 for the three pieces, then from
-            // read 47 on the eight addresses once more.
+            // addresses, then 24, 20 and 22 for the three pieces, then from
+            // read 74 on the eight addresses once more.
             let reads = first.cost().reads;
-            assert_eq!(reads, 8 + 14 + 12 + 13 + 8);
+            assert_eq!(reads, 8 + 24 + 20 + 22 + 8);
             // The same client a moment later, in three ways.
             // The piece at the fourth place was taken off.
             let mut off = before.clone();
@@ -2622,11 +2690,11 @@ mod tests {
             set(&mut traded, worn_at(&before, 3), before.worn_item(1));
             // With each: the reads before which the change is noticed. The
             // address of place `p` is read as read `p`, and once more as
-            // read `47 + p`.
+            // read `74 + p`.
             let cases = [
-                (off.source(), "one taken off", 4..=50),
-                (on.source(), "one put on", 6..=52),
-                (traded, "two traded places", 2..=50),
+                (off.source(), "one taken off", 4..=77),
+                (on.source(), "one put on", 6..=79),
+                (traded, "two traded places", 2..=77),
             ];
             for (then, what, noticed) in cases {
                 let later = read_worn(&then, &located).expect("the pieces after");
@@ -2667,18 +2735,19 @@ mod tests {
             assert_eq!(read_bag(&first, &located), Some(old.clone()));
             assert_eq!(read_bag(&then, &located), Some(new.clone()));
             let reads = first.cost().reads;
-            assert_eq!(reads, 4 + 5 * 13 + 5 * 2 + 4);
+            assert_eq!(reads, 4 + 5 * 20 + 5 * 2 + 4);
             // Nothing that leads to the items changes, so every read gives a
-            // bag. Of the third item's record, read 32 is what tells an
-            // item and read 33 is the id. Both are read once more, as reads
-            // 41 and 42. Between the two reads of the id the record must
-            // not change: the item is the new one, not there, or the old
-            // one, and never numbers of both.
+            // bag. Of the third item's record, read 46 is what tells an
+            // item, read 47 is the id and read 54 the last number. All of it
+            // is read once more, as reads 55 to 63. From the first read of
+            // the id to the last read the record must not change: the item is
+            // the new one, not there, or the old one, and never numbers of
+            // both.
             for at in 0..=reads {
                 let source = Switching::new(&first, &then, at);
                 let said = match at {
-                    0..=33 => new.clone(),
-                    34..=42 => without(&old, &[2]),
+                    0..=47 => new.clone(),
+                    48..=63 => without(&old, &[2]),
                     _ => old.clone(),
                 };
                 let what = format!("build {}, a change before read {at}", build.name);
@@ -2690,27 +2759,27 @@ mod tests {
             for at in 0..=reads {
                 let source = Switching::new(&first, &gone, at);
                 let said = match at {
-                    0..=41 => without(&old, &[2]),
+                    0..=55 => without(&old, &[2]),
                     _ => old.clone(),
                 };
                 let what = format!("build {}, no item before read {at}", build.name);
                 assert_eq!(read_bag(&source, &located), Some(said), "{what}");
             }
             // The worn pieces the same way. After the eight addresses come
-            // 12 reads for the piece at the third place, then 12 for the
-            // one at the fifth: read 20 is what tells an item and read 21
-            // is the id, and they are read once more as reads 30 and 31.
+            // 20 reads for the piece at the third place, then 20 for the
+            // one at the fifth: read 28 is what tells an item and read 29
+            // is the id, and all of it is read once more as reads 38 to 47.
             let (old, new) = (whole_worn(&before), whole_worn(&after));
             first.count_anew();
             assert_eq!(read_worn(&first, &located), Some(old));
             assert_eq!(read_worn(&then, &located), Some(new));
             let reads = first.cost().reads;
-            assert_eq!(reads, 8 + 12 + 12 + 8);
+            assert_eq!(reads, 8 + 20 + 20 + 8);
             for at in 0..=reads {
                 let source = Switching::new(&first, &then, at);
                 let said = match at {
-                    0..=21 => new,
-                    22..=31 => without_piece(&old, 4),
+                    0..=29 => new,
+                    30..=47 => without_piece(&old, 4),
                     _ => old,
                 };
                 let what = format!("build {}, a change before read {at}", build.name);
@@ -2720,7 +2789,7 @@ mod tests {
             for at in 0..=reads {
                 let source = Switching::new(&first, &gone, at);
                 let said = match at {
-                    0..=30 => without_piece(&old, 4),
+                    0..=38 => without_piece(&old, 4),
                     _ => old,
                 };
                 let what = format!("build {}, no item before read {at}", build.name);

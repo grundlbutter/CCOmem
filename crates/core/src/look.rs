@@ -6,14 +6,17 @@
 //! character. The reader makes such a look every two seconds.
 //!
 //! **An unknown build.** Where no build of the table has its record in the
-//! client, the look is not `known` and nothing is read from any record. A
-//! client of a known build looks the same until the game has set its record
-//! up.
+//! client, the look is not `known` and nothing is read from any record. That
+//! alone does not say that the build is unknown: a client of a known build
+//! has no record either until the game has set it up, and a read can fail.
+//! Only where every build of the table was ruled out is the look `unknown`.
+//! Say "unknown build" of such a look, and of no other.
 //!
 //! **A look that is not steady.** The game goes on while the look is made.
 //! When the record was given up, or its player changed to another character,
-//! what was read may be a mix of two characters. Then `steady` is false:
-//! throw the whole look away.
+//! what was read may be a mix of two characters. When an item came, went or
+//! moved, for example from the bag to a worn place, it may have been seen
+//! twice or not at all. Then `steady` is false: throw the whole look away.
 //!
 //! **What is missing.** The parts stand on their own. A bag that cannot be
 //! read is `None` and the character and the worn pieces are still there.
@@ -23,18 +26,20 @@
 //! **What it costs.** One look asks a source for no more than [`LOOK_MOST`],
 //! whatever the memory holds. Nothing here can panic.
 
-use crate::hero::{locate, read_hero, same_hero, still_there, Hero};
+use crate::hero::{read_hero, same_hero, search, still_there, Hero, Search};
 use crate::hero::{LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST};
-use crate::items::{read_bag, read_worn, Item, READ_BAG_MOST, READ_WORN_MOST};
+use crate::items::{read_bag_and_way, read_worn_and_way, same_bag, same_worn, Item};
+use crate::items::{READ_BAG_MOST, READ_WORN_MOST, SAME_PLACES_MOST};
 use crate::json::Json;
 use crate::source::{Cost, Source};
 
-/// The most one [`look`] asks of a source, whatever the memory holds: 1276
-/// reads and 5928 bytes.
+/// The most one [`look`] asks of a source, whatever the memory holds: 2072
+/// reads and 8496 bytes.
 pub const LOOK_MOST: Cost = LOCATE_MOST
     .plus(READ_HERO_MOST)
     .plus(READ_BAG_MOST)
     .plus(READ_WORN_MOST)
+    .plus(SAME_PLACES_MOST)
     .plus(SAME_HERO_MOST);
 
 /// What one look at a game client found.
@@ -43,8 +48,13 @@ pub struct Look {
     /// The name of the client's build in the table. `None` when no build of
     /// the table has its record there.
     pub build: Option<&'static str>,
-    /// Whether the client's build is one of the table.
+    /// Whether the client's build is one of the table, and its record was
+    /// found.
     pub known: bool,
+    /// Whether the client's build is certainly none of the table. When
+    /// neither this nor `known` is true, it could not be told yet: see
+    /// [`Search::NotYet`].
+    pub unknown: bool,
     /// The own character. `None` when it could not be read.
     pub hero: Option<Hero>,
     /// The items in the bag that could be read, each with its `slot`. `None`
@@ -56,7 +66,8 @@ pub struct Look {
     /// The places whose item is there and could not be read.
     pub unreadable: Unreadable,
     /// Whether the record held one and the same character from the first read
-    /// to the last. If not, keep nothing of this look.
+    /// to the last, and what led to the items of `bag` and `worn` stayed the
+    /// same. If not, keep nothing of this look.
     pub steady: bool,
 }
 
@@ -76,6 +87,7 @@ impl Look {
         Look {
             build: None,
             known: false,
+            unknown: false,
             hero: None,
             bag: None,
             worn: None,
@@ -86,7 +98,9 @@ impl Look {
 
     /// This look as JSON: `build`, `known`, `steady`, `character` (`uid`,
     /// `name`, `level` and `silver`), `worn` (the eight places) and `bag`
-    /// (the items), in this order. What is not there is `null`.
+    /// (the items), in this order. What is not there is `null`. `known` is
+    /// `null` while it could not be told, and `false` only for an unknown
+    /// build.
     ///
     /// The unreadable places are not in it. An unreadable worn place is
     /// `null` like an empty one, and an unreadable slot is left out.
@@ -102,10 +116,14 @@ impl Look {
         let place = |piece: &Option<Item>| piece.as_ref().map_or(Json::Null, Item::to_json);
         let worn = |worn: &[Option<Item>; 8]| Json::Array(worn.iter().map(place).collect());
         let bag = |bag: &Vec<Item>| Json::Array(bag.iter().map(Item::to_json).collect());
+        let known = match self.known || self.unknown {
+            true => Json::Bool(self.known),
+            false => Json::Null,
+        };
         let build = |name: &str| Json::Text(name.to_string());
         Json::object([
             ("build", self.build.map_or(Json::Null, build)),
-            ("known", Json::Bool(self.known)),
+            ("known", known),
             ("steady", Json::Bool(self.steady)),
             (
                 "character",
@@ -119,16 +137,23 @@ impl Look {
 
 /// Makes one whole look at a game client.
 ///
-/// The build is looked up first. On a build the table does not know, `known`
-/// is false and nothing else is read. On a known one the character is read,
-/// then the bag, then the worn pieces, and the last reads check that the
-/// record still holds the same character ([`same_hero`]).
+/// The build is looked up first. Where no record is found, `known` is false
+/// and nothing else is read. Otherwise the character is read, then the bag,
+/// then the worn pieces. The last reads check that what led to the items of
+/// both is still the same, and that the record still holds the same character
+/// ([`same_hero`]).
 ///
 /// When the character cannot be read, neither the bag nor the worn pieces
 /// are, and `steady` says only whether the record is still there.
 pub fn look(source: &dyn Source) -> Look {
-    let Some(located) = locate(source) else {
-        return Look::nothing();
+    let located = match search(source) {
+        Search::Found(located) => located,
+        nothing => {
+            return Look {
+                unknown: nothing == Search::Unknown,
+                ..Look::nothing()
+            }
+        }
     };
     let build = Some(located.build.name);
     let Some(hero) = read_hero(source, &located) else {
@@ -139,10 +164,13 @@ pub fn look(source: &dyn Source) -> Look {
             ..Look::nothing()
         };
     };
-    let bag = read_bag(source, &located);
-    let worn = read_worn(source, &located);
-    // The last reads of the look.
-    let steady = same_hero(source, &located, &hero);
+    let (bag, bag_way) = read_bag_and_way(source, &located).unzip();
+    let (worn, held) = read_worn_and_way(source, &located).unzip();
+    // The last reads of the look. The bag was read before the worn pieces, so
+    // only now is it sure that both were as read at one and the same moment.
+    let steady = bag_way.is_none_or(|way| same_bag(source, &located, &way))
+        && held.is_none_or(|held| same_worn(source, &located, &held))
+        && same_hero(source, &located, &hero);
     let unreadable = Unreadable {
         bag: bag
             .as_ref()
@@ -152,6 +180,7 @@ pub fn look(source: &dyn Source) -> Look {
     Look {
         build,
         known: true,
+        unknown: false,
         hero: Some(hero),
         bag: bag.map(|bag| bag.items),
         worn: worn.map(|worn| worn.pieces),
@@ -288,11 +317,98 @@ mod tests {
         }
         assert_eq!(
             text_of(&found),
-            "{\"build\":null,\"known\":false,\"steady\":false,\
+            "{\"build\":null,\"known\":null,\"steady\":false,\
              \"character\":null,\"worn\":null,\"bag\":null}"
         );
         // The same for a client with no memory to read at all.
         assert_eq!(look(&FakeSource::new(IMAGE_BASE)), Look::nothing());
+    }
+
+    /// A client with something at the root of every build of the table: what
+    /// `held` says.
+    fn with_roots(held: u64) -> FakeSource {
+        let mut source = FakeSource::new(IMAGE_BASE);
+        for build in builds::all() {
+            source.put(IMAGE_BASE + u64::from(build.root), &held.to_le_bytes());
+        }
+        source
+    }
+
+    #[test]
+    fn unknown_only_when_all_are_ruled_out() {
+        let known_in_json = |look: &Look| {
+            let text = text_of(look);
+            let (_, rest) = text.split_once("\"known\":").expect("the key");
+            rest.split(',').next().expect("a value").to_string()
+        };
+        // Something that is no address lies at every root.
+        let strange = with_roots(0x4141_4141_4141_4141);
+        let found = look(&strange);
+        assert!(found.unknown && !found.known);
+        assert_eq!(known_in_json(&found), "false");
+        // An aligned number that no program has memory at, too.
+        assert!(look(&with_roots(0x4141_4141_4141_4140)).unknown);
+        for build in builds::all() {
+            // The same client, but one root is empty or cannot be read. It
+            // may be a client of that build before its record is set up.
+            let root = IMAGE_BASE + u64::from(build.root);
+            let (mut empty, mut torn) = (strange.clone(), strange.clone());
+            empty.put(root, &[0; 8]);
+            torn.cut(root + 3, 1);
+            for source in [empty, torn] {
+                let found = look(&source);
+                assert_eq!(found, Look::nothing(), "{}", build.name);
+                assert_eq!(known_in_json(&found), "null");
+            }
+            // A whole client of the build, then what may be missing on the
+            // way to its record.
+            let world = alpha(build);
+            let mut whole = strange.clone();
+            world.lay_into(&mut whole);
+            assert!(look(&whole).known);
+            let own = build.self_ptrs.iter().map(|at| u64::from(*at));
+            let record = own.chain([0]).map(|at| world.record + at);
+            for at in record.chain([world.holder]) {
+                let (mut empty, mut torn) = (whole.clone(), whole.clone());
+                empty.put(at, &[0; 8]);
+                torn.cut(at, 8);
+                assert_eq!(look(&empty), Look::nothing(), "{}", build.name);
+                assert_eq!(look(&torn), Look::nothing(), "{}", build.name);
+            }
+            // A record that tells a build the table does not have.
+            let tell = IMAGE_BASE + u64::from(build.tell) + 8;
+            whole.put(world.record, &tell.to_le_bytes());
+            assert!(look(&whole).unknown, "{}", build.name);
+        }
+    }
+
+    #[test]
+    fn a_swapped_piece_is_seen_once_if_steady() {
+        // As many items in the bag before as after: the four numbers of the
+        // bag stay the same, only the way to the item is new.
+        let world = alpha(newest());
+        let first = world.source();
+        let worn = newest().worn.expect("worn places")[2];
+        let mut then = first.clone();
+        then.put(world.bag_place(1), &world.worn_item(2).to_le_bytes());
+        let place = world.record + u64::from(worn.offset);
+        then.put(place, &world.bag_item(1).to_le_bytes());
+        first.count_anew();
+        look(&first);
+        for left in 0..=first.cost().reads {
+            let found = look(&Turning {
+                first: first.clone(),
+                then: then.clone(),
+                left: Cell::new(left),
+            });
+            if let (true, Some(bag), Some(worn)) = (found.steady, found.bag, found.worn) {
+                let bag = bag.iter().map(|item| item.uid);
+                let mut all: Vec<_> = bag.chain(worn.iter().flatten().map(|i| i.uid)).collect();
+                all.sort_unstable();
+                all.dedup();
+                assert_eq!(all.len(), 8, "after {left}");
+            }
+        }
     }
 
     #[test]
@@ -414,8 +530,8 @@ mod tests {
         assert_eq!(
             LOOK_MOST,
             Cost {
-                reads: 1276,
-                bytes: 5928
+                reads: 2072,
+                bytes: 8496
             }
         );
         let mut arbitrary = Arbitrary(0x5EED_0001);
@@ -452,7 +568,12 @@ mod tests {
             let found = look(&then);
             assert!(then.cost().within(LOOK_MOST), "image {round}");
             assert!(found.to_json().to_text().is_some(), "image {round}");
-            assert!(found.known || found == Look::nothing(), "image {round}");
+            let nothing = Look {
+                unknown: found.unknown,
+                ..Look::nothing()
+            };
+            assert!(found.known || found == nothing, "image {round}");
+            assert!(!(found.known && found.unknown), "image {round}");
             known += usize::from(found.known);
             heroes += usize::from(found.hero.is_some());
             // The same damage done while the look is made.

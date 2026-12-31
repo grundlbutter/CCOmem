@@ -19,7 +19,9 @@
 //! A block of memory is read as the record only when it passes every one of
 //! these checks. Where no block passes them for any build of the table,
 //! nothing is found, nothing is read from any record, and nothing is guessed.
-//! That is what happens on a build the table does not know.
+//! That is what happens on a build the table does not know. It also happens
+//! on a known build before the game has set the record up, and when a read
+//! fails. [`search`] tells the cases apart as far as the memory allows.
 //!
 //! **What is read.** Each read asks for one exact range: the bytes of one
 //! number, one address or one name, and no byte around them. A place the
@@ -101,16 +103,48 @@ pub const SAME_HERO_MOST: Cost = Cost {
     bytes: 68,
 };
 
+/// What the search for the own character's record came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// The record is there.
+    Found(Located),
+    /// No record was found, and for at least one build of the table nothing
+    /// speaks against it: a part of the way could not be read or still held
+    /// 0, or the record was only half set up. The client may be of that
+    /// build, before the game has set its record up, or of an unknown build.
+    /// Look again later, and do not call the build unknown.
+    NotYet,
+    /// For every build of the table, the way was read and leads to something
+    /// that is not that build's record. The client's build is unknown.
+    Unknown,
+}
+
+/// Finds the own character's record in a game client, or says how sure it is
+/// that the client's build is not in the table. It asks as much as
+/// [`locate`].
+pub fn search(source: &dyn Source) -> Search {
+    let mut nothing = Search::Unknown;
+    for build in builds::all() {
+        match try_build(source, build) {
+            Try::Record(base) => return Search::Found(Located { build, base }),
+            Try::Open => nothing = Search::NotYet,
+            Try::RuledOut => {}
+        }
+    }
+    nothing
+}
+
 /// Finds the own character's record in a game client.
 ///
 /// `None` when no build of the table has its record there: the client is of
 /// a build the table does not know, the game has not set the record up yet,
-/// or part of the way could not be read.
+/// or part of the way could not be read. [`search`] says which, as far as it
+/// can be told.
 pub fn locate(source: &dyn Source) -> Option<Located> {
-    builds::all().iter().find_map(|build| {
-        let base = follow_root(source, build)?;
-        is_record(source, build, base).then_some(Located { build, base })
-    })
+    match search(source) {
+        Search::Found(located) => Some(located),
+        Search::NotYet | Search::Unknown => None,
+    }
 }
 
 /// Reads the own character from its record.
@@ -211,28 +245,64 @@ fn gives_a_character(character: &CharacterFields) -> bool {
 /// first 64 KiB unused.
 pub(crate) const LOWEST: u64 = 0x1_0000;
 
+/// No address from this one on is a place in a program's own memory: Windows
+/// keeps the 64 KiB from here on unused, and what lies above them is its own.
+pub(crate) const END: u64 = 0x7FFF_FFFF_0000;
+
 /// The address that the eight bytes at `addr` hold.
 pub(crate) fn address_at(source: &dyn Source, addr: u64) -> Option<u64> {
     u64_at(&source.read(addr, 8)?, 0)
 }
 
-/// Follows `build`'s root to the address where the own character's record
-/// should lie. Whether a record of that build does lie there is not checked
-/// here.
-fn follow_root(source: &dyn Source, build: &Build) -> Option<u64> {
-    let root = source.image_base().checked_add(u64::from(build.root))?;
-    let holder = address_at(source, root)?;
+/// What one build's root came to.
+enum Try {
+    /// It leads to a record of that build, at this address.
+    Record(u64),
+    /// It leads to no record, and the client may be of that build all the
+    /// same.
+    Open,
+    /// What was read is not what a client of that build holds.
+    RuledOut,
+}
+
+/// Follows `build`'s root and checks whether a record of that build lies
+/// where it leads.
+fn try_build(source: &dyn Source, build: &Build) -> Try {
+    // 0 is an address that is not set yet. Anything else that cannot be the
+    // address looked for was put there by another build.
+    let wrong = |held: u64| if held == 0 { Try::Open } else { Try::RuledOut };
+    // A failed read says nothing, except at an address no program has.
+    let failed = |addr: u64| if addr < END { Try::Open } else { Try::RuledOut };
+    let Some(root) = source.image_base().checked_add(u64::from(build.root)) else {
+        return Try::RuledOut;
+    };
+    let Some(holder) = address_at(source, root) else {
+        return Try::Open;
+    };
     if holder < LOWEST || holder % 8 != 0 {
-        return None;
+        return wrong(holder);
     }
     // Two addresses side by side: the record's, and the one 16 bytes below.
-    let pair = source.read(holder, 16)?;
-    let base = u64_at(&pair, 0)?;
-    let below = u64_at(&pair, 8)?;
+    let pair = source.read(holder, 16);
+    let pair = pair.and_then(|pair| Some((u64_at(&pair, 0)?, u64_at(&pair, 8)?)));
+    let Some((base, below)) = pair else {
+        return failed(holder);
+    };
     if base < LOWEST || base % 16 != 0 || base.checked_sub(16) != Some(below) {
-        return None;
+        return wrong(base);
     }
-    Some(base)
+    let Some(tell) = address_at(source, base) else {
+        return failed(base);
+    };
+    if source.image_base().checked_add(u64::from(build.tell)) != Some(tell) {
+        return wrong(tell);
+    }
+    // The record tells this build. Without its own address at every place it
+    // is not whole yet, or no longer.
+    match holds_itself(source, build, base) {
+        true => Try::Record(base),
+        false => Try::Open,
+    }
 }
 
 /// Whether the block at `base` is the own character's record of `build`: it
@@ -242,9 +312,13 @@ fn is_record(source: &dyn Source, build: &Build, base: u64) -> bool {
     let Some(tell) = source.image_base().checked_add(u64::from(build.tell)) else {
         return false;
     };
-    // Without a self pointer in the table, a build cannot be used.
+    address_at(source, base) == Some(tell) && holds_itself(source, build, base)
+}
+
+/// Whether the block at `base` holds its own address at every place the
+/// table lists for `build`. Without such a place, a build cannot be used.
+fn holds_itself(source: &dyn Source, build: &Build, base: u64) -> bool {
     !build.self_ptrs.is_empty()
-        && address_at(source, base) == Some(tell)
         && build.self_ptrs.iter().all(|offset| {
             let at = base.checked_add(u64::from(*offset));
             at.and_then(|at| address_at(source, at)) == Some(base)
