@@ -61,6 +61,8 @@ put data in, until the member unlinks it.
   game is its code.
 - **The reader takes in what the game received**, and so also bytes that strangers sent. It is written so
   that no such bytes can stop it or lead it astray, and tests try. That is no proof.
+  The work that such bytes can cause is limited, also when somebody made them for that: the reader notices
+  within about a second that a game client has ended, or that it is to stop itself.
 - **The connections are shared.** Each pipe has 32 places for all Windows accounts of the PC together. One
   account can use them all up, and then another gets the answer `busy`.
 - **The name of the reader's pipe can be taken.** Any Windows account of the PC can make a pipe of that name

@@ -5,6 +5,8 @@
 mod alpha;
 #[path = "../../../tools/pipeclient/client.rs"]
 mod client;
+#[path = "../../core/tests/common/costly.rs"]
+mod costly;
 #[path = "common/game.rs"]
 mod game;
 #[path = "common/program.rs"]
@@ -256,6 +258,38 @@ fn an_unknown_record_is_not_read() {
     assert!(places.contains("\"hero\": null, \"ring\": null"));
     assert_eq!(reader.close().0, Some(0));
     assert!(!on_disk(&folder, b"Alpha"));
+}
+
+/// A game client whose memory was made to cost a search as much time as it can.
+#[test]
+fn a_costly_client_does_not_keep_the_reader() {
+    if refused_as_administrator() {
+        return;
+    }
+    // With the client still there when the reader has to end, and with it gone.
+    for goes in [false, true] {
+        let mut game = game();
+        let world = lay(&mut game, alpha());
+        let bytes = costly::costly_block();
+        let block = game.alloc(bytes.len());
+        for (part, bytes) in bytes.chunks(0x1000).enumerate() {
+            game.write(block + 0x1000 * part as u64, bytes);
+        }
+        let folder = Folder::new();
+        let mut reader = Running::start(game.pid(), &folder, &[]);
+        let caller = &mut Client::open(&reader.name("data pipe: "));
+        within(seconds(3), "the character", || character(caller, world.uid));
+        // The search begins with the character. By now it is under way.
+        sleep(seconds(1));
+        if goes {
+            game.kill();
+            sleep(Duration::from_millis(500));
+        }
+        let (status, took) = reader.close();
+        assert_eq!(status, Some(0));
+        assert!(took < seconds(3), "{took:?}");
+        assert!(on_disk(&folder, b"Alpha"));
+    }
 }
 
 /// How many handles the reader holds open.

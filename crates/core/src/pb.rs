@@ -205,46 +205,165 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field<'_>>, Malformed> {
     let mut out = Vec::new();
     let mut rest = bytes;
     while !rest.is_empty() {
-        let (key, key_length) = read_wide(rest, 0)?;
-        let number = match u32::try_from(key >> 3) {
-            Ok(number) if (1..=MAX_FIELD).contains(&number) => number,
-            _ => return Err(Malformed::FieldNumber),
-        };
-        let after_key = rest.get(key_length..).unwrap_or_default();
-        let (value, value_length) = match (key & 7) as u8 {
-            VARINT => {
-                let (number, length) = read_wide(after_key, 0)?;
-                (Value::Varint(low_64(number)), length)
-            }
-            BYTES => {
-                let (length, length_length) = read_wide(after_key, 0)?;
-                let after_length = after_key.get(length_length..).unwrap_or_default();
-                // A length that does not fit in a `usize` is past the end of
-                // any bytes there can be.
-                let body = usize::try_from(length)
-                    .ok()
-                    .and_then(|length| after_length.get(..length))
-                    .ok_or(Malformed::LengthPastEnd)?;
-                (Value::Bytes(body), length_length + body.len())
-            }
-            FIXED32 => {
-                let raw = after_key
-                    .first_chunk::<4>()
-                    .ok_or(Malformed::Fixed32CutOff)?;
-                (Value::Fixed32(u32::from_le_bytes(*raw)), raw.len())
-            }
-            FIXED64 => {
-                let raw = after_key
-                    .first_chunk::<8>()
-                    .ok_or(Malformed::Fixed64CutOff)?;
-                (Value::Fixed64(u64::from_le_bytes(*raw)), raw.len())
-            }
-            _ => return Err(Malformed::WireType),
-        };
-        out.push(Field { number, value });
-        rest = after_key.get(value_length..).unwrap_or_default();
+        let (field, after) = first_field(rest)?;
+        out.push(field);
+        rest = after;
     }
     Ok(out)
+}
+
+/// The field at the start of `bytes`, and the bytes after it.
+fn first_field(bytes: &[u8]) -> Result<(Field<'_>, &[u8]), Malformed> {
+    let (key, key_length) = read_wide(bytes, 0)?;
+    let number = match u32::try_from(key >> 3) {
+        Ok(number) if (1..=MAX_FIELD).contains(&number) => number,
+        _ => return Err(Malformed::FieldNumber),
+    };
+    let after_key = bytes.get(key_length..).unwrap_or_default();
+    let (value, value_length) = match (key & 7) as u8 {
+        VARINT => {
+            let (number, length) = read_wide(after_key, 0)?;
+            (Value::Varint(low_64(number)), length)
+        }
+        BYTES => {
+            let (length, length_length) = read_wide(after_key, 0)?;
+            let after_length = after_key.get(length_length..).unwrap_or_default();
+            // A length that does not fit in a `usize` is past the end of
+            // any bytes there can be.
+            let body = usize::try_from(length)
+                .ok()
+                .and_then(|length| after_length.get(..length))
+                .ok_or(Malformed::LengthPastEnd)?;
+            (Value::Bytes(body), length_length + body.len())
+        }
+        FIXED32 => {
+            let raw = after_key
+                .first_chunk::<4>()
+                .ok_or(Malformed::Fixed32CutOff)?;
+            (Value::Fixed32(u32::from_le_bytes(*raw)), raw.len())
+        }
+        FIXED64 => {
+            let raw = after_key
+                .first_chunk::<8>()
+                .ok_or(Malformed::Fixed64CutOff)?;
+            (Value::Fixed64(u64::from_le_bytes(*raw)), raw.len())
+        }
+        _ => return Err(Malformed::WireType),
+    };
+    let rest = after_key.get(value_length..).unwrap_or_default();
+    Ok((Field { number, value }, rest))
+}
+
+/// Says of many stretches of the same bytes whether each is a message.
+///
+/// The stretches can overlap, and all of them can be long. Bytes can be made
+/// so that every place starts such a stretch, and to go through each one
+/// field by field would then take seconds. So only the first fields are read
+/// like that: as many as there are bytes. If that is not enough, it is noted
+/// for every place, once, where a field that starts there ends. From then on
+/// an answer takes a few steps, however many fields the stretch has.
+pub(crate) struct Stretches<'a> {
+    bytes: &'a [u8],
+    /// How many fields may still be read one by one.
+    left: usize,
+    steps: Option<Steps>,
+}
+
+impl<'a> Stretches<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Stretches<'a> {
+        Stretches {
+            bytes,
+            left: bytes.len(),
+            steps: None,
+        }
+    }
+
+    /// How many fields the bytes from `start` up to `end` have as a message.
+    /// `None` when [`fields`] refuses them, and when they are not all there.
+    pub(crate) fn count(&mut self, start: usize, end: usize) -> Option<usize> {
+        let mut rest = self.bytes.get(start..end)?;
+        if self.steps.is_none() {
+            let mut count = 0;
+            while self.left > 0 {
+                if rest.is_empty() {
+                    return Some(count);
+                }
+                self.left -= 1;
+                (_, rest) = first_field(rest).ok()?;
+                count += 1;
+            }
+        }
+        let bytes = self.bytes;
+        self.steps
+            .get_or_insert_with(|| Steps::new(bytes))
+            .count(start, end)
+    }
+}
+
+/// For every place in some bytes: where a field that starts there ends.
+///
+/// Where a field ends does not depend on where the message ends. So a stretch
+/// is a message when the steps from field to field come to exactly its end.
+struct Steps {
+    places: Vec<Step>,
+}
+
+/// One place. The place after the last byte is one too, and behind it lies
+/// one more, "nowhere": there a step leads from where no field starts.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    /// The place after the field that starts here.
+    next: usize,
+    /// A place farther on, on the same way. These are laid so that a few of
+    /// them lead to any place of the way.
+    far: usize,
+    /// How many steps it is to nowhere.
+    depth: usize,
+}
+
+impl Steps {
+    fn new(bytes: &[u8]) -> Steps {
+        let nowhere = bytes.len() + 1;
+        let end = Step {
+            next: nowhere,
+            far: nowhere,
+            depth: 0,
+        };
+        let mut steps = Steps {
+            places: vec![end; nowhere + 1],
+        };
+        for place in (0..nowhere).rev() {
+            let field = bytes.get(place..).filter(|rest| !rest.is_empty());
+            let after = field.and_then(|rest| first_field(rest).ok());
+            let next = after.map_or(nowhere, |(_, rest)| bytes.len() - rest.len());
+            let one = steps.at(next);
+            let two = steps.at(one.far);
+            let three = steps.at(two.far);
+            // Two far steps of the same length become one of twice the length.
+            let same = one.depth - two.depth == two.depth - three.depth;
+            if let Some(slot) = steps.places.get_mut(place) {
+                *slot = Step {
+                    next,
+                    far: if same { two.far } else { next },
+                    depth: one.depth + 1,
+                };
+            }
+        }
+        steps
+    }
+
+    fn at(&self, place: usize) -> Step {
+        self.places.get(place).copied().unwrap_or_default()
+    }
+
+    fn count(&self, start: usize, end: usize) -> Option<usize> {
+        let mut place = start;
+        while place < end {
+            let step = self.at(place);
+            place = if step.far <= end { step.far } else { step.next };
+        }
+        (place == end).then(|| self.at(start).depth - self.at(end).depth)
+    }
 }
 
 /// A message as a map from field number to the values of that field, each
@@ -1560,5 +1679,43 @@ mod tests {
             refused_changed > 1_000,
             "{refused_changed} changed messages were refused"
         );
+    }
+
+    #[test]
+    fn stretches_are_judged_like_messages() {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut roll = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) % bound
+        };
+        let mut messages = 0;
+        for round in 0..60 {
+            let length = roll(90) as usize;
+            let bytes: Vec<u8> = (0..length)
+                .map(|_| match round % 3 {
+                    // Mostly small fields, some that skip a few bytes, and a
+                    // few bytes that no field starts with.
+                    0 => 8 * (1 + roll(15)) as u8,
+                    1 => [0x08, 0x10, 0x0A, 0x0D, 0x09, 0x04, 0x80, 0][roll(8) as usize],
+                    _ => roll(256) as u8,
+                })
+                .collect();
+            // One goes field by field as long as it may, the other never does.
+            let mut first = Stretches::new(&bytes);
+            let mut second = Stretches::new(&bytes);
+            second.left = 0;
+            for start in 0..=length + 2 {
+                for end in 0..=length + 2 {
+                    let stretch = bytes.get(start..end);
+                    let expected = stretch.and_then(|one| Some(fields(one).ok()?.len()));
+                    assert_eq!(first.count(start, end), expected, "{start}..{end}");
+                    assert_eq!(second.count(start, end), expected, "{start}..{end}");
+                    messages += usize::from(expected.is_some_and(|count| count > 1));
+                }
+            }
+        }
+        assert!(messages > 5_000, "{messages}");
     }
 }

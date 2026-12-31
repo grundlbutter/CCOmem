@@ -53,7 +53,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::pb;
+use crate::pb::Stretches;
 
 /// The length of a frame's header in bytes: the length field and the
 /// message number.
@@ -217,13 +217,18 @@ fn candidates<'a>(bytes: &'a [u8], known: &'a KnownNumbers) -> impl Iterator<Ite
 /// with at least one field. Its message number must be known. With
 /// `loose_after_first`, a number that is not known but is one of the
 /// [`PLAUSIBLE_NUMBERS`] is accepted too, in every frame but the first.
+///
+/// Gives also how many fields the first frame has. `messages` is made of the
+/// same bytes.
 fn walk<'a>(
     bytes: &'a [u8],
     start: usize,
     known: &KnownNumbers,
     loose_after_first: bool,
-) -> Vec<RunFrame<'a>> {
+    messages: &mut Stretches<'_>,
+) -> (Vec<RunFrame<'a>>, usize) {
     let mut out = Vec::new();
+    let mut in_first = 0;
     let mut at = start;
     while let Some((length, number)) = header_at(bytes, at) {
         if !(MIN_FRAME..=MAX_FRAME).contains(&length) {
@@ -237,9 +242,10 @@ fn walk<'a>(
         if !known.contains(number) && !loose {
             break;
         }
-        match pb::fields(payload) {
-            Ok(fields) if !fields.is_empty() => {}
-            _ => break,
+        match messages.count(at + HEADER, at + length) {
+            None | Some(0) => break,
+            Some(fields) if out.is_empty() => in_first = fields,
+            Some(_) => {}
         }
         out.push(RunFrame {
             start: at,
@@ -248,7 +254,7 @@ fn walk<'a>(
         });
         at += length;
     }
-    out
+    (out, in_first)
 }
 
 /// Every run of well-formed frames in `bytes`, from the lowest up. No two
@@ -263,7 +269,8 @@ fn walk<'a>(
 /// number that is not known but is one of the [`PLAUSIBLE_NUMBERS`] is
 /// accepted too. That is how a kind of message nobody listed yet shows up.
 ///
-/// No bytes make this panic. Bytes without a run give an empty list.
+/// No bytes make this panic. Bytes without a run give an empty list. No bytes
+/// make it slow either: the time goes by how many bytes there are.
 pub fn find_runs<'a>(
     bytes: &'a [u8],
     known: &KnownNumbers,
@@ -271,21 +278,19 @@ pub fn find_runs<'a>(
     single_min_fields: usize,
 ) -> Vec<Run<'a>> {
     let mut runs = Vec::new();
+    let mut messages = Stretches::new(bytes);
     // Where the last run ended. A place before it is part of that run.
     let mut consumed = 0;
     for start in candidates(bytes, known) {
         if start < consumed {
             continue;
         }
-        let frames = walk(bytes, start, known, true);
-        let Some(first) = frames.first() else {
+        let (frames, in_first) = walk(bytes, start, known, true, &mut messages);
+        if frames.is_empty() {
             continue;
-        };
-        if frames.len() < min_run {
-            let fields = pb::fields(first.payload).map_or(0, |fields| fields.len());
-            if frames.len() != 1 || fields < single_min_fields {
-                continue;
-            }
+        }
+        if frames.len() < min_run && (frames.len() != 1 || in_first < single_min_fields) {
+            continue;
         }
         let run = Run { start, frames };
         consumed = run.end();
@@ -309,7 +314,7 @@ pub fn frame_bytes(number: u16, payload: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pb::Value;
+    use crate::pb::{self, Value};
 
     /// A small generator of test input (xorshift). The same seed gives the
     /// same input on every run. The seed must not be 0.
@@ -399,6 +404,23 @@ mod tests {
     }
 
     // ---- Building a frame ----
+
+    /// Only the frames.
+    fn walk<'a>(
+        bytes: &'a [u8],
+        start: usize,
+        known: &KnownNumbers,
+        loose_after_first: bool,
+    ) -> Vec<RunFrame<'a>> {
+        super::walk(
+            bytes,
+            start,
+            known,
+            loose_after_first,
+            &mut Stretches::new(bytes),
+        )
+        .0
+    }
 
     #[test]
     fn a_frame_is_a_header_and_the_payload() {

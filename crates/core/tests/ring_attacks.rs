@@ -1,14 +1,20 @@
 //! Hard cases for the receive buffer, through the public functions only.
 
-use std::cell::Cell;
+#[path = "common/costly.rs"]
+mod costly;
 
-use ccomem_core::frames::{frame_bytes, KnownNumbers};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+use ccomem_core::frames::{self, frame_bytes, KnownNumbers};
 use ccomem_core::mem::{
     MemError, Memory, Region, RegionFilter, Wiped, MEM_PRIVATE, PAGE_READWRITE,
 };
 use ccomem_core::ring::{
     check, confirm, derive_start, locate, PollError, RingReader, RingShape, Stale,
 };
+
+use costly::{costly_block, SIZE};
 
 const BASE: u64 = 0x200_0000;
 const START: u64 = BASE + 0x14;
@@ -165,4 +171,60 @@ fn odd_answers_and_end_addresses_refused() {
         let mut reader = RingReader::new(shape, start, 0).expect("a usable shape");
         assert!(reader.poll(&memory, 1).is_err());
     }
+}
+
+fn costly() -> OneRegion {
+    let mut memory = OneRegion::new(BASE, 0);
+    memory.bytes = costly_block();
+    memory
+}
+
+/// Every place that can be a buffer's start is judged. The time is generous,
+/// for slow PCs. Field by field this would take many minutes.
+#[test]
+fn a_block_of_false_starts_costs_little() {
+    let started = Instant::now();
+    let memory = costly();
+    let shape = RingShape::default();
+    let known = KnownNumbers::plausible();
+    let found = locate(&memory, &shape, &known, None, &Stale::new());
+    assert_eq!(found, Ok(None));
+    // The block is what it says: more than a hundred addresses were judged.
+    assert!(memory.reads.get() > 100);
+    let took = started.elapsed();
+    println!("{took:?}");
+    assert!(took < Duration::from_secs(60), "{took:?}");
+}
+
+#[test]
+fn an_end_is_noticed_between_two_false_starts() {
+    let shape = RingShape::default();
+    let mut memory = costly();
+    let inside = BASE + SIZE as u64 - 900;
+    let _ = derive_start(&memory, &shape, inside, &Stale::new());
+    let all = memory.reads.get();
+    memory.gone_after = all - 50;
+    memory.reads.set(0);
+    let found = derive_start(&memory, &shape, inside, &Stale::new());
+    assert_eq!(found, Err(MemError::Gone));
+    // No read more than the one that said so.
+    assert_eq!(memory.reads.get(), all - 49);
+}
+
+#[test]
+fn places_that_all_read_as_frames_cost_little() {
+    // Every second place is the start of a frame of 3,848 bytes that is a
+    // message. Before there are enough of them in a row, one is broken.
+    let mut bytes = [0x08, 0x0F].repeat(SIZE / 2);
+    for at in (0..SIZE).step_by(7 * 3_848) {
+        bytes[at..at + 2].fill(0xFF);
+    }
+    let started = Instant::now();
+    for _ in 0..10 {
+        let runs = frames::find_runs(&bytes, &KnownNumbers::plausible(), 8, 3);
+        assert!(runs.len() < 10);
+    }
+    let took = started.elapsed();
+    println!("{took:?}");
+    assert!(took < Duration::from_secs(60), "{took:?}");
 }

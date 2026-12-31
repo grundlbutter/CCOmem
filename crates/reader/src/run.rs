@@ -108,7 +108,7 @@ impl From<WinError> for RunError {
 /// ends by itself. Then it sets the flag. `ready` is called once, when both pipes can be opened.
 ///
 /// When this comes back, every connection has ended, the pipes and the game clients are
-/// closed, and the books are saved. If a pipe fails, the other one is stopped too.
+/// closed, and the books are saved. They are saved before it waits for that as well. If a pipe fails, the other one is stopped too.
 pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), RunError> {
     // The pipes come first: a second reader has to end here, before it touches the files.
     let pipe = |name: &str| PipeServer::create(name, Access::InteractiveUsers, setup.owner);
@@ -143,6 +143,8 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
         // The flag may be set already. If the loop ended for another reason, the servers have
         // to be told.
         let told = stop.set();
+        // First of all: whatever has to be waited for now, no book is lost for it.
+        books.save_all();
         for server in started.map_err(RunError::Thread)? {
             // A thread that failed ends the whole program in a release build.
             if let Ok(served) = server.join() {
@@ -153,7 +155,7 @@ pub fn run(setup: Setup, stop: &StopFlag, ready: impl FnOnce()) -> Result<(), Ru
         told?;
         Ok(())
     });
-    // Nobody puts anything into a book any more.
+    // Nobody puts anything into a book any more. This writes what came since.
     books.save_all();
     ended
 }

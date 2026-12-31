@@ -17,7 +17,7 @@ use ccomem_core::builds::Way;
 use ccomem_win_read::{clients, Caller, Found, GameProcess, OpenError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a client that could not be opened is left alone before it is tried again.
@@ -26,8 +26,8 @@ pub const TRY_AGAIN: Duration = Duration::from_secs(30);
 /// How long the clients of a user stay open after their last program has left.
 pub const KEPT: Duration = Duration::from_secs(60);
 
-/// The most game clients of one user in one session that are open at once. The game itself
-/// allows far fewer.
+/// The most game clients of one user in one session that are open at once. One that has ended
+/// counts for as long as a thread still reads it. The game itself allows far fewer.
 pub const MAX_CLIENTS: usize = 16;
 
 /// What is known of the characters of each Windows user.
@@ -232,6 +232,8 @@ type Open = Box<dyn Fn(u32) -> std::result::Result<GameProcess, OpenError> + Sen
 struct Table {
     /// By process id.
     clients: BTreeMap<u32, Arc<Client>>,
+    /// Those that were dropped. The thread that follows one holds it until it has ended.
+    dropped: Vec<Weak<Client>>,
     /// How many clients the last list had for each user in each session.
     seen: BTreeMap<Owner, u32>,
     /// How many of those could not be opened.
@@ -246,6 +248,15 @@ impl Table {
         *rev = rev.saturating_add(1);
     }
 
+    /// How many clients of this user in this session are open, or were dropped and are still
+    /// held by a thread.
+    fn held(&mut self, owner: &Owner) -> usize {
+        self.dropped.retain(|one| one.strong_count() > 0);
+        let dropped = self.dropped.iter().filter_map(Weak::upgrade);
+        let all = dropped.chain(self.clients.values().cloned());
+        all.filter(|one| one.owner == *owner).count()
+    }
+
     /// Drops every client for which `stays` says no.
     fn keep(&mut self, stays: impl Fn(&Client) -> bool) {
         let gone: Vec<Arc<Client>> = self
@@ -257,6 +268,7 @@ impl Table {
         for client in gone {
             client.closed.store(true, Ordering::Relaxed);
             self.clients.remove(&client.pid());
+            self.dropped.push(Arc::downgrade(&client));
             self.changed(client.user());
             note(Word::ClientClosed, &[client.pid().into()]);
         }
@@ -455,9 +467,8 @@ impl World {
             };
             let owner = (session, user);
             let (is_open, opened) = {
-                let table = lock(&self.table);
-                let theirs = table.clients.values().filter(|one| one.owner == owner);
-                (table.clients.contains_key(&pid), theirs.count())
+                let mut table = lock(&self.table);
+                (table.clients.contains_key(&pid), table.held(&owner))
             };
             let wait = refused
                 .get(&pid)

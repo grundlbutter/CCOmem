@@ -371,6 +371,36 @@ fn at_most_sixteen_of_one_user_are_open() {
 }
 
 #[test]
+fn one_that_has_ended_counts_while_it_is_followed() {
+    let (list, now) = (List::default(), Instant::now());
+    let world = list.world();
+    let mut games: Vec<_> = (0..MAX_CLIENTS).map(|_| game()).collect();
+    let me = owner(&games[0]);
+    let first: Vec<u32> = games.iter().map(|game| game.pid()).collect();
+    list.set(&first, &me);
+    world.came(&me);
+    world.tick(now).unwrap();
+    let mut followed = world.to_follow();
+    assert_eq!(followed.len(), MAX_CLIENTS);
+
+    // They all end, and new ones come. The threads that follow the first ones go on.
+    games.clear();
+    let games: Vec<_> = (0..MAX_CLIENTS).map(|_| game()).collect();
+    let more: Vec<u32> = games.iter().map(|game| game.pid()).collect();
+    list.set(&more, &me);
+    world.tick(now).unwrap();
+    assert!(followed.iter().all(|client| client.closed()));
+    assert_eq!(pids(&world, &me), [0; 0]);
+    // For each thread that ends there is room for one more.
+    followed.truncate(MAX_CLIENTS - 3);
+    world.tick(now).unwrap();
+    assert_eq!(pids(&world, &me).len(), 3);
+    drop(followed);
+    world.tick(now).unwrap();
+    assert_eq!(pids(&world, &me).len(), MAX_CLIENTS);
+}
+
+#[test]
 fn a_stand_in_is_closed_and_opened_too() {
     let game = game();
     let me = owner(&game);

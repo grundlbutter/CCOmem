@@ -72,7 +72,7 @@ use std::fmt;
 
 use crate::frames::{self, KnownNumbers, HEADER};
 use crate::mem::{self, MemError, Memory, RegionFilter, Wiped};
-use crate::pb;
+use crate::pb::Stretches;
 
 /// The numbers that describe the receive buffer and the frames in it. They
 /// are in one place so that they can come from a data file later.
@@ -181,7 +181,8 @@ const SAMPLE: usize = 64;
 /// written over can look like a header. Those two rules keep such a place
 /// from counting as the start.
 ///
-/// An empty list when no such chain is there.
+/// An empty list when no such chain is there. The time this takes goes by the
+/// length of `linear`, whatever its bytes are.
 pub fn chain_from_end(shape: &RingShape, linear: &[u8]) -> Vec<usize> {
     let end = linear.len();
     // For every place: the length of the frame there, when frames lead from
@@ -205,9 +206,15 @@ pub fn chain_from_end(shape: &RingShape, linear: &[u8]) -> Vec<usize> {
         return Vec::new();
     }
     let length_at = |at: usize| good.get(at).copied().map_or(0, usize::from);
-    let holds_protobuf = |at: usize, length: usize| {
-        let payload = linear.get(at + HEADER..at + length);
-        payload.is_some_and(|payload| pb::fields(payload).is_ok())
+    let mut messages = Stretches::new(linear);
+    // Many places lead to the same frames. So the answer for each is kept.
+    let mut answers = vec![None; end];
+    let mut holds_protobuf = |at: usize, length: usize| {
+        let mut ask = || messages.count(at + HEADER, at + length).is_some();
+        match answers.get_mut(at) {
+            Some(kept) => *kept.get_or_insert_with(ask),
+            None => ask(),
+        }
     };
 
     for start in 0..end {
@@ -389,6 +396,10 @@ pub struct Located {
 /// ([`derive_start`]) and the frames must lead up to the write position
 /// ([`confirm`]).
 ///
+/// The memory is asked again before each address that is judged, and only so
+/// many are judged. So the end of the client is noticed soon, whatever lies
+/// in its memory.
+///
 /// Buffers in `stale` are passed over while their write position is the one
 /// noted there.
 ///
@@ -426,12 +437,15 @@ pub fn locate(
             _ => {}
         }
     }
+    let mut left = MOST_JUDGED;
     for (frames, inside) in sweep(memory, shape, known, SWEEP_ROUND, &silent)? {
         let in_silent = |&start: &u64| start <= inside && inside - start < size;
         if silent.iter().any(in_silent) {
             continue;
         }
-        if let Some(start) = derive_start_noting(memory, shape, inside, stale, &mut silent)? {
+        if let Some(start) =
+            derive_start_noting(memory, shape, inside, stale, &mut silent, &mut left)?
+        {
             return Ok(Some(Located { start, frames }));
         }
     }
@@ -452,17 +466,20 @@ pub fn derive_start(
     inside: u64,
     stale: &Stale,
 ) -> Result<Option<u64>, MemError> {
-    derive_start_noting(memory, shape, inside, stale, &mut Vec::new())
+    let mut left = MOST_JUDGED;
+    derive_start_noting(memory, shape, inside, stale, &mut Vec::new(), &mut left)
 }
 
 /// [`derive_start`], and notes in `silent` the start of every buffer around
-/// `inside` that `stale` says is silent.
+/// `inside` that `stale` says is silent. Every address that is judged is
+/// taken off `left`, and it ends where nothing is left.
 fn derive_start_noting(
     memory: &dyn Memory,
     shape: &RingShape,
     inside: u64,
     stale: &Stale,
     silent: &mut Vec<u64>,
+    left: &mut usize,
 ) -> Result<Option<u64>, MemError> {
     if !shape.usable() {
         return Ok(None);
@@ -499,8 +516,18 @@ fn derive_start_noting(
             }
             continue;
         }
+        // To judge it takes a moment, and thousands of addresses can have
+        // fitting numbers. So the memory is asked whether the client is still
+        // there. What stands at the address does not matter here.
+        let Some(one_less) = left.checked_sub(1) else {
+            break;
+        };
+        *left = one_less;
+        if memory.read(start - 4, 4) == Err(MemError::Gone) {
+            return Err(MemError::Gone);
+        }
         // It is judged on the bytes in hand first. Only what passes costs
-        // another read.
+        // more reads.
         let (Some(ring), Ok(write)) = (data.get(at..at + shape.size), usize::try_from(write))
         else {
             break;
@@ -513,6 +540,14 @@ fn derive_start_noting(
     }
     Ok(None)
 }
+
+/// How many addresses one search judges at most: those where the numbers of a
+/// buffer fit, so that its bytes are looked into.
+///
+/// It is wide enough because a search in a running game meets dozens of them.
+/// The numbers of two such addresses cannot lie closer than 12 bytes, so there
+/// are at most 5,462 around one run, and this is three times as many.
+const MOST_JUDGED: usize = 16_384;
 
 /// How many bytes one round of the sweep reads before the regions are
 /// listed again: 64 MiB.
@@ -1007,7 +1042,7 @@ mod tests {
     use crate::mem::{
         Region, MAX_READ, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE, PAGE_READONLY, PAGE_READWRITE,
     };
-    use crate::pb::Value;
+    use crate::pb::{self, Value};
 
     /// A small generator of test input (xorshift). The same seed gives the
     /// same input on every run. The seed must not be 0.
@@ -2855,10 +2890,10 @@ mod tests {
             }
         }
         assert_eq!(reads[..sweep.len()], sweep[..]);
-        // Then the bytes around the longest run, in three reads, and the
-        // three reads of confirm.
+        // Then the bytes around the longest run, in three reads, one that asks
+        // whether the client is still there, and the three reads of confirm.
         let after: Vec<usize> = reads[sweep.len()..].iter().map(|&(_, len)| len).collect();
-        assert_eq!(after, [0x1_0000, 0x1_0000, 0x8C, 4, 16, 0x1_0000]);
+        assert_eq!(after, [0x1_0000, 0x1_0000, 0x8C, 4, 4, 16, 0x1_0000]);
     }
 
     #[test]
