@@ -195,6 +195,8 @@ impl Console for Terminal {
 
     fn hear_secret(&self, most: Duration) -> Heard {
         let heard = self.next(true, most);
+        // The thread that reads may still wait, and the program may end before it.
+        ccomem_win_user::show_typing();
         if self.attended() {
             // The Enter at its end was not shown either.
             self.say("");

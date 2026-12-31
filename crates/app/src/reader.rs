@@ -130,7 +130,11 @@ pub struct Book {
 pub struct Counts {
     pub seen: u64,
     pub read: u64,
+    /// Their build is known, and no character is in the world.
+    pub no_character: u64,
     pub unknown_build: u64,
+    /// They showed one character and got the messages of another.
+    pub stopped: u64,
     /// Windows did not let the reader open them.
     pub refused: u64,
     /// Those of the ones it reads that run with administrator rights.
@@ -283,7 +287,9 @@ fn read_counts(keys: &Keys) -> Option<Counts> {
     Some(Counts {
         seen: number(counts, "seen")?,
         read: number(counts, "read")?,
+        no_character: number(counts, "no_character")?,
         unknown_build: number(counts, "unknown_build")?,
+        stopped: number(counts, "stopped")?,
         refused: number(counts, "refused")?,
         elevated: number(counts, "elevated")?,
         own_message: own.filter(|&seen| *seen == Value::Bool(true)).count() as u64,
@@ -430,7 +436,7 @@ mod tests {
     #[test]
     fn the_counts_may_be_missing() {
         let counts = json!({"seen": 4, "read": 2, "unknown_build": 1, "refused": 1,
-            "elevated": 0, "own_message": [true, false], "stopped": 0});
+            "elevated": 0, "own_message": [true, false], "no_character": 5, "stopped": 6});
         let read = |counts: &Value| {
             read_counts(
                 json!({"ok": true, "game_clients": counts})
@@ -441,7 +447,9 @@ mod tests {
         let expected = Counts {
             seen: 4,
             read: 2,
+            no_character: 5,
             unknown_build: 1,
+            stopped: 6,
             refused: 1,
             elevated: 0,
             own_message: 1,
@@ -450,7 +458,9 @@ mod tests {
         for key in [
             "seen",
             "read",
+            "no_character",
             "unknown_build",
+            "stopped",
             "refused",
             "elevated",
             "own_message",

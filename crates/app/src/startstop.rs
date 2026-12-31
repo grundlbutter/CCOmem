@@ -106,14 +106,17 @@ impl Ended {
 }
 
 /// Ends the running app of this Windows account, if there is one, and says
-/// so. `None` when it did not end in time.
-pub(crate) fn end_running(outside: &Outside, home: &Home) -> Option<Ended> {
+/// so. `None` when it did not end in time, and when another command is at work.
+/// That one is named only where this command `needs` to be alone.
+pub(crate) fn end_running(outside: &Outside, home: &Home, needs: bool) -> Option<Ended> {
     let say = |text: &str| outside.console.say(text);
     let was = home.running_app();
     let ended = match home.keep_apps_out() {
         Ok(Some(held)) => return Some(Ended { held, was: None }),
         Ok(None) if home.running_app().is_none() => {
-            say(BUSY);
+            if needs {
+                say(BUSY);
+            }
             return None;
         }
         Ok(None) => {

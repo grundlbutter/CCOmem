@@ -807,7 +807,7 @@ fn status_is_one_screen_of_facts() {
         "Notice: you agreed to it.",
         "sends to the account alpha at Example",
         "Game clients: 2, with a character in the world: 1.",
-        "1 of them are of a game build that this version does not know",
+        "This version of CCOmem does not know this build of the game",
         "Last batch: none yet.",
         "Waiting to be sent: yes.",
         "1 character waits for your answer",

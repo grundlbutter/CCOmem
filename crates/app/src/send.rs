@@ -63,6 +63,12 @@ impl End {
             }
         }
     }
+
+    /// Whether the site itself said that this PC is not linked, so that there
+    /// is nothing left there to unlink.
+    pub(crate) fn said_by_site(self) -> bool {
+        matches!(self, End::Unlinked | End::NotConfirmed)
+    }
 }
 
 impl fmt::Display for End {
@@ -70,11 +76,11 @@ impl fmt::Display for End {
         f.write_str(match self {
             End::Unlinked => {
                 "The site says that this PC is no longer linked. Nothing more is sent. \
-                 To link it again: ccomem unlink, then ccomem link."
+                 To link it again: ccomem link"
             }
             End::NotConfirmed => {
                 "The site says that this link was never finished. Nothing more is sent. \
-                 To make it again: ccomem unlink, then ccomem link."
+                 To make it again: ccomem link"
             }
             End::OutOfStep => {
                 "This link is out of step with the site and must be made again: \

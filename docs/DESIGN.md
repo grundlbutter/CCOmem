@@ -191,9 +191,11 @@ Two things are held by tests on the built files: the reader imports no network l
 2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. Its name in
    the key store is `ccomem-device-<8 random hex characters>`. The site only ever gets the public half.
    `ccomem unlink` deletes it.
-3. **Linking.** `ccomem link` does what `PROTOCOL.md` 3 says. A PC that is linked must be unlinked first.
-   Before a link to a site the app shows the notice, unless this Windows user has already agreed to it for
-   that site (section 6). In the person's terms:
+3. **Linking.** `ccomem link` does what `PROTOCOL.md` 3 says. A PC that is linked must be unlinked first. Only
+   when the site itself has said that this PC is not linked any more, `ccomem link` clears the old link on
+   this PC by itself (its key, `link.json` and the copies of what was sent), says so, and goes on. A site has
+   a name: an address in square brackets is refused. Before a link to a site the app shows the notice, unless
+   this Windows user has already agreed to it for that site (section 6). In the person's terms:
    - The app shows the address that uploads will go to, opens the person's browser at the site, and shows a
      check code of six characters. The start address is not printed unless the browser could not be opened.
    - In the browser the person signs in to the site, if they are not signed in. The page shows the name of
@@ -225,7 +227,10 @@ Two things are held by tests on the built files: the reader imports no network l
      app goes on sending there whenever it runs (point 9), until they switch it off with `ccomem ha off`.
 4. **Characters.** For each character the reader knows, the person says once: send, or never. Only "send"
    ones are ever in a batch. A character the site told the app to skip is never sent again until the person
-   says so here.
+   says so here. The reader looks at the game only while a program is connected, so its first answer may hold
+   nobody. `ccomem characters`, and `ccomem link` at its end, then ask again every half second for at most 8
+   seconds. If still no character is there, they say why, as far as the reader knows it. `status`, `preview`
+   and the overview do not wait.
 5. **Sending.** `ccomem run` (or `ccomemw`, at sign-in) asks the reader for the book, and at most once a
    minute sends the sections that changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6).
    `ccomem preview` prints the exact bytes the next batch would be, and sends nothing: one function builds a

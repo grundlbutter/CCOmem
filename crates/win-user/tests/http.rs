@@ -778,10 +778,12 @@ fn what_is_no_http_answer_is_an_error() {
     let server = Server::start(plays);
     for bytes in answers {
         let got = request("GET", &server.at("/"), &[], b"", &defaults());
+        // The server may answer before it has read the whole request. Windows then finds out
+        // while it still sends.
         let refused = matches!(
             got,
             Err(HttpError::Failed {
-                step: Step::Receive,
+                step: Step::Send | Step::Receive,
                 ..
             })
         );

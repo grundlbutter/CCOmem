@@ -3,9 +3,12 @@
 
 use crate::{last_error, Error, Result};
 use std::io::{BufRead, Read};
+use std::sync::{Mutex, PoisonError};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+    GetConsoleMode, GetStdHandle, SetConsoleCtrlHandler, SetConsoleMode, CONSOLE_MODE,
+    ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
 };
 
 /// The program's input. Windows owns the handle, so nobody closes it here.
@@ -28,12 +31,32 @@ pub fn input_is_console() -> bool {
     input().and_then(mode).is_some()
 }
 
-/// A console that does not show what is typed. Dropping this puts it back to
-/// how it was.
-struct Hidden {
-    input: HANDLE,
-    before: CONSOLE_MODE,
+/// The console that does not show what is typed now, as the number of its
+/// handle, and how it was before.
+static HIDDEN: Mutex<Option<(usize, CONSOLE_MODE)>> = Mutex::new(None);
+
+/// Has the console show again what is typed, if a question for a secret
+/// switched that off. A program that gives up waiting for the secret must
+/// call this, for the console outlives the program and stays as it was left.
+pub fn show_typing() {
+    let hidden = HIDDEN.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((input, before)) = hidden {
+        // SAFETY: the handle is the console whose mode was changed, and the call takes no memory.
+        let _nothing_to_do_if_it_fails = unsafe { SetConsoleMode(input as HANDLE, before) };
+    }
 }
+
+/// What Windows calls when the person ends the program while they are asked
+/// for a secret. It leaves everything else to who is asked next: Ctrl+C ends
+/// the program as ever.
+unsafe extern "system" fn ending(_: u32) -> BOOL {
+    show_typing();
+    0
+}
+
+/// A console that does not show what is typed. Dropping this puts it back to
+/// how it was, and so does the end of the program by Ctrl+C.
+struct Hidden;
 
 impl Hidden {
     /// Switches the showing off. `None` when the input is no console: then
@@ -42,18 +65,26 @@ impl Hidden {
         let Some(before) = mode(input) else {
             return Ok(None);
         };
+        // SAFETY: the handler is a function of this program that lives as long as it.
+        if unsafe { SetConsoleCtrlHandler(Some(ending), 1) } == 0 {
+            return Err(last_error("SetConsoleCtrlHandler"));
+        }
+        // From here on the drop takes both back.
+        let hidden = Hidden;
+        *HIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = Some((input as usize, before));
         // SAFETY: the handle is a console, and the call takes no memory.
         if unsafe { SetConsoleMode(input, before & !ENABLE_ECHO_INPUT) } == 0 {
             return Err(last_error("SetConsoleMode"));
         }
-        Ok(Some(Hidden { input, before }))
+        Ok(Some(hidden))
     }
 }
 
 impl Drop for Hidden {
     fn drop(&mut self) {
-        // SAFETY: the handle is the console whose mode was changed, and the call takes no memory.
-        let _nothing_to_do_if_it_fails = unsafe { SetConsoleMode(self.input, self.before) };
+        show_typing();
+        // SAFETY: the handler is the one that was added.
+        let _nothing_to_do_if_it_fails = unsafe { SetConsoleCtrlHandler(Some(ending), 0) };
     }
 }
 
@@ -96,6 +127,7 @@ mod tests {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Console::ENABLE_PROCESSED_INPUT;
 
     #[test]
     fn lines_come_without_their_ending() {
@@ -144,14 +176,16 @@ mod tests {
         assert!(told.contains(expected), "{told}");
     }
 
+    /// The console of this process, whatever its input is.
+    fn console() -> std::fs::File {
+        let mut both = std::fs::File::options();
+        both.read(true).write(true).open("CONIN$").unwrap()
+    }
+
     #[test]
     fn a_console_hides_and_shows_again() {
         if std::env::var_os(CHILD).is_some() {
-            let console = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .open("CONIN$")
-                .unwrap();
+            let console = console();
             let input = console.as_raw_handle();
             let before = mode(input).unwrap();
             assert_ne!(before & ENABLE_ECHO_INPUT, 0);
@@ -159,9 +193,66 @@ mod tests {
             assert_eq!(mode(input), Some(before & !ENABLE_ECHO_INPUT));
             drop(hidden);
             assert_eq!(mode(input), Some(before));
+
+            // Who gives up waiting shows it again. The reading that ends later changes nothing.
+            let hidden = Hidden::start(input).unwrap().unwrap();
+            show_typing();
+            assert_eq!(mode(input), Some(before));
+            let other = before & !ENABLE_PROCESSED_INPUT;
+            // SAFETY: the handle is a console, and the call takes no memory.
+            assert_ne!(unsafe { SetConsoleMode(input, other) }, 0);
+            drop(hidden);
+            assert_eq!(mode(input), Some(other));
             println!("told");
             return;
         }
         assert!(child("a_console_hides_and_shows_again", b"").contains("told"));
+    }
+
+    /// Set for the program that is asked for a secret in the test below.
+    const ASKED: &str = "CCOMEM_TEST_ASKED";
+
+    #[test]
+    fn ctrl_c_shows_typing_again() {
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_C_EVENT};
+        const TEST: &str = "ctrl_c_shows_typing_again";
+        let long = std::time::Duration::from_secs(20);
+        if std::env::var_os(ASKED).is_some() {
+            // Who started the tests may have switched Ctrl+C off for all that they start.
+            // SAFETY: without a handler the call only changes how this process takes Ctrl+C.
+            assert_ne!(unsafe { SetConsoleCtrlHandler(None, 0) }, 0);
+            let console = console();
+            let _hidden = Hidden::start(console.as_raw_handle()).unwrap();
+            std::thread::sleep(long);
+            return;
+        }
+        if std::env::var_os(CHILD).is_some() {
+            let console = console();
+            let input = console.as_raw_handle();
+            let before = mode(input).unwrap();
+            let mut asked = Command::new(std::env::current_exe().unwrap())
+                .args([TEST, "--nocapture"])
+                .env(ASKED, "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let started = std::time::Instant::now();
+            while mode(input) == Some(before) && started.elapsed() < long {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(mode(input), Some(before & !ENABLE_ECHO_INPUT));
+            // This process goes on. The console is its own, so nobody else hears of it.
+            // SAFETY: both calls take plain numbers, and no handler.
+            unsafe {
+                assert_ne!(SetConsoleCtrlHandler(None, 1), 0);
+                assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
+            }
+            assert!(!asked.wait().unwrap().success());
+            assert!(started.elapsed() < long);
+            assert_eq!(mode(input), Some(before));
+            println!("told");
+            return;
+        }
+        assert!(child(TEST, b"").contains("told"));
     }
 }

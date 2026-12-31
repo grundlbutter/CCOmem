@@ -3,6 +3,7 @@
 
 use crate::gate;
 use crate::home_assistant::{self, Tried};
+use crate::looking::Nobody;
 use crate::outside::Outside;
 use crate::send::{seconds, End};
 use crate::show::ago;
@@ -45,6 +46,8 @@ pub struct Facts {
     pub starts: Starts,
     pub agreed: bool,
     pub link: Option<Linked>,
+    /// Why the reader knows no character, where it was asked and says so.
+    pub nobody: Option<Nobody>,
     pub running: bool,
     /// Whether Home Assistant is on, and what came of the last message.
     pub home_assistant: Option<Option<Tried>>,
@@ -131,6 +134,7 @@ impl Facts {
             None => {}
             Some(link) => match link.ended {
                 Some(End::TooOld) => return "Next: get a newer version of CCOmem",
+                Some(end) if end.said_by_site() => return "Next: ccomem link",
                 Some(_) => return "Next: ccomem unlink, then ccomem link",
                 None if link.characters.ask() => return "Next: ccomem characters",
                 None => {}
@@ -164,6 +168,7 @@ pub fn screen(facts: &Facts) -> String {
             lines.push(link.characters.line());
         }
     }
+    lines.extend(facts.nobody.map(|why| why.to_string()));
     lines.push(facts.running_line().to_owned());
     lines.push(facts.home_assistant_line());
     lines.push(facts.next().to_owned());
@@ -202,6 +207,7 @@ pub(crate) fn facts(
         starts: starts(outside),
         agreed: gate::agreed(&home.store()?, &site),
         link: linked,
+        nobody: None,
         running: home.running_app().is_some(),
         home_assistant: home_assistant::target(home).map(|_| home.tried()),
         now: seconds(outside),
@@ -210,12 +216,20 @@ pub(crate) fn facts(
 
 /// `ccomem`. A reader that runs is asked who is in its book. None is started.
 pub(crate) fn overview(outside: &Outside, home: &Home) -> bool {
-    let book = outside.readers.connect().and_then(|mut one| one.book());
-    let known: Option<Vec<u64>> = book
-        .ok()
-        .map(|book| book.characters.iter().map(|one| one.uid).collect());
+    let asked = outside.readers.connect().and_then(|mut one| {
+        let book = one.book()?;
+        let nobody = match book.characters.is_empty() {
+            true => Nobody::at_once(one.counts()?.as_ref()),
+            false => None,
+        };
+        Ok((book, nobody))
+    });
+    let (book, nobody) = asked.ok().unzip();
+    let known: Option<Vec<u64>> =
+        book.map(|book| book.characters.iter().map(|one| one.uid).collect());
     match facts(outside, home, known.as_deref()) {
-        Ok(facts) => {
+        Ok(mut facts) => {
+            facts.nobody = nobody.flatten();
             outside.console.say(&screen(&facts));
             true
         }
@@ -248,6 +262,7 @@ mod tests {
                     waiting: Some(0),
                 },
             }),
+            nobody: None,
             running: true,
             home_assistant: Some(Tried::read(NOW - 300, "taken")),
             now: NOW,
@@ -353,8 +368,12 @@ mod tests {
     #[test]
     fn an_ended_link_is_no_good_state() {
         let ended = |end| next(|facts| facts.link.as_mut().unwrap().ended = Some(end));
+        for end in [End::Unlinked, End::NotConfirmed] {
+            assert_eq!(ended(end), "Next: ccomem link");
+        }
+        // The site still has this one, and unlinking tells it.
         assert_eq!(
-            ended(End::Unlinked),
+            ended(End::OutOfStep),
             "Next: ccomem unlink, then ccomem link"
         );
         assert_eq!(ended(End::TooOld), "Next: get a newer version of CCOmem");

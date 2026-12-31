@@ -74,7 +74,7 @@ nothing on the PC), then asks Windows for administrator rights, once. You choose
 |---|---|
 | `ccomem` | says where things stand and what to do next |
 | `ccomem consent` | shows the notice and your choices again |
-| `ccomem link`, `ccomem unlink` | links this PC to your account; ends the link and deletes the PC's key |
+| `ccomem link`, `ccomem unlink` | links this PC to your account, also anew after the site ended the link; ends the link and deletes the PC's key |
 | `ccomem characters` | which characters are sent |
 | `ccomem run` | reads and sends until it is closed |
 | `ccomem start`, `ccomem stop` | does the same in the background; asks the running app to end |

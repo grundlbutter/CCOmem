@@ -2,8 +2,8 @@
 //! `docs/LOCAL-API.md`, sections 1 and 2.
 //!
 //! Anybody may make a pipe of any name. So before a byte is sent, [`connect`]
-//! asks Windows who made the pipe it opened, and lets go of it when that is
-//! not who it should be.
+//! asks Windows whether it opened that pipe of this PC and who made it, and
+//! lets go of it when that is not who it should be.
 
 use crate::{last_error, Error};
 use std::ffi::c_void;
@@ -14,10 +14,11 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
+use windows_sys::Wdk::Foundation::{NtQueryObject, OBJECT_INFORMATION_CLASS};
 use windows_sys::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
     ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
@@ -30,7 +31,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_WRITE_DATA, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     SYNCHRONIZE,
 };
-#[cfg(any(test, feature = "stand-in"))]
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 #[cfg(any(test, feature = "stand-in"))]
@@ -158,6 +158,9 @@ pub fn connect(name: &str, trust: &Trust) -> Result<Pipe, PipeError> {
             other => break other?,
         }
     };
+    if !is_pipe_here(&handle, name)? {
+        return Err(PipeError::Stranger);
+    }
     let trusted = match trust {
         Trust::Administrators => belongs_to_administrators(&handle)?,
         #[cfg(any(test, feature = "stand-in"))]
@@ -212,6 +215,55 @@ fn open(name: &str, rights: u32) -> Result<Handle, PipeError> {
         Error::Windows { code, .. } if code == ERROR_PIPE_BUSY => PipeError::Busy,
         other => other.into(),
     })
+}
+
+/// The class of `NtQueryObject` that gives an object's name.
+const OBJECT_NAME: OBJECT_INFORMATION_CLASS = 1;
+
+/// The process at the other end of a pipe. `None` when this is no pipe, or
+/// Windows names no process.
+fn server_of(pipe: &Handle) -> Option<u32> {
+    let mut id = 0;
+    // SAFETY: the handle is open, and `id` is a place for one number.
+    let told = unsafe { GetNamedPipeServerProcessId(pipe.0, &mut id) };
+    (told != 0 && id != 0).then_some(id)
+}
+
+/// Whether what was opened is the pipe of this name on this PC. A program can
+/// change, for the sign-in session it runs in, what the start of a pipe's path
+/// leads to. The object's own name in the kernel does not change with that.
+fn is_pipe_here(opened: &Handle, name: &str) -> Result<bool, Error> {
+    if server_of(opened).is_none() {
+        return Ok(false);
+    }
+    // Room for the longest name of a pipe, with what stands before it, aligned as Windows wants it.
+    let mut room = [0u64; 512];
+    let mut length = 0;
+    // SAFETY: the handle is open, and `room` is writable for the size given.
+    let status = unsafe {
+        NtQueryObject(
+            opened.0,
+            OBJECT_NAME,
+            room.as_mut_ptr().cast(),
+            size_of_val(&room) as u32,
+            &mut length,
+        )
+    };
+    if status < 0 {
+        return Err(Error::Windows {
+            call: "NtQueryObject",
+            code: status as u32,
+        });
+    }
+    // SAFETY: the call succeeded, so `room` begins with a `UNICODE_STRING`, for which it is large and aligned enough.
+    let told = unsafe { &*room.as_ptr().cast::<UNICODE_STRING>() };
+    if told.Buffer.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: the text lies in `room`, which is still there, and has `Length` bytes.
+    let text = unsafe { std::slice::from_raw_parts(told.Buffer, usize::from(told.Length) / 2) };
+    let wanted = format!(r"\Device\NamedPipe\{name}");
+    Ok(String::from_utf16_lossy(text).eq_ignore_ascii_case(&wanted))
 }
 
 /// Memory that Windows allocated for the caller. Dropping this frees it.
@@ -285,11 +337,9 @@ fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Error> {
 /// Whether the program that made the pipe is the one in this file.
 #[cfg(any(test, feature = "stand-in"))]
 fn is_program(pipe: &Handle, path: &Path) -> Result<bool, Error> {
-    let mut id = 0;
-    // SAFETY: the pipe is open, and `id` is a place for one number.
-    if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut id) } == 0 {
-        return Err(last_error("GetNamedPipeServerProcessId"));
-    }
+    let Some(id) = server_of(pipe) else {
+        return Ok(false);
+    };
     // SAFETY: the call takes plain numbers only.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
     if process.is_null() {
@@ -312,7 +362,9 @@ fn is_program(pipe: &Handle, path: &Path) -> Result<bool, Error> {
     }
     name.truncate(length as usize);
     let name = std::ffi::OsString::from_wide(&name);
-    let (Some(name), Some(wanted)) = (name.to_str(), path.to_str()) else {
+    // Windows writes the path in one form: with backslashes, and nothing to be left out.
+    let wanted = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let (Some(name), Some(wanted)) = (name.to_str(), wanted.to_str()) else {
         return Ok(false);
     };
     Ok(path.is_absolute() && name.to_lowercase() == wanted.to_lowercase())
@@ -727,6 +779,12 @@ mod tests {
         let mut pipe = connect(&server.name, &Trust::Program(capitals)).unwrap();
         assert_eq!(pipe.ask("info"), answer(b'J', b"{}"));
 
+        // The same file, written another way.
+        let slashes = PathBuf::from(mine.to_str().unwrap().replace('\\', "/"));
+        let server = Server::start(vec![reply(b'J', b"{}")], true);
+        let mut pipe = connect(&server.name, &Trust::Program(slashes)).unwrap();
+        assert_eq!(pipe.ask("info"), answer(b'J', b"{}"));
+
         let name_only = PathBuf::from(mine.file_name().unwrap());
         for other in [mine.with_file_name("other.exe"), name_only] {
             let server = Server::start(Vec::new(), true);
@@ -743,6 +801,29 @@ mod tests {
         assert_eq!(error, Some(PipeError::Stranger));
         // Not one byte was sent to it.
         assert_eq!(server.heard(), [[0u8; 0]; 0]);
+    }
+
+    #[test]
+    fn only_the_pipe_of_that_name_is_taken() {
+        let server = Server::start(Vec::new(), true);
+        let pipe = open(&server.name, RIGHTS).unwrap();
+        assert_eq!(is_pipe_here(&pipe, &server.name), Ok(true));
+        assert_eq!(is_pipe_here(&pipe, &server.name.to_uppercase()), Ok(true));
+        let shorter = &server.name[..server.name.len() - 1];
+        for other in ["ccomem-data", "", shorter, &format!("{}0", server.name)] {
+            assert_eq!(is_pipe_here(&pipe, other), Ok(false), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_no_pipe() {
+        use std::os::windows::io::IntoRawHandle;
+        // This test's own program: a plain file that is there and may be read.
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let file = Handle(file.into_raw_handle());
+        for name in ["ccomem-data", ""] {
+            assert_eq!(is_pipe_here(&file, name), Ok(false));
+        }
     }
 
     #[test]

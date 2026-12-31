@@ -592,17 +592,54 @@ pub fn unlink(outside: &Outside, home: &Home) -> bool {
     } else {
         say("The site could not be told. If it still lists this PC, remove it there.");
     }
-    let key = removed(outside, outside.keys.delete(&link.key_name));
-    let file = removed(outside, home.remove_link());
-    let sent = removed(outside, home.remove_sent());
-    if key && file && sent {
+    let gone = forget(outside, home, &link);
+    if gone {
         say("This PC is unlinked: its key and its copies of what it sent are deleted.");
     }
     say(&format!(
         "What was sent stays in the account {} at {} until you delete it there.",
         link.account, link.site_name
     ));
+    gone
+}
+
+/// Deletes what this PC has of a link: its key, `link.json` and the bodies
+/// that were sent. `true` when nothing of it is left.
+fn forget(outside: &Outside, home: &Home, link: &Link) -> bool {
+    let key = removed(outside, outside.keys.delete(&link.key_name));
+    let file = removed(outside, home.remove_link());
+    let sent = removed(outside, home.remove_sent());
     key && file && sent
+}
+
+/// Whether this PC is linked, as far as it knows. A link that the site itself
+/// has ended stands no more.
+pub(crate) fn stands(home: &Home) -> Result<bool, StateError> {
+    let Some(link) = home.link()? else {
+        return Ok(false);
+    };
+    // Where the last answer cannot be read, nobody knows that the site ended it.
+    let end = home.last(&link.key_id).ok().as_ref().and_then(End::kept);
+    Ok(!end.is_some_and(End::said_by_site))
+}
+
+/// Deletes a link that the site itself has ended, and says so. Only one who
+/// holds [`Home::keep_apps_out`] may call this. `false` when something of it
+/// could not be deleted.
+pub(crate) fn clear_ended(outside: &Outside, home: &Home) -> bool {
+    match (stands(home), home.link()) {
+        (Ok(false), Ok(Some(link))) => {
+            let gone = forget(outside, home, &link);
+            if gone {
+                outside.console.say(
+                    "The site has ended the old link of this PC. Its key and the copies of what \
+                     was sent are deleted here.",
+                );
+            }
+            gone
+        }
+        _ => true,
+    }
 }
 
 /// Whether something was removed. Says so when it was not.

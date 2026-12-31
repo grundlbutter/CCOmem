@@ -60,7 +60,7 @@ impl fmt::Display for AddressError {
             AddressError::Port => "the port of the address is not a number from 1 to 65535",
             AddressError::Http => {
                 "an address with http:// is taken only for this PC itself: \
-                 127.0.0.1, [::1] or localhost"
+                 127.0.0.1 or localhost"
             }
             AddressError::Query => "an address holds no question mark and nothing after one",
             AddressError::Fragment => "an address holds no # and nothing after one",
@@ -1001,7 +1001,7 @@ mod tests {
             (
                 AddressError::Http,
                 "an address with http:// is taken only for this PC itself: \
-                 127.0.0.1, [::1] or localhost",
+                 127.0.0.1 or localhost",
             ),
             (
                 AddressError::Query,

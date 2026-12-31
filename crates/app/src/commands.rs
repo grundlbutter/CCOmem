@@ -114,6 +114,8 @@ pub enum NoCommand {
     Unknown,
     /// The address after `--site` cannot be a site.
     Site(AddressError),
+    /// It has numbers in square brackets where the notice names the site.
+    NoName,
 }
 
 impl fmt::Display for NoCommand {
@@ -121,6 +123,10 @@ impl fmt::Display for NoCommand {
         match self {
             NoCommand::Unknown => write!(f, "This is not a command. There are:\n{COMMANDS}"),
             NoCommand::Site(error) => write!(f, "This cannot be the address of a site: {error}."),
+            NoCommand::NoName => f.write_str(
+                "A site has a name. An address in square brackets is none, so this PC cannot be \
+                 linked to it.",
+            ),
         }
     }
 }
@@ -136,6 +142,7 @@ pub fn parse(words: &[&str]) -> Result<Command, NoCommand> {
         ["consent"] => Ok(Command::Consent),
         ["link"] => Ok(Command::Link { site: None }),
         ["link", "--site", address] => match site_address(address) {
+            Ok(site) if site.host().starts_with('[') => Err(NoCommand::NoName),
             Ok(site) => Ok(Command::Link { site: Some(site) }),
             Err(error) => Err(NoCommand::Site(error)),
         },
@@ -266,10 +273,10 @@ fn run_in_background(outside: &Outside, home: &Home, open: bool) -> bool {
     crate::run::run(outside, home, App::Background)
 }
 
-/// Makes this the site of a PC that is not linked.
+/// Makes this the site of a PC whose link does not stand.
 fn keep_site(home: &Home, site: &Site) -> Result<(), StateError> {
-    match home.link()? {
-        None if home.settings()?.site() != site => home.save_site(site),
+    match link::stands(home)? {
+        false if home.settings()?.site() != site => home.save_site(site),
         _ => Ok(()),
     }
 }
@@ -278,7 +285,10 @@ fn keep_site(home: &Home, site: &Site) -> Result<(), StateError> {
 /// new link, else the one in use.
 fn site_of(command: &Command, home: &Home) -> Result<Site, StateError> {
     match command {
-        Command::Link { site: Some(site) } if home.link()?.is_none() => Ok(site.clone()),
+        Command::Link { site } if !link::stands(home)? => match site {
+            Some(site) => Ok(site.clone()),
+            None => Ok(home.settings()?.site().clone()),
+        },
         _ => home.site_in_use(),
     }
 }
@@ -346,7 +356,8 @@ fn unlink_command(outside: &Outside, home: &Home) -> bool {
     tidy(outside, home);
     let ended = match home.link() {
         Ok(None) => None,
-        _ => end_running(outside, home),
+        // A person's wish to stop comes first, so another command is not waited for.
+        _ => end_running(outside, home, false),
     };
     let done = link::unlink(outside, home);
     if let Some(ended) = ended {
@@ -367,8 +378,8 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     };
     let site = named.as_ref().unwrap_or(settings.site());
     // A PC that is linked already is told so, and its running app goes on.
-    let ended = match home.link() {
-        Ok(None) => match end_running(outside, home) {
+    let ended = match link::stands(home) {
+        Ok(false) => match end_running(outside, home, true) {
             None => return false,
             ended => ended,
         },
@@ -376,9 +387,15 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     };
     if ended.is_some() {
         link::delete_unfinished(outside, home);
+        if !link::clear_ended(outside, home) {
+            return false;
+        }
     }
     let linked = link::link(outside, home, site, settings.label()).is_ok();
-    if linked && !show::characters(outside, home) {
+    let chosen = linked && show::characters(outside, home);
+    // Somebody may have unlinked this PC while the questions stood here.
+    let linked = linked && !matches!(home.link(), Ok(None));
+    if linked && !chosen {
         outside
             .console
             .say("To choose later which characters are sent: ccomem characters");
@@ -463,5 +480,11 @@ mod tests {
             parse(&["link", "--site", "http://example.com"]),
             Err(NoCommand::Site(AddressError::Http))
         );
+        for address in ["http://[::1]:8500", "https://[::1]"] {
+            let why = parse(&["link", "--site", address]).unwrap_err();
+            assert_eq!(why, NoCommand::NoName);
+            let text = why.to_string();
+            assert!(text.starts_with("A site has a name."), "{text}");
+        }
     }
 }

@@ -18,12 +18,17 @@ descriptor, plus "synchronize" (0x00100000 | 0x00020000 | 0x0001 | 0x0002 | 0x00
 write" is refused, because it contains the right to create a pipe instance, which only the reader has. Ask for
 identification-level impersonation only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so the other end
 can learn who you are and nothing more. Then **check the other end**, on either pipe and before you send
-anything: ask the open pipe for its owner (`GetSecurityInfo`, a kernel object, owner information). It must be
-LocalSystem (`S-1-5-18`) or the group Administrators (`S-1-5-32-544`). Windows lets no program without
-administrator rights make a pipe with such an owner, so a stranger who took the name first is recognised. If
-the owner is anybody else, close and say so: another program answered in the reader's place. (Asking for the
-server's program file does not work here: Windows does not tell it to an ordinary program when the reader runs
-as a service. A reader in its test way belongs to the plain account; there, tests compare the program file.)
+anything. First, that a pipe of this PC was opened: a program can change, for the sign-in session it runs in,
+what the start of the path `\\.\pipe\` leads to. `GetNamedPipeServerProcessId` must name a process, and the
+opened object's own name in the kernel (`NtQueryObject`, information class 1) must be
+`\Device\NamedPipe\ccomem-data` (or `...\ccomem-raw`), whatever the case of its letters. Then ask the open
+pipe for its owner (`GetSecurityInfo`, a kernel object, owner information). It must be LocalSystem
+(`S-1-5-18`) or the group Administrators (`S-1-5-32-544`). Windows lets no program without administrator
+rights make a pipe with such an owner, so a stranger who took the name first is recognised. If the owner is
+anybody else, close and say so: another program answered in the reader's place. (Asking for the server's
+program file does not work here: Windows does not tell it to an ordinary program when the reader runs as a
+service. A reader in its test way belongs to the plain account; there, tests compare the program file.) These
+checks keep nobody from the data: any program of the same Windows account can ask the reader itself.
 
 **Who is served (reader).** For each connection the reader asks Windows for the caller's process, session and
 user. A caller sees game clients that run in the same session as the same user, and that user's book. Nothing

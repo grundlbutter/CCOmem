@@ -8,6 +8,7 @@ mod common;
 use ccomem_app::address::{site_address, Address, Page, Site};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::gate::Shut;
+use ccomem_app::kept::Last;
 use ccomem_app::link::{link, unlink, NotLinked};
 use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
@@ -15,6 +16,7 @@ use ccomem_app::outside::{
 };
 use ccomem_app::programs::Programs;
 use ccomem_app::proto::{check_code, check_text, Refusal};
+use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::state::{App, Home, Trouble};
 use ccomem_app::web::{Step, Web, WebError, WinHttp};
 use ccomem_win_user::{sha256, Error, ServiceState, SetupStep};
@@ -73,7 +75,11 @@ struct Pc {
     /// What the listener answered to the browser.
     landed: RefCell<String>,
     keys: RefCell<Vec<String>>,
+    /// What happens once when the program says something with this text in it.
+    meanwhile: RefCell<Option<(&'static str, Happens)>>,
 }
+
+type Happens = fn(&Pc);
 
 impl Pc {
     fn new(plays: Plays, replies: &[(&'static str, &'static str)]) -> Pc {
@@ -93,6 +99,7 @@ impl Pc {
             browser: RefCell::default(),
             landed: RefCell::default(),
             keys: RefCell::default(),
+            meanwhile: RefCell::default(),
         }
     }
 
@@ -258,6 +265,13 @@ impl Console for Pc {
         }
         if self.plays == Plays::NoBrowser && text.contains("/link#") {
             self.approve(text, true);
+        }
+        let due = self
+            .meanwhile
+            .borrow_mut()
+            .take_if(|(trigger, _)| text.contains(*trigger));
+        if let Some((_, happens)) = due {
+            happens(self);
         }
         for (trigger, reply) in &self.replies {
             if text.contains(trigger) {
@@ -968,6 +982,136 @@ fn an_app_that_goes_on_stops_linking() {
     assert!(!pc.has_key());
     drop(running);
     pc.check_nothing_left_of_the_app();
+}
+
+/// Keeps this as what came of the last batch.
+fn last_result(pc: &Pc, word: &str) {
+    let id = pc.home().link().unwrap().unwrap().key_id;
+    let last = Last {
+        key_id: id,
+        time: NOW,
+        result: word.to_owned(),
+        ..Last::default()
+    };
+    pc.home().save_last(&last).unwrap();
+}
+
+#[test]
+fn a_link_that_the_site_ended_is_made_anew() {
+    const CLEARED: &str = "The site has ended the old link of this PC.";
+    for (word, ended) in [
+        ("unlinked", true),
+        ("unknown-key", true),
+        ("signature", true),
+        ("not-confirmed", true),
+        ("number", false),
+        ("accepted", false),
+    ] {
+        let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+        pc.agree();
+        assert_eq!(pc.link(), Ok(()));
+        pc.home().save_site(&pc.site()).unwrap();
+        std::fs::create_dir(pc.home().sent()).unwrap();
+        std::fs::write(pc.home().sent().join("1.json"), "{}").unwrap();
+        last_result(&pc, word);
+        let old = pc.home().link().unwrap().unwrap();
+        // With and without the site's address.
+        let site = [None, Some(pc.site())][usize::from(word == "signature")].clone();
+        let done = commands::run(Command::Link { site }, &pc.outside(), &pc.home());
+        pc.browser_is_done();
+        assert_eq!(done, ended, "{word}");
+        let now = pc.home().link().unwrap().unwrap();
+        assert_eq!(now.key_id != old.key_id, ended, "{word}");
+        let old_key = WindowsKeys.open(&Pc::test_name(&old.key_name)).unwrap();
+        assert_eq!(old_key.is_some(), !ended, "{word}");
+        assert_eq!(pc.home().sent().exists(), !ended, "{word}");
+        assert_eq!(pc.said(CLEARED), ended, "{word}");
+        assert_eq!(pc.said("Unlink it first"), !ended, "{word}");
+        // The site is not told what it said itself.
+        assert!(!pc.paths().contains(&String::from("/v1/unlink")));
+    }
+}
+
+#[test]
+fn an_ended_link_stays_when_the_notice_is_refused() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    assert_eq!(pc.link(), Ok(()));
+    last_result(&pc, "unlinked");
+    let other = site_address("https://example.com").unwrap();
+    // The notice for the new site was never agreed to, and nobody is there to do it.
+    pc.agree();
+    let link = Command::Link { site: Some(other) };
+    assert!(!commands::run(link, &pc.outside(), &pc.home()));
+    assert!(pc.said("Read the notice first"));
+    assert!(pc.home().link().unwrap().is_some() && pc.has_key());
+}
+
+/// A reader that knows Alpha.
+struct KnowsAlpha;
+
+impl Readers for KnowsAlpha {
+    fn connect(&self) -> Result<Box<dyn Reader>, ReaderError> {
+        Ok(Box::new(KnowsAlpha))
+    }
+}
+
+impl Reader for KnowsAlpha {
+    fn info(&mut self) -> Result<Info, ReaderError> {
+        Ok(Info { serial: 1, rev: 1 })
+    }
+
+    fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
+        Ok(vec![])
+    }
+
+    fn book(&mut self) -> Result<Book, ReaderError> {
+        let alpha = Character {
+            uid: 1_000_001,
+            name: String::from("Alpha"),
+            level: 70,
+            seen: NOW,
+            sections: [(String::from("silver"), json!({"ts": NOW, "amount": 5}))].into(),
+        };
+        Ok(Book {
+            rev: 1,
+            serial: 1,
+            online: vec![alpha.uid],
+            characters: vec![alpha],
+        })
+    }
+
+    fn skip(&mut self, _: u64) -> Result<(), ReaderError> {
+        Ok(())
+    }
+
+    fn unskip(&mut self, _: u64) -> Result<(), ReaderError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn unlinking_beside_a_link_that_still_asks() {
+    let replies = [(QUESTION, "yes"), ("Send Alpha to the account", "yes")];
+    let pc = Pc::new(Plays::HandOver, &replies);
+    pc.agree();
+    pc.home().save_site(&pc.site()).unwrap();
+    *pc.meanwhile.borrow_mut() = Some(("Send Alpha to the account", |pc| {
+        // Another window, while the question stands in this one.
+        assert!(commands::run(Command::Unlink, &pc.outside(), &pc.home()));
+        assert!(pc.said("This PC is unlinked"));
+    }));
+    let mut outside = pc.outside();
+    outside.readers = &KnowsAlpha;
+    let link = Command::Link { site: None };
+    commands::run(link, &outside, &pc.home());
+    pc.browser_is_done();
+    assert!(!pc.said("Another ccomem command is at work"));
+    assert!(!pc.said("To choose later"));
+    pc.check_nothing_left_of_the_app();
+    // Nothing goes to the site for that link any more.
+    assert!(!commands::run(Command::Run, &outside, &pc.home()));
+    let paths = ["/v1/link", "/v1/link/confirm", "/v1/unlink"];
+    assert_eq!(pc.paths(), paths);
 }
 
 /// `--no-browser` of a development build: nothing is opened, and the address

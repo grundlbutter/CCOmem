@@ -5,6 +5,7 @@ use crate::batch::{self, BODY_MOST};
 use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::home_assistant;
+use crate::looking::{self, Nobody};
 use crate::outside::{Heard, Outside};
 use crate::overview::{self, Characters, Facts};
 use crate::proto::shown;
@@ -199,6 +200,7 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         starts: overview::starts(outside),
         agreed: gate::agreed(&store, site),
         link: None,
+        nobody: None,
         running: home.running_app().is_some(),
         home_assistant: home_assistant::target(home).map(|_| home.tried()),
         now: seconds(outside),
@@ -226,7 +228,11 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
     });
     let book = match asked {
         Ok((clients, counts, book)) => {
-            let unknown = clients.iter().filter(|client| !client.known).count();
+            // A client that was not looked at yet is not known either. The counts tell the two apart.
+            let unknown = match &counts {
+                Some(counts) => counts.unknown_build,
+                None => clients.iter().filter(|client| !client.known).count() as u64,
+            };
             let playing = clients
                 .iter()
                 .filter(|client| client.character.is_some())
@@ -235,11 +241,12 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
                 "Reader: it runs. Game clients: {}, with a character in the world: {playing}.",
                 clients.len()
             ));
-            if unknown > 0 {
-                say(format!(
-                    "{unknown} of them are of a game build that this version does not know. \
-                     Nothing is read from them."
-                ));
+            let nobody = match book.characters.is_empty() {
+                true => Nobody::at_once(counts.as_ref()),
+                false => (unknown > 0).then_some(Nobody::UnknownBuild),
+            };
+            if let Some(why) = nobody {
+                say(why.to_string());
             }
             if let Some(counts) = counts {
                 say(format!(
@@ -315,7 +322,8 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
 }
 
 /// `ccomem characters`: shows what becomes of each character, asks about the
-/// ones the person was not asked about, and lets them change an answer.
+/// ones the person was not asked about, and lets them change an answer. A
+/// reader that knows nobody yet is given a moment.
 pub fn characters(outside: &Outside, home: &Home) -> bool {
     let say = |text: &str| outside.console.say(text);
     let Some(link) = linked(outside, home) else {
@@ -324,6 +332,16 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
     let Some((mut reader, book)) = reader_and_book(outside) else {
         return false;
     };
+    let (book, nobody) = match looking::wait(outside, &mut *reader, book, &link.skip) {
+        Ok(seen) => seen,
+        Err(error) => {
+            say(&NoReader::Failed(error).to_string());
+            return false;
+        }
+    };
+    if let Some(why) = nobody {
+        say(&why.to_string());
+    }
     let mut names: Vec<(u64, String)> = book
         .characters
         .iter()
@@ -336,7 +354,6 @@ pub fn characters(outside: &Outside, home: &Home) -> bool {
         }
     }
     if names.is_empty() {
-        say("The reader knows no character yet. Play for a moment, then come back.");
         return true;
     }
     let mut asking = Asking {

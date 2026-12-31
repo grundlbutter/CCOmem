@@ -32,7 +32,7 @@ mod stand_in;
 mod stop;
 
 pub use browser::open_browser;
-pub use console::{input_is_console, read_hidden_line, read_line};
+pub use console::{input_is_console, read_hidden_line, read_line, show_typing};
 pub use folder::{local_app_data, program_files};
 pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};

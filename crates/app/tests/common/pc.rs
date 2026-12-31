@@ -13,7 +13,7 @@ use ccomem_app::outside::{
 use ccomem_app::ports::HaKeyFile;
 use ccomem_app::programs::Programs;
 use ccomem_app::proto::b64u_encode;
-use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
+use ccomem_app::reader::{Book, Character, Counts, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::send::Sender;
 use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::WinHttp;
@@ -115,6 +115,8 @@ pub struct Has {
     /// Why it gives no answer, if it gives none.
     pub error: Option<ReaderError>,
     pub book: Book,
+    /// What it counts, if it says so.
+    pub counts: Option<Counts>,
     pub connects: usize,
     pub books: usize,
     /// The ids after `skip` and `unskip`.
@@ -134,6 +136,10 @@ impl Reader for FakeReader {
     fn info(&mut self) -> Result<Info, ReaderError> {
         let rev = self.0.borrow().book.rev;
         self.or_error(Info { serial: 1, rev })
+    }
+
+    fn counts(&mut self) -> Result<Option<Counts>, ReaderError> {
+        self.or_error(self.0.borrow().counts)
     }
 
     fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
@@ -226,6 +232,7 @@ impl Pc {
                     online: vec![ALPHA],
                     characters: vec![character(ALPHA, "Alpha", 5)],
                 },
+                counts: None,
                 connects: 0,
                 books: 0,
                 skipped: vec![],
