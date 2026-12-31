@@ -25,9 +25,20 @@
 //! number, one address or one name, and no byte around them. A place the
 //! table grades as a guess is never read.
 //!
+//! **How a look ends.** A look is one round of reads from one client: the
+//! record is found, the character is read, and then whatever else that round
+//! reads. The game goes on writing all the while. It may give the record up.
+//! It may also keep the same record when its player changes to another
+//! character: then the record passes every check as before, and only what it
+//! holds is new. So the last call of a look is [`same_hero`]. It checks the
+//! record again and reads the id and the name again. What the look read is
+//! kept only when both are still what the look read first. [`still_there`]
+//! alone cannot tell one character from another.
+//!
 //! **What it costs.** The most each function here can ask of a source is
 //! written down next to it ([`LOCATE_MOST`], [`READ_HERO_MOST`],
-//! [`STILL_THERE_MOST`]). It does not depend on what the memory holds.
+//! [`STILL_THERE_MOST`], [`SAME_HERO_MOST`]). It does not depend on what the
+//! memory holds.
 //!
 //! Nothing here can panic, whatever the memory holds.
 
@@ -83,6 +94,13 @@ pub const STILL_THERE_MOST: Cost = Cost {
     bytes: 32,
 };
 
+/// The most [`same_hero`] asks of a source on a build of the table: the
+/// check of [`still_there`], then the id and the name again, 4 + 32 bytes.
+pub const SAME_HERO_MOST: Cost = Cost {
+    reads: 6,
+    bytes: 68,
+};
+
 /// Finds the own character's record in a game client.
 ///
 /// `None` when no build of the table has its record there: the client is of
@@ -108,20 +126,16 @@ pub fn locate(source: &dyn Source) -> Option<Located> {
 /// The level is given as it is read. Whether a level of 0 is believed is not
 /// decided here.
 pub fn read_hero(source: &dyn Source, located: &Located) -> Option<Hero> {
+    let character = &located.build.character;
+    if !gives_a_character(character) {
+        return None;
+    }
     let CharacterFields {
         uid,
         name,
         level,
         silver,
-    } = &located.build.character;
-    // A character is its id, its name and its level. Where the place of one
-    // of them is only a guess, there is no character to read.
-    if [uid, name, level]
-        .iter()
-        .any(|field| field.span().is_none())
-    {
-        return None;
-    }
+    } = character;
     let base = located.base;
     Some(Hero {
         uid: number(source, base, uid)?,
@@ -137,15 +151,60 @@ pub fn read_hero(source: &dyn Source, located: &Located) -> Option<Hero> {
 /// Whether the record is still where it was found: it still tells the same
 /// build and still holds its own address at every place the table lists.
 ///
-/// Call it after a set of reads. If it says no, the record was given up or
-/// replaced while they were made, and what they read may be a mix of old and
-/// new.
+/// If it says no, the record was given up or replaced.
 ///
-/// It does not tell one character from another. The game may keep the same
-/// record when its player changes to another character. To notice that, read
-/// the character again and compare.
+/// A yes does not say that a set of reads was of one character. This check
+/// does not tell one character from another: the game may keep the same
+/// record when its player changes to another character. To end a look, call
+/// [`same_hero`]. It makes this check and then compares the id and the name.
 pub fn still_there(source: &dyn Source, located: &Located) -> bool {
     is_record(source, located.build, located.base)
+}
+
+/// Whether the record still holds the character that a look read from it
+/// first.
+///
+/// Call it at the end of a look, after the last read, with the character the
+/// look began with. It makes the check of [`still_there`], then reads the id
+/// and the name again and compares both with `first`. If it says no, the
+/// record was given up or replaced, or the player changed to another
+/// character, while the look was made. What the look read may then be a mix
+/// of two characters: keep none of it.
+///
+/// The level and the silver are not read again. They change while a
+/// character plays, and the character stays the same.
+///
+/// The answer is also no when a part could not be read, when the record
+/// holds no name, and on a build that gives no character to read. On such a
+/// build nothing is read. Where the check of the record fails, neither the
+/// id nor the name is read.
+///
+/// One thing it cannot see: a change to another character and back again
+/// between the first read and this one.
+pub fn same_hero(source: &dyn Source, located: &Located, first: &Hero) -> bool {
+    let character = &located.build.character;
+    if !gives_a_character(character) {
+        return false;
+    }
+    let base = located.base;
+    still_there(source, located)
+        && number(source, base, &character.uid) == Some(first.uid)
+        && text(source, base, &character.name).as_deref() == Some(first.name.as_str())
+}
+
+/// Whether a build gives a character to read. A character is its id, its
+/// name and its level. Where the place of one of them is only a guess, there
+/// is none.
+fn gives_a_character(character: &CharacterFields) -> bool {
+    let CharacterFields {
+        uid,
+        name,
+        level,
+        silver: _,
+    } = character;
+    [uid, name, level]
+        .iter()
+        .all(|field| field.span().is_some())
 }
 
 /// No address below this is a place in a program's memory: Windows keeps the
@@ -219,11 +278,12 @@ fn text(source: &dyn Source, base: u64, field: &Field) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{locate, read_hero, still_there, Hero, Located};
-    use super::{LOCATE_MOST, READ_HERO_MOST, STILL_THERE_MOST};
+    use super::{locate, read_hero, same_hero, still_there, Hero, Located};
+    use super::{LOCATE_MOST, READ_HERO_MOST, SAME_HERO_MOST, STILL_THERE_MOST};
     use crate::builds::{self, Build, Field, Grade, IMAGE_BASE};
     use crate::source::testkit::{FakeSource, World, WorldItem};
     use crate::source::{Cost, Source};
+    use std::cell::Cell;
 
     /// Where a second made-up client lies, far from the first.
     const ELSEWHERE: u64 = 0x0000_0300_0000_0000;
@@ -247,6 +307,22 @@ mod tests {
             name: "Alpha".to_string(),
             level: 120,
             silver: Some(54_321),
+        }
+    }
+
+    /// A client of `build` whose character is Bravo. It lies at the same
+    /// addresses as Alpha's client.
+    fn bravo(build: &Build) -> World {
+        World::new(build).character(1_000_202, "Bravo", 60, 2)
+    }
+
+    /// Bravo, as [`read_hero`] gives them.
+    fn bravo_read() -> Hero {
+        Hero {
+            uid: 1_000_202,
+            name: "Bravo".to_string(),
+            level: 60,
+            silver: Some(2),
         }
     }
 
@@ -301,6 +377,11 @@ mod tests {
                 build.name
             );
             assert!(still_there(&source, &located), "build {}", build.name);
+            assert!(
+                same_hero(&source, &located, &alpha_read()),
+                "build {}",
+                build.name
+            );
         }
     }
 
@@ -345,6 +426,7 @@ mod tests {
             let here = Located { build, base };
             assert_eq!(locate(&source), Some(here), "build {}", build.name);
             assert!(still_there(&source, &here));
+            assert!(same_hero(&source, &here, &alpha_read()));
             for offset in build.self_ptrs {
                 let at = base + u64::from(*offset);
                 let wrong = [
@@ -363,6 +445,7 @@ mod tests {
                     let what = format!("build {} at {offset:#x}: {value:#x}", build.name);
                     assert_eq!(locate(&changed), None, "{what}");
                     assert!(!still_there(&changed, &here), "{what}");
+                    assert!(!same_hero(&changed, &here, &alpha_read()), "{what}");
                 }
                 // Every byte of the address counts.
                 for byte in 0..8 {
@@ -370,6 +453,7 @@ mod tests {
                     let what = format!("build {} at {offset:#x}, byte {byte}", build.name);
                     assert_eq!(locate(&changed), None, "{what}");
                     assert!(!still_there(&changed, &here), "{what}");
+                    assert!(!same_hero(&changed, &here, &alpha_read()), "{what}");
                 }
             }
         }
@@ -410,12 +494,14 @@ mod tests {
                 let what = format!("build {}: {value:#x}", build.name);
                 assert_eq!(locate(&changed), None, "{what}");
                 assert!(!still_there(&changed, &here), "{what}");
+                assert!(!same_hero(&changed, &here, &alpha_read()), "{what}");
             }
             for byte in 0..8 {
                 let changed = with_bit_turned(&source, world.record + byte);
                 let what = format!("build {}, byte {byte}", build.name);
                 assert_eq!(locate(&changed), None, "{what}");
                 assert!(!still_there(&changed, &here), "{what}");
+                assert!(!same_hero(&changed, &here, &alpha_read()), "{what}");
             }
         }
     }
@@ -528,27 +614,32 @@ mod tests {
                 assert_eq!(locate(&changed), None, "build {}: {at:#x}", build.name);
                 // The way is not gone over again by the check of the record.
                 assert!(still_there(&changed, &here));
+                assert!(same_hero(&changed, &here, &alpha_read()));
             }
             for at in &check {
                 let changed = without_byte(&source, *at);
                 assert_eq!(locate(&changed), None, "build {}: {at:#x}", build.name);
                 assert!(!still_there(&changed, &here));
+                assert!(!same_hero(&changed, &here, &alpha_read()));
             }
-            // Every byte of the four things read, one at a time.
+            // Every byte of the four things read, one at a time. With each
+            // field: whether the end of a look reads it again.
             assert_eq!(read_hero(&source, &here), Some(alpha_read()));
             let character = build.character;
             let fields = [
-                character.uid,
-                character.name,
-                character.level,
-                character.silver,
+                (character.uid, true),
+                (character.name, true),
+                (character.level, false),
+                (character.silver, false),
             ];
-            for field in fields {
+            for (field, again) in fields {
                 for byte in 0..u64::from(field.size) {
                     let at = world.record + u64::from(field.offset) + byte;
                     let changed = without_byte(&source, at);
                     assert_eq!(read_hero(&changed, &here), None, "{at:#x}");
                     assert!(still_there(&changed, &here));
+                    let same = same_hero(&changed, &here, &alpha_read());
+                    assert_eq!(same, !again, "build {}: {at:#x}", build.name);
                 }
             }
             // A record that is not there at all.
@@ -558,6 +649,7 @@ mod tests {
             };
             assert_eq!(read_hero(&source, &nowhere), None);
             assert!(!still_there(&source, &nowhere));
+            assert!(!same_hero(&source, &nowhere, &alpha_read()));
         }
     }
 
@@ -719,6 +811,7 @@ mod tests {
             let located = locate(&source).expect("a whole record");
             assert!(read_hero(&source, &located).is_some());
             assert!(still_there(&source, &located));
+            assert!(same_hero(&source, &located, &alpha_read()));
             // First the roots of the newer builds, where nothing lies in
             // this client. Then this build's root and the two addresses it
             // leads to.
@@ -742,31 +835,39 @@ mod tests {
             said.push((base + u64::from(character.level.offset), 4));
             said.push((base + u64::from(character.silver.offset), 4));
             // The check again.
+            said.extend(check.iter().copied());
+            // The end of a look: the check once more, then the id and the
+            // name again, and nothing else.
             said.extend(check);
+            said.push((base + u64::from(character.uid.offset), 4));
+            said.push((base + u64::from(character.name.offset), 32));
             assert_eq!(source.asked(), said, "build {}", build.name);
         }
     }
 
     #[test]
     fn one_look_at_the_character_costs_this() {
-        // For each build, what finding the record costs in a client of that
-        // build: reads, then bytes. The root of every newer build is asked
-        // for first, and in this made-up client nothing lies there.
+        // For each build, what two parts of a look cost in a client of that
+        // build, each in reads, then bytes. First to find the record: the
+        // root of every newer build is asked for first, and in this made-up
+        // client nothing lies there. Then to end the look.
         let said = [
-            ("1108", 5, 48),
-            ("1106", 6, 56),
-            ("1105", 7, 64),
-            ("1103", 8, 72),
-            ("1101", 9, 80),
-            ("1098", 10, 88),
-            ("1086", 12, 104),
-            ("1083", 13, 112),
+            ("1108", (5, 48), (5, 60)),
+            ("1106", (6, 56), (5, 60)),
+            ("1105", (7, 64), (5, 60)),
+            ("1103", (8, 72), (5, 60)),
+            ("1101", (9, 80), (5, 60)),
+            ("1098", (10, 88), (5, 60)),
+            ("1086", (12, 104), (6, 68)),
+            ("1083", (13, 112), (6, 68)),
         ];
         assert_eq!(said.len(), table().len());
-        for ((name, reads, bytes), build) in said.into_iter().zip(table()) {
+        let mut dearest_end = Cost::default();
+        for ((name, find, end), build) in said.into_iter().zip(table()) {
             assert_eq!(name, build.name);
             let source = alpha(build).source();
             let located = locate(&source).expect("a whole record");
+            let (reads, bytes) = find;
             assert_eq!(source.cost(), Cost { reads, bytes }, "build {name}");
             assert!(source.cost().within(LOCATE_MOST), "build {name}");
             // The id, the name, the level and the silver: 4 + 32 + 4 + 4.
@@ -788,7 +889,24 @@ mod tests {
             };
             assert_eq!(source.cost(), check, "build {name}");
             assert!(source.cost().within(STILL_THERE_MOST), "build {name}");
+            // The end of a look: that check, then the id and the name
+            // again, 4 + 32 bytes.
+            source.count_anew();
+            assert!(same_hero(&source, &located, &alpha_read()));
+            let (reads, bytes) = end;
+            assert_eq!(source.cost(), Cost { reads, bytes }, "build {name}");
+            let again = Cost {
+                reads: 2,
+                bytes: 36,
+            };
+            assert_eq!(source.cost(), check.plus(again), "build {name}");
+            assert!(source.cost().within(SAME_HERO_MOST), "build {name}");
+            if dearest_end.within(source.cost()) {
+                dearest_end = source.cost();
+            }
         }
+        // On some build the end of a look costs all its bound allows.
+        assert_eq!(dearest_end, SAME_HERO_MOST);
     }
 
     #[test]
@@ -796,6 +914,7 @@ mod tests {
         let mut locate_most = Cost::default();
         let mut hero_most = Cost::default();
         let mut check_most = Cost::default();
+        let mut same_most = Cost::default();
         for build in table() {
             // The check of a record: what tells the build, and each self
             // pointer, eight bytes each.
@@ -827,10 +946,20 @@ mod tests {
             };
             hero_most.reads = hero_most.reads.max(hero.reads);
             hero_most.bytes = hero_most.bytes.max(hero.bytes);
+            // The end of a look: the check, then one read each for the id
+            // and the name.
+            let again = Cost {
+                reads: 2,
+                bytes: (character.uid.size + character.name.size) as usize,
+            };
+            let same = check.plus(again);
+            same_most.reads = same_most.reads.max(same.reads);
+            same_most.bytes = same_most.bytes.max(same.bytes);
         }
         assert_eq!(LOCATE_MOST, locate_most);
         assert_eq!(READ_HERO_MOST, hero_most);
         assert_eq!(STILL_THERE_MOST, check_most);
+        assert_eq!(SAME_HERO_MOST, same_most);
     }
 
     #[test]
@@ -869,26 +998,40 @@ mod tests {
             let source = world.source();
             let base = world.record;
             let located = locate(&source).expect("a whole record");
+            let first = alpha_read();
             assert!(still_there(&source, &located), "build {}", build.name);
+            assert!(same_hero(&source, &located, &first), "build {}", build.name);
             // The game writes other things into the record all the time.
             let level = base + u64::from(build.character.level.offset);
             let mut busy = source.clone();
             busy.put(level, &[121, 0, 0, 0]);
             assert!(still_there(&busy, &located), "build {}", build.name);
+            assert!(same_hero(&busy, &located, &first), "build {}", build.name);
             // The record's memory now holds something else.
             let mut reused = source.clone();
             reused.put(base, &[0; 16]);
             assert!(!still_there(&reused, &located), "build {}", build.name);
+            assert!(
+                !same_hero(&reused, &located, &first),
+                "build {}",
+                build.name
+            );
             // It holds a record of another build.
             let other = table().iter().find(|other| other.name != build.name);
             let other = other.expect("the table has two builds");
             let mut swapped = source.clone();
             World::new(other).lay_into(&mut swapped);
             assert!(!still_there(&swapped, &located), "build {}", build.name);
+            assert!(
+                !same_hero(&swapped, &located, &first),
+                "build {}",
+                build.name
+            );
             // It can no longer be read.
             let mut gone = source.clone();
             gone.cut(base, 0x4000);
             assert!(!still_there(&gone, &located), "build {}", build.name);
+            assert!(!same_hero(&gone, &located, &first), "build {}", build.name);
             // It was moved: the root leads to a new one, the old one is
             // wiped.
             let moved = alpha(build).based_at(ELSEWHERE);
@@ -896,29 +1039,312 @@ mod tests {
             moved.lay_into(&mut after);
             after.put(base, &[0xDD; 0x40]);
             assert!(!still_there(&after, &located), "build {}", build.name);
+            assert!(!same_hero(&after, &located, &first), "build {}", build.name);
             let again = locate(&after).expect("the record at its new place");
             assert_eq!(again.base, moved.record);
             assert!(still_there(&after, &again));
+            assert!(same_hero(&after, &again, &first));
         }
     }
 
     #[test]
-    fn a_switch_in_place_shows_in_the_fields() {
+    fn a_switch_in_place_is_noticed() {
         // The game may keep the same record for the next character. Then
-        // the record is still there, and only reading the character again
-        // shows the change.
+        // the record is still there, and only its id and its name show the
+        // change.
         for build in table() {
             let mut source = alpha(build).source();
             let located = locate(&source).expect("a whole record");
             let first = read_hero(&source, &located).expect("the first character");
-            World::new(build)
-                .character(1_000_202, "Bravo", 60, 2)
-                .lay_into(&mut source);
-            assert!(still_there(&source, &located));
+            assert_eq!(first, alpha_read());
+            assert!(same_hero(&source, &located, &first), "build {}", build.name);
+            bravo(build).lay_into(&mut source);
+            // The check of the record alone cannot tell the two apart.
+            assert!(still_there(&source, &located), "build {}", build.name);
+            assert!(
+                !same_hero(&source, &located, &first),
+                "build {}",
+                build.name
+            );
             let second = read_hero(&source, &located).expect("the second character");
-            assert_ne!(first, second);
-            assert_eq!((second.uid, second.name.as_str()), (1_000_202, "Bravo"));
-            assert_eq!((second.level, second.silver), (60, Some(2)));
+            assert_eq!(second, bravo_read());
+            assert!(
+                same_hero(&source, &located, &second),
+                "build {}",
+                build.name
+            );
+            // And back to the first. That the record held another character
+            // in between is the one thing the end of a look cannot see.
+            alpha(build).lay_into(&mut source);
+            assert!(still_there(&source, &located), "build {}", build.name);
+            assert!(same_hero(&source, &located, &first), "build {}", build.name);
+            assert!(
+                !same_hero(&source, &located, &second),
+                "build {}",
+                build.name
+            );
+        }
+    }
+
+    /// A client whose memory changes while it is read: the first `before`
+    /// reads are answered from one client, every later read from another.
+    struct Switching<'a> {
+        first: &'a FakeSource,
+        then: &'a FakeSource,
+        before: usize,
+        asked: Cell<usize>,
+    }
+
+    impl Source for Switching<'_> {
+        fn read(&self, addr: u64, len: usize) -> Option<Vec<u8>> {
+            let index = self.asked.get();
+            self.asked.set(index + 1);
+            if index < self.before {
+                self.first.read(addr, len)
+            } else {
+                self.then.read(addr, len)
+            }
+        }
+
+        fn image_base(&self) -> u64 {
+            self.first.image_base()
+        }
+    }
+
+    #[test]
+    fn a_switch_at_any_read_is_noticed() {
+        for build in table() {
+            // Alpha's client, and the same client after the player changed
+            // to Bravo: the record lies where it lay.
+            let (first, then) = (alpha(build).source(), bravo(build).source());
+            let found = locate(&first).expect("a whole record");
+            // This many reads find the record. With the next one a look
+            // starts to read the character.
+            let finding = first.cost().reads;
+            // One look, with the change before its read number `before`.
+            // Where a real look reads the bag and the worn pieces, this one
+            // reads the character a second time. It ends with both checks.
+            let look = |before: usize| {
+                let source = Switching {
+                    first: &first,
+                    then: &then,
+                    before,
+                    asked: Cell::new(0),
+                };
+                let located = locate(&source).expect("the record is the same in both");
+                assert_eq!(located, found);
+                let hero = read_hero(&source, &located).expect("a character");
+                let later = read_hero(&source, &located).expect("a character");
+                let there = still_there(&source, &located);
+                let same = same_hero(&source, &located, &hero);
+                (hero, later, there, same, source.asked.get())
+            };
+            // Without a change, the look reads Alpha and is kept.
+            let (hero, later, there, same, reads) = look(usize::MAX);
+            assert_eq!((&hero, &later), (&alpha_read(), &alpha_read()));
+            assert!(there && same, "build {}", build.name);
+            // The change before each read of the look in turn, and after
+            // the last one.
+            let mut mixed = 0;
+            for before in 0..=reads {
+                let (hero, later, there, same, _) = look(before);
+                let what = format!("build {}, a change before read {before}", build.name);
+                // The record itself is the same all along, so its check
+                // alone keeps every one of these looks.
+                assert!(there, "{what}");
+                // A look is kept when it read Bravo from its first read of
+                // the character on, or Alpha up to its last read.
+                assert_eq!(same, before <= finding || before == reads, "{what}");
+                let whole = hero == later && (hero == alpha_read() || hero == bravo_read());
+                if same {
+                    assert!(whole, "{what}: {hero:?}, then {later:?}");
+                }
+                mixed += usize::from(!whole);
+            }
+            // The character is read twice, four reads each. A change before
+            // any of these eight reads but the first makes a mix of two
+            // characters. None of those looks was kept.
+            assert_eq!(mixed, 7, "build {}", build.name);
+        }
+    }
+
+    #[test]
+    fn a_failed_check_reads_no_field() {
+        // The end of a look checks the record first. Where that check
+        // fails, the block is not the record, and neither the id nor the
+        // name is read from it.
+        for build in table() {
+            let world = alpha(build);
+            let source = world.source();
+            let located = locate(&source).expect("a whole record");
+            let base = world.record;
+            // The parts of the check in the order they are read: what tells
+            // the build, then each self pointer.
+            let mut parts = vec![base];
+            for offset in build.self_ptrs {
+                parts.push(base + u64::from(*offset));
+            }
+            for (index, at) in parts.iter().enumerate() {
+                let what = format!("build {}, part {index}", build.name);
+                // With this part wrong, the check stops at it.
+                let said: Vec<(u64, usize)> = parts[..=index].iter().map(|at| (*at, 8)).collect();
+                let changed = with_bit_turned(&source, *at);
+                assert!(!same_hero(&changed, &located, &alpha_read()), "{what}");
+                assert_eq!(changed.asked(), said, "{what}");
+                // The same when this part cannot be read.
+                let changed = without_byte(&source, *at);
+                assert!(!same_hero(&changed, &located, &alpha_read()), "{what}");
+                assert_eq!(changed.asked(), said, "{what}");
+            }
+            // With every part right, the id and the name follow.
+            source.count_anew();
+            assert!(same_hero(&source, &located, &alpha_read()));
+            assert_eq!(source.asked().len(), parts.len() + 2);
+        }
+    }
+
+    #[test]
+    fn the_same_hero_is_its_id_and_its_name() {
+        for build in table() {
+            let world = alpha(build);
+            let source = world.source();
+            let located = locate(&source).expect("a whole record");
+            let first = read_hero(&source, &located).expect("the first character");
+            let same = |source: &FakeSource, hero: &Hero| same_hero(source, &located, hero);
+            assert!(same(&source, &first), "build {}", build.name);
+            // The level and the silver of the first read do not count.
+            let other = Hero {
+                level: 0,
+                silver: None,
+                ..first.clone()
+            };
+            assert!(same(&source, &other), "build {}", build.name);
+            // Another id under the same name. A number too large for the
+            // id's four bytes is not cut to fit them.
+            let ids = [
+                0,
+                1,
+                1_000_100,
+                1_000_102,
+                1_000_101 ^ (1 << 31),
+                0xFFFF_FFFF,
+                1_000_101 | (1 << 32),
+                u64::MAX,
+            ];
+            for uid in ids {
+                let other = Hero {
+                    uid,
+                    ..first.clone()
+                };
+                assert!(!same(&source, &other), "build {}: id {uid}", build.name);
+            }
+            // Another name under the same id.
+            let names = [
+                "Bravo",
+                "Alph",
+                "Alphaa",
+                "alpha",
+                "Alpha ",
+                " Alpha",
+                "",
+                "Alpha\0",
+                "Alpha\0Bravo",
+                "Alph\u{e4}",
+            ];
+            for name in names {
+                let other = Hero {
+                    name: name.to_string(),
+                    ..first.clone()
+                };
+                let what = format!("build {}: name {name:?}", build.name);
+                assert!(!same(&source, &other), "{what}");
+            }
+            // In the record, every byte of the id counts, and every byte of
+            // the name up to and with the zero byte that ends it.
+            let uid_at = world.record + u64::from(build.character.uid.offset);
+            for byte in 0..4 {
+                let changed = with_bit_turned(&source, uid_at + byte);
+                assert!(!same(&changed, &first), "build {}: {byte}", build.name);
+            }
+            let name_at = world.record + u64::from(build.character.name.offset);
+            for byte in 0..=5 {
+                let changed = with_bit_turned(&source, name_at + byte);
+                assert!(!same(&changed, &first), "build {}: {byte}", build.name);
+            }
+            // What lies after the name's end is not looked at.
+            for byte in 6..32 {
+                let changed = with_bit_turned(&source, name_at + byte);
+                assert!(same(&changed, &first), "build {}: {byte}", build.name);
+            }
+            // The longest name there is.
+            let mut longest = alpha(build);
+            longest.name = vec![b'n'; 31];
+            let source = longest.source();
+            let hero = read_hero(&source, &located).expect("the longest name");
+            assert_eq!(hero.name, "n".repeat(31));
+            assert!(same(&source, &hero), "build {}", build.name);
+            let shorter = Hero {
+                name: "n".repeat(30),
+                ..hero.clone()
+            };
+            assert!(!same(&source, &shorter), "build {}", build.name);
+            // A field with no zero byte holds no name. Nobody is the same
+            // as the character of such a record.
+            let mut endless = alpha(build);
+            endless.name = vec![b'n'; 32];
+            let source = endless.source();
+            for len in [31, 32, 33] {
+                let other = Hero {
+                    name: "n".repeat(len),
+                    ..first.clone()
+                };
+                assert!(!same(&source, &other), "build {}: {len}", build.name);
+            }
+            // The same for an empty field, and for one with a control byte.
+            let mut nameless = alpha(build);
+            nameless.name = Vec::new();
+            let other = Hero {
+                name: String::new(),
+                ..first.clone()
+            };
+            assert!(!same(&nameless.source(), &other), "build {}", build.name);
+            let mut odd = alpha(build);
+            odd.name = b"Al\x07pha".to_vec();
+            let other = Hero {
+                name: "Al\u{7}pha".to_string(),
+                ..first.clone()
+            };
+            assert!(!same(&odd.source(), &other), "build {}", build.name);
+        }
+    }
+
+    #[test]
+    fn level_and_silver_may_change() {
+        // A character's level and silver change while they play. They are
+        // still the same character. Whether a level of 0 is believed is not
+        // decided here.
+        let most = u64::from(u32::MAX);
+        for build in table() {
+            let mut source = alpha(build).source();
+            let located = locate(&source).expect("a whole record");
+            let first = read_hero(&source, &located).expect("the first character");
+            for (level, silver) in [
+                (121, 54_321),
+                (120, 54_322),
+                (0, 54_321),
+                (120, 0),
+                (0, 0),
+                (most, most),
+            ] {
+                World::new(build)
+                    .character(1_000_101, "Alpha", level, silver)
+                    .lay_into(&mut source);
+                let now = read_hero(&source, &located).expect("the same character");
+                assert_ne!(now, first);
+                assert_eq!((now.level, now.silver), (level, Some(silver)));
+                let what = format!("build {}: level {level}, silver {silver}", build.name);
+                assert!(same_hero(&source, &located, &first), "{what}");
+            }
         }
     }
 
@@ -942,7 +1368,7 @@ mod tests {
             silver: None,
             ..alpha_read()
         };
-        assert_eq!(known(&source, odd, world.record), Some(said));
+        assert_eq!(known(&source, odd, world.record), Some(said.clone()));
         assert_eq!(
             source.cost(),
             Cost {
@@ -950,7 +1376,14 @@ mod tests {
                 bytes: 40
             }
         );
+        // The end of a look does not need the silver either.
+        let located = Located {
+            build: keep(odd),
+            base: world.record,
+        };
+        assert!(same_hero(&source, &located, &said));
         let silver = world.record + u64::from(odd.character.silver.offset);
+        assert_eq!(source.asked().len(), 3 + 5);
         for (addr, len) in source.asked() {
             assert!(addr + len as u64 <= silver || silver + 4 <= addr);
         }
@@ -959,7 +1392,8 @@ mod tests {
         assert_eq!(known(&source, newest, world.record), Some(alpha_read()));
         assert_eq!(source.cost().reads, 4);
         // The id, the name or the level only guessed: no character, and
-        // nothing is read at all.
+        // nothing is read at all. With no character to read, there is none
+        // to be the same as.
         for which in 0..3 {
             let mut odd = newest;
             let field = match which {
@@ -970,6 +1404,17 @@ mod tests {
             field.grade = Grade::Guess;
             source.count_anew();
             assert_eq!(known(&source, odd, world.record), None, "field {which}");
+            assert_eq!(source.cost(), Cost::default(), "field {which}");
+            let located = Located {
+                build: keep(odd),
+                base: world.record,
+            };
+            assert!(still_there(&source, &located), "field {which}");
+            source.count_anew();
+            assert!(
+                !same_hero(&source, &located, &alpha_read()),
+                "field {which}"
+            );
             assert_eq!(source.cost(), Cost::default(), "field {which}");
         }
     }
@@ -987,10 +1432,12 @@ mod tests {
         };
         // Nothing but what tells the build would be checked.
         assert!(!still_there(&source, &located(odd)));
+        assert!(!same_hero(&source, &located(odd), &alpha_read()));
         // With one self pointer, and that one laid, it is a record.
         odd.self_ptrs = &[0x08];
         let source = alpha(&odd).source();
         assert!(still_there(&source, &located(odd)));
+        assert!(same_hero(&source, &located(odd), &alpha_read()));
         assert!(still_there(&alpha(&newest).source(), &located(newest)));
     }
 
@@ -1024,9 +1471,38 @@ mod tests {
             level: 255,
             silver: Some(65_535),
         };
-        assert_eq!(hero, Some(said));
+        assert_eq!(hero, Some(said.clone()));
         let lengths: Vec<usize> = asked.iter().map(|(_, len)| *len).collect();
         assert_eq!(lengths, vec![8, 16, 1, 2]);
+        // The end of a look: the three addresses of the record's check,
+        // then the id and the name at their sizes on this build.
+        let again = |build: Build, world: &World, first: &Hero| {
+            let source = world.source();
+            let located = Located {
+                build: keep(build),
+                base: world.record,
+            };
+            let same = same_hero(&source, &located, first);
+            let lengths: Vec<usize> = source.asked().iter().map(|(_, len)| *len).collect();
+            (same, lengths)
+        };
+        assert_eq!(again(odd, &world, &said), (true, vec![8, 8, 8, 8, 16]));
+        // All eight bytes of the id are compared.
+        let near = Hero {
+            uid: u64::MAX ^ (1 << 40),
+            ..said.clone()
+        };
+        assert_eq!(again(odd, &world, &near), (false, vec![8, 8, 8, 8]));
+        // An id of a size that no number has cannot be the same as any.
+        for size in [0, 3, 5, 16] {
+            let mut odder = odd;
+            odder.character.uid.size = size;
+            assert!(!again(odder, &world, &said).0, "an id of {size} bytes");
+        }
+        // A name's field of no bytes holds no name.
+        let mut odder = odd;
+        odder.character.name.size = 0;
+        assert!(!again(odder, &world, &said).0);
         // The longest name is one short of this field too.
         let mut world = World::new(&odd);
         world.name = vec![b'n'; 15];
@@ -1062,6 +1538,7 @@ mod tests {
             };
             assert_eq!(locate(&source), Some(said), "build {}", build.name);
             assert!(still_there(&source, &said));
+            assert!(same_hero(&source, &said, &alpha_read()));
             // The same memory behind a source that says the image starts
             // elsewhere: nothing is found there.
             let mut moved = FakeSource::new(IMAGE_BASE);
@@ -1073,6 +1550,7 @@ mod tests {
             moved.put(root, &world.holder.to_le_bytes());
             assert_eq!(locate(&moved), None, "build {}", build.name);
             assert!(!still_there(&moved, &said));
+            assert!(!same_hero(&moved, &said, &alpha_read()));
         }
     }
 
@@ -1102,8 +1580,10 @@ mod tests {
             base: world.record,
         };
         assert!(!still_there(&world.source(), &located));
+        assert!(!same_hero(&world.source(), &located, &alpha_read()));
         world.image_base = IMAGE_BASE;
         assert!(still_there(&world.source(), &located));
+        assert!(same_hero(&world.source(), &located, &alpha_read()));
         // A record so high that its fields would lie past the end.
         let top = Located {
             build: newest,
@@ -1115,6 +1595,7 @@ mod tests {
         assert_eq!(source.read(top.base, 8), Some(tell.to_le_bytes().to_vec()));
         assert_eq!(read_hero(&source, &top), None);
         assert!(!still_there(&source, &top));
+        assert!(!same_hero(&source, &top, &alpha_read()));
         // A way that leads there.
         let world = alpha(newest);
         let mut source = world.source();
@@ -1157,6 +1638,8 @@ mod tests {
             assert!(!still_there(&source, &here), "build {}", build.name);
             assert_eq!(read_hero(&source, &here), None, "build {}", build.name);
             assert_eq!(locate(&source), None, "build {}", build.name);
+            let same = same_hero(&source, &here, &alpha_read());
+            assert!(!same, "build {}", build.name);
         }
         // The same for each of the character's four fields alone. A made-up
         // build keeps that one field 8 KiB into the record.
@@ -1185,6 +1668,10 @@ mod tests {
             let here = Located { build, base };
             assert!(still_there(&source, &here), "field {which}");
             assert_eq!(read_hero(&source, &here), None, "field {which}");
+            // The end of a look reads the id and the name again, and not
+            // the level or the silver.
+            let same = same_hero(&source, &here, &alpha_read());
+            assert_eq!(same, which >= 2, "field {which}");
         }
     }
 
@@ -1223,12 +1710,13 @@ mod tests {
             };
             // A read is of 8 bytes (an address), of 16 (two addresses), of
             // 4 (a number) or of 32 (the name). For each: what still works
-            // when the answers to such reads are one byte short.
-            for (len, found, there, read) in [
-                (8, false, false, true),
-                (16, false, true, true),
-                (4, true, true, false),
-                (32, true, true, false),
+            // when the answers to such reads are one byte short. The last
+            // of the four is the end of a look.
+            for (len, found, there, read, same) in [
+                (8, false, false, true, false),
+                (16, false, true, true, true),
+                (4, true, true, false, false),
+                (32, true, true, false, false),
             ] {
                 let what = format!("build {}, reads of {len}", build.name);
                 let short = Miscounting {
@@ -1239,6 +1727,7 @@ mod tests {
                 assert_eq!(locate(&short), found.then_some(here), "{what}");
                 assert_eq!(still_there(&short, &here), there, "{what}");
                 assert_eq!(read_hero(&short, &here), read.then(alpha_read), "{what}");
+                assert_eq!(same_hero(&short, &here, &alpha_read()), same, "{what}");
                 // One byte too many: only the bytes asked for count.
                 let long = Miscounting {
                     inner: &inner,
@@ -1248,6 +1737,7 @@ mod tests {
                 assert_eq!(locate(&long), Some(here), "{what}");
                 assert!(still_there(&long, &here), "{what}");
                 assert_eq!(read_hero(&long, &here), Some(alpha_read()), "{what}");
+                assert!(same_hero(&long, &here, &alpha_read()), "{what}");
             }
             // A zero byte after the name's field does not end the name.
             world.name = vec![b'n'; 32];
@@ -1258,6 +1748,11 @@ mod tests {
                 longer: true,
             };
             assert_eq!(read_hero(&long, &here), None, "build {}", build.name);
+            let endless = Hero {
+                name: "n".repeat(32),
+                ..alpha_read()
+            };
+            assert!(!same_hero(&long, &here, &endless), "build {}", build.name);
             world.name = vec![b'n'; 31];
             let inner = world.source();
             let long = Miscounting {
@@ -1267,6 +1762,7 @@ mod tests {
             };
             let hero = read_hero(&long, &here).expect("the longest name");
             assert_eq!(hero.name, "n".repeat(31), "build {}", build.name);
+            assert!(same_hero(&long, &here, &hero), "build {}", build.name);
         }
     }
 
@@ -1496,22 +1992,26 @@ mod tests {
         None
     }
 
-    /// The same reading as [`read_hero`] for a build of the table, in plain
-    /// steps of its own.
-    fn plain_read(source: &FakeSource, located: &Located) -> Option<Hero> {
-        let field = |field: Field| -> Option<Vec<u8>> {
-            let at = located.base.checked_add(u64::from(field.offset))?;
-            source.read(at, field.size as usize)
-        };
-        let number = |bytes: Vec<u8>| -> Option<u64> {
-            let bytes: [u8; 4] = bytes.try_into().ok()?;
-            Some(u64::from(u32::from_le_bytes(bytes)))
-        };
+    /// The bytes of `field` in the record at `located`.
+    fn plain_field(source: &FakeSource, located: &Located, field: Field) -> Option<Vec<u8>> {
+        let at = located.base.checked_add(u64::from(field.offset))?;
+        source.read(at, field.size as usize)
+    }
+
+    /// The number that four bytes hold, low byte first.
+    fn plain_number(bytes: Vec<u8>) -> Option<u64> {
+        let bytes: [u8; 4] = bytes.try_into().ok()?;
+        Some(u64::from(u32::from_le_bytes(bytes)))
+    }
+
+    /// The id and the name that the record at `located` holds, for a build
+    /// of the table, in plain steps of their own.
+    fn plain_id_and_name(source: &FakeSource, located: &Located) -> Option<(u64, String)> {
         let character = located.build.character;
-        let uid = number(field(character.uid)?)?;
+        let uid = plain_number(plain_field(source, located, character.uid)?)?;
         let mut name = String::new();
         let mut ended = false;
-        for byte in field(character.name)? {
+        for byte in plain_field(source, located, character.name)? {
             if byte == 0 {
                 ended = true;
                 break;
@@ -1524,8 +2024,16 @@ mod tests {
         if !ended || name.is_empty() {
             return None;
         }
-        let level = number(field(character.level)?)?;
-        let silver = number(field(character.silver)?)?;
+        Some((uid, name))
+    }
+
+    /// The same reading as [`read_hero`] for a build of the table, in plain
+    /// steps of its own.
+    fn plain_read(source: &FakeSource, located: &Located) -> Option<Hero> {
+        let character = located.build.character;
+        let (uid, name) = plain_id_and_name(source, located)?;
+        let level = plain_number(plain_field(source, located, character.level)?)?;
+        let silver = plain_number(plain_field(source, located, character.silver)?)?;
         Some(Hero {
             uid,
             name,
@@ -1534,11 +2042,106 @@ mod tests {
         })
     }
 
+    /// The same check as [`same_hero`] for a build of the table, in plain
+    /// steps of its own: the record's check, the id, and then the name's
+    /// field must start with the first name's letters and a zero byte.
+    fn plain_same(source: &FakeSource, located: &Located, first: &Hero) -> bool {
+        if !plain_check(source, located) {
+            return false;
+        }
+        let character = located.build.character;
+        let uid = plain_field(source, located, character.uid).and_then(plain_number);
+        if uid != Some(first.uid) {
+            return false;
+        }
+        let Some(held) = plain_field(source, located, character.name) else {
+            return false;
+        };
+        let letters = first.name.as_bytes();
+        let plain = letters
+            .iter()
+            .all(|byte| *byte == b' ' || byte.is_ascii_graphic());
+        !letters.is_empty()
+            && plain
+            && held.len() > letters.len()
+            && held[..letters.len()] == *letters
+            && held[letters.len()] == 0
+    }
+
+    /// A character to ask [`same_hero`] about: the one `there`, one that
+    /// differs from them in a small way, or any.
+    fn arbitrary_first(arbitrary: &mut Arbitrary, there: Option<&Hero>) -> Hero {
+        let any = Hero {
+            uid: arbitrary.next() >> arbitrary.below(64),
+            name: String::from_utf8_lossy(&arbitrary_name(arbitrary)).into_owned(),
+            level: arbitrary.below(256),
+            silver: Some(arbitrary.next()),
+        };
+        let Some(there) = there else { return any };
+        let them = there.clone();
+        match arbitrary.below(8) {
+            0 => any,
+            // Another id, by one bit or altogether.
+            1 => Hero {
+                uid: them.uid ^ (1 << arbitrary.below(32)),
+                ..them
+            },
+            2 => Hero {
+                uid: any.uid,
+                ..them
+            },
+            // Another name: a letter more, a letter fewer, or any.
+            3 => Hero {
+                name: format!("{}x", them.name),
+                ..them
+            },
+            4 => Hero {
+                name: them.name.chars().skip(1).collect(),
+                ..them
+            },
+            5 => Hero {
+                name: any.name,
+                ..them
+            },
+            // The same character at another level and with other silver.
+            6 => Hero {
+                level: any.level,
+                silver: any.silver,
+                ..them
+            },
+            _ => them,
+        }
+    }
+
     #[test]
     fn arbitrary_images_stay_within_the_bound() {
         let mut arbitrary = Arbitrary(0x243F_6A88_85A3_08D3);
+        // The characters to end a look with come from a generator of their
+        // own, so the images are the same with or without them.
+        let mut firsts = Arbitrary(0x1319_8A2E_0370_7344);
         let (mut found, mut refused, mut read, mut unread) = (0, 0, 0, 0);
         let (mut kept, mut lost) = (0, 0);
+        let (mut same, mut other) = (0, 0);
+        // The end of a look at `located`, asked about `first`.
+        let mut end = |source: &FakeSource, located: &Located, first: &Hero, round: i32| {
+            source.count_anew();
+            let said = same_hero(source, located, first);
+            let (cost, asked) = (source.cost(), source.asked());
+            assert!(cost.within(SAME_HERO_MOST), "image {round}: {cost:?}");
+            assert_eq!(said, plain_same(source, located, first), "image {round}");
+            // From a block that is not the record, neither the id nor the
+            // name is read: every read was one of the check, of 8 bytes.
+            if !plain_check(source, located) {
+                assert!(asked.iter().all(|(_, len)| *len == 8), "image {round}");
+                assert!(!said, "image {round}");
+            }
+            if said {
+                same += 1;
+            } else {
+                other += 1;
+            }
+            said
+        };
         for round in 0..5_000 {
             let (source, worlds) = arbitrary_image(&mut arbitrary);
             // What the plain steps make of this image.
@@ -1565,6 +2168,21 @@ mod tests {
                 assert!(still_there(&source, &located), "image {round}");
                 let cost = source.cost();
                 assert!(cost.within(STILL_THERE_MOST), "image {round}: {cost:?}");
+                // So the character just read is still the same one.
+                if let Some(hero) = &hero {
+                    assert!(end(&source, &located, hero, round), "image {round}");
+                }
+                // And others are who their id and name say.
+                let there = plain_id_and_name(&source, &located).map(|(uid, name)| Hero {
+                    uid,
+                    name,
+                    level: 0,
+                    silver: None,
+                });
+                for _ in 0..3 {
+                    let first = arbitrary_first(&mut firsts, there.as_ref());
+                    end(&source, &located, &first, round);
+                }
             } else {
                 refused += 1;
             }
@@ -1596,11 +2214,24 @@ mod tests {
             } else {
                 lost += 1;
             }
+            // The end of a look at that arbitrary place.
+            let held = plain_id_and_name(&source, &anywhere).map(|(uid, name)| Hero {
+                uid,
+                name,
+                level: 0,
+                silver: None,
+            });
+            for _ in 0..2 {
+                let first = arbitrary_first(&mut firsts, held.as_ref());
+                let said = end(&source, &anywhere, &first, round);
+                assert!(there || !said, "image {round}");
+            }
         }
         // The images were of every kind.
-        let kinds = (found, refused, read, unread, kept, lost);
+        let kinds = (found, refused, read, unread, kept, lost, same, other);
         assert!(found > 1_000 && refused > 1_000, "{kinds:?}");
         assert!(read > 500 && unread > 100, "{kinds:?}");
         assert!(kept > 50 && lost > 1_000, "{kinds:?}");
+        assert!(same > 500 && other > 1_000, "{kinds:?}");
     }
 }
