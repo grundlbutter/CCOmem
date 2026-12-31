@@ -15,7 +15,7 @@ use ccomem_app::programs::Programs;
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::send::Sender;
-use ccomem_app::state::{Home, Link};
+use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::WinHttp;
 use ccomem_ports::{KeyFile, WebFailure};
 use ccomem_win_user::{sha256, Error, PipeError, ServiceState, SetupStep};
@@ -23,7 +23,6 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -564,7 +563,5 @@ impl Programs for Pc {
 
 /// Holds the lock of the running app, as one without a window does.
 pub fn hold_as_app(home: &Home) -> File {
-    let mut held = home.only_app().unwrap().unwrap();
-    held.write_all(b"b").unwrap();
-    held
+    home.run_as(App::Background).unwrap().unwrap()
 }

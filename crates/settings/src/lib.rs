@@ -189,7 +189,9 @@ fn read(path: &Path) -> Result<Map<String, Value>, SettingsError> {
         return Err(SettingsError::Damaged);
     }
 
-    let text = std::str::from_utf8(&bytes).map_err(|_| SettingsError::Damaged)?;
+    // Some editors put this mark at the start of a file.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let text = std::str::from_utf8(bytes).map_err(|_| SettingsError::Damaged)?;
     match serde_json::from_str(text) {
         Ok(Value::Object(settings)) => Ok(settings),
         _ => Err(SettingsError::Damaged),

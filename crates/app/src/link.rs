@@ -278,7 +278,7 @@ fn forget_new_key(outside: &Outside, home: &Home) {
 }
 
 /// Deletes the key of an attempt to link that was broken off: the program was
-/// ended, or the PC went off. Only one who holds [`Home::only_app`] may call
+/// ended, or the PC went off. Only one who holds [`Home::keep_apps_out`] may call
 /// this, for the attempt of another program may still be going on.
 pub(crate) fn delete_unfinished(outside: &Outside, home: &Home) {
     let key_name = match home.new_key() {

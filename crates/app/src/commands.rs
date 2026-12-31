@@ -257,7 +257,9 @@ fn hand_over(outside: &Outside, step: SetupStep) -> u8 {
 /// before the person agreed to the notice it ends at once.
 fn run_in_background(outside: &Outside, home: &Home, open: bool) -> bool {
     if !open {
-        home.note(seconds(outside), "not-started", "not-agreed", 0);
+        let broken = home.site_in_use().and(home.store()).err();
+        let word = broken.map_or("not-agreed", |error| error.name);
+        home.note(seconds(outside), "not-started", word, 0);
         return false;
     }
     tidy(outside, home);
@@ -332,7 +334,7 @@ fn tidy(outside: &Outside, home: &Home) {
     if home.new_key() == Ok(None) {
         return;
     }
-    if let Ok(Some(_held)) = home.only_app() {
+    if let Ok(Some(_held)) = home.keep_apps_out() {
         link::delete_unfinished(outside, home);
     }
 }

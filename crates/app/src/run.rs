@@ -9,7 +9,7 @@ use crate::proto;
 use crate::reader::{Book, Reader, ReaderError};
 use crate::send::{seconds, End, Sender};
 use crate::show::waiting_text;
-use crate::startstop::{NOTHING_TO_DO, RUNS_ALREADY};
+use crate::startstop::{BUSY, NOTHING_TO_DO, RUNS_ALREADY};
 use crate::state::{App, Choice, Home, Link, StateError};
 use ccomem_win_user::{sha256, PipeError, ServiceState};
 use std::sync::atomic::AtomicBool;
@@ -43,20 +43,16 @@ pub fn run(outside: &Outside, home: &Home, how: App) -> bool {
     if link.is_none() && !messages {
         return not_started(NOTHING_TO_DO.to_owned(), "nothing-to-do");
     }
-    let held = match home.only_app() {
+    let _held = match home.run_as(how) {
         Ok(Some(held)) => held,
+        Ok(None) if home.running_app().is_none() => return not_started(BUSY.to_owned(), "busy"),
         Ok(None) => {
             not_started(RUNS_ALREADY.to_owned(), "runs-already");
             return true;
         }
         Err(error) => return not_started(format!("{error}."), error.name),
     };
-    home.forget_end();
-    let marked = match how {
-        App::Console => Ok(()),
-        App::Background => home.mark_background(&held),
-    };
-    if let Err(error) = marked {
+    if let Err(error) = home.forget_end() {
         return not_started(format!("{error}."), error.name);
     }
     // A site that takes nothing from this PC does not keep Home Assistant waiting.
