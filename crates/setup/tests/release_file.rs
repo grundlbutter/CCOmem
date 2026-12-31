@@ -275,6 +275,18 @@ fn holds(bytes: &[u8], text: &str) -> bool {
     find(bytes, text.as_bytes()).is_some() || find(bytes, &wide).is_some()
 }
 
+/// Whether `bytes` hold this path, whichever of its slashes are written which way. One path can
+/// have both kinds: cargo takes the name of a folder as it was given and goes on with `\`.
+fn holds_path(bytes: &[u8], path: &str) -> bool {
+    let one_kind: Vec<u8> = bytes
+        .iter()
+        .map(|byte| if *byte == b'\\' { b'/' } else { *byte })
+        .collect();
+    let path = path.trim_start_matches(r"\\?\").replace('\\', "/");
+    // Source text writes a backslash twice.
+    holds(&one_kind, &path) || holds(&one_kind, &path.replace('/', "//"))
+}
+
 /// The libraries that the program may need to start: Windows takes each of them from its
 /// own folder, whatever folder the program is in.
 fn is_allowed(library: &str) -> bool {
@@ -330,6 +342,32 @@ fn the_search_finds_both_ways_of_writing() {
         assert!(!holds(bytes, "x:\\made-up\\folder"));
     }
     assert!(!holds(b"", "anything"));
+}
+
+/// A path is found whichever way each of its slashes is written, there and here.
+#[test]
+fn the_search_finds_a_path_with_either_slash() {
+    let wide: Vec<u8> = r"X:/made-up\folder"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let texts = [
+        &br"..X:\made-up\folder\part.rs"[..],
+        b"..X:/made-up/folder/part.rs",
+        br"..X:/made-up\folder/part.rs",
+        br"..X:\\made-up\\folder\\part.rs",
+        &wide,
+    ];
+    for bytes in texts {
+        for path in [
+            r"X:\made-up\folder",
+            "X:/made-up/folder",
+            r"\\?\X:\made-up/folder",
+        ] {
+            assert!(holds_path(bytes, path), "{path}");
+        }
+        assert!(!holds_path(bytes, r"X:\made-up\folders"));
+    }
 }
 
 #[test]
@@ -424,15 +462,10 @@ fn it_holds_no_path_of_the_building_pc() {
     assert!(paths.len() >= 2, "{paths:?}");
 
     for path in paths {
-        let path = path.trim_start_matches(r"\\?\");
-        for written in [
-            path.to_string(),
-            path.replace('\\', "/"),
-            path.replace('/', "\\"),
-            path.replace('\\', "\\\\"),
-        ] {
-            assert!(!file.holds(&written), "the file holds a path of this PC");
-        }
+        assert!(
+            !holds_path(&file.bytes, &path),
+            "the file holds a path of this PC"
+        );
     }
 }
 
@@ -493,8 +526,7 @@ fn a_release_build_leaves_paths_out() {
          count\n}\n",
     )
     .expect("the made-up part");
-    let path = folder.to_string_lossy().into_owned();
-    let path = path.trim_start_matches(r"\\?\");
+    let path = folder.to_string_lossy();
 
     let kept_out = made_up_program(&folder, true);
     let switched_off = made_up_program(&folder, false);
@@ -505,14 +537,14 @@ fn a_release_build_leaves_paths_out() {
         assert!(holds(program, "part.rs"));
     }
     assert!(
-        holds(&switched_off, path),
+        holds_path(&switched_off, &path),
         "the made-up program shows nothing"
     );
     assert!(
-        !holds(&kept_out, path),
+        !holds_path(&kept_out, &path),
         "the setting does not keep paths out"
     );
-    assert!(!holds(&kept_out, &workspace().to_string_lossy()));
+    assert!(!holds_path(&kept_out, &workspace().to_string_lossy()));
 
     let _ = fs::remove_dir_all(&folder);
 }
