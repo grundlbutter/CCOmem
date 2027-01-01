@@ -186,8 +186,10 @@ the build scripts of the dependencies. The second takes the two files, compares 
 is not public. A person looks at it, and publishes it by hand or deletes it. The two files also stay with the
 run for one day, and there anybody who is signed in to GitHub may be able to fetch them.
 
-**Nobody has run these two workflows on GitHub yet.** The machines there may run programs with administrator
-rights, and some tests start programs that refuse to run with them, so the first run may fail for that reason.
+**Nobody has run the workflow for a release yet.** The other one, `.github/workflows/ci.yml`, runs the checks
+of section 2 for every change. GitHub's machines run them with administrator rights, and some tests check less
+there: what they want to see happens only without such rights. So a good run on GitHub does not replace one on
+your own PC.
 
 ### 4.3 Development builds, and what a hash says
 

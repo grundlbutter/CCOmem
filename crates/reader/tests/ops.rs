@@ -12,7 +12,7 @@ use ccomem_reader::request::parse;
 use ccomem_reader::store::{Sid, Store};
 use ccomem_reader::world::{BookSource, NoBooks, World};
 use ccomem_reader::{Answer, Handler};
-use ccomem_win_read::{Caller, Owner, StopFlag};
+use ccomem_win_read::{is_elevated, Caller, Owner, StopFlag};
 use game::driver::{Protect, StandIn};
 use game::{character, game, open, owner, Folder, MadeUp, SOMEBODY_ELSE};
 use std::sync::Arc;
@@ -124,6 +124,8 @@ fn the_answers_are_these_texts() {
     let mut bench = bench();
     let (pid, rev) = (bench.game.pid(), bench.rev());
     let version = env!("CARGO_PKG_VERSION");
+    // The stand-in game has the rights of this test. On some machines both are administrator.
+    let elevated = u8::from(is_elevated().unwrap());
     assert_eq!(
         bench.data("info"),
         format!(
@@ -131,7 +133,7 @@ fn the_answers_are_these_texts() {
              \"builds\": {{\"serial\": 0}}, \"raw\": false, \"rev\": {rev}, \
              \"game_clients\": {{\"seen\": 1, \"read\": 0, \"no_character\": 0, \
              \"unknown_build\": 0, \"unreadable\": 0, \"stopped\": 0, \"refused\": 0, \
-             \"elevated\": 0, \"own_message\": []}}}}"
+             \"elevated\": {elevated}, \"own_message\": []}}}}"
         )
     );
     assert_eq!(
