@@ -23,7 +23,8 @@ and with no other.
   for Windows comes in two kinds. The `msvc` kind needs the linker and the libraries of Microsoft's Visual
   Studio, which you would have to install as well. (A linker puts the compiled pieces together into one
   program file.) The `gnu` kind brings a linker of its own. This project names the `gnu` kind because it
-  builds without Visual Studio: rustup is all that you install.
+  builds without Visual Studio: rustup is all that you install. If your PC has another MinGW, a set of build
+  tools with a linker of the same name, it is not used: `.cargo/config.toml` sees to that.
 - **A connection to the internet for the first build.** Cargo fetches the dependencies (section 5) once and
   keeps them on your PC.
 

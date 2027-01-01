@@ -4,3 +4,8 @@
 # folder of this repository, and not cargo's own folder with the crates it fetched.
 [profile.release]
 trim-paths = "all"
+
+# The programs are linked with what the Rust toolchain brings. Without this, Rust takes another
+# MinGW when the PC has one in its search path, and the programs then need other libraries.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]
