@@ -20,6 +20,20 @@ jobs:
       - run: rustup toolchain install $env:TOOLCHAIN --profile minimal --component rustfmt,clippy
       - run: cargo "+$env:TOOLCHAIN" fmt --all -- --check
       - run: cargo "+$env:TOOLCHAIN" clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo "+$env:TOOLCHAIN" test --workspace --locked
+      # Every test runs, also after one has failed. What the failed ones said goes into the notes of
+      # the run: everybody can read those, and the log only with an account on GitHub.
+      - name: The tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo "+$env:TOOLCHAIN" test --workspace --locked --no-fail-fast 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable said
+          $status = $LASTEXITCODE
+          $failed = [regex]::Matches(($said -join "`n"), '(?m)^(---- .+ stdout ----\n(?s:.+?)(?=\n\n(----|failures:))|error: .+$)')
+          if ($failed.Count -gt 0) {
+            $note = ($failed | ForEach-Object { $_.Value }) -join "`n`n"
+            $note = $note.Substring(0, [Math]::Min($note.Length, 30000))
+            $note = $note.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Host "::error title=These tests failed::$note"
+          }
+          exit $status
       # The checks are done. This shows that what a release holds can still be built.
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1 -SkipChecks

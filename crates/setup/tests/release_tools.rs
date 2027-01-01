@@ -83,15 +83,18 @@ fn no_cargo_call_leaves_the_toolchain_out() {
     }
 }
 
-/// CI runs the three checks in the same words as the script, and then the script.
+/// CI runs the three checks in the same words as the script, and then the script. The tests have
+/// one word more there: they all run, also after one has failed. Then the run fails all the same.
 #[test]
 fn ci_runs_what_the_script_runs() {
     let (ci, script) = (text(CI), text(SCRIPT));
     let of_ci: Vec<String> = lines(&ci)
         .into_iter()
-        .filter_map(|line| line.strip_prefix(r#"- run: cargo "+$env:TOOLCHAIN" "#))
-        .map(str::to_owned)
+        .filter_map(|line| line.split_once(r#"cargo "+$env:TOOLCHAIN" "#))
+        .map(|(_, words)| words.split_once(" 2>&1").map_or(words, |(words, _)| words))
+        .map(|words| words.replace(" --no-fail-fast", ""))
         .collect();
+    assert!(ci.contains("$status = $LASTEXITCODE") && ci.contains("exit $status"));
     let checks: Vec<String> = lines(&script)
         .into_iter()
         .filter_map(|line| line.strip_prefix("Invoke-Cargo @("))
