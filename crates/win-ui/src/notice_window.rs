@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WA_INACTIVE,
     WM_ACTIVATE, WM_CLOSE, WM_DPICHANGED, WM_NCCREATE, WM_SETFOCUS, WM_SETTINGCHANGE,
     WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU,
+    WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU,
 };
 
 use crate::face::{scale_at, Fonts, Scale, Size, MESSAGE_TEXT};
@@ -33,11 +33,12 @@ use crate::top::{
     bar_width, dpi_of, focus_in, frame, give_focus, in_the_middle, key_of, pass_on, screen_of,
     what_key_does, Came, Key,
 };
+use crate::tray::Icons;
 use crate::version6::Version6;
 use crate::UiError;
 
 const STYLE: u32 = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-const MORE: u32 = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+const MORE: u32 = WS_EX_CONTROLPARENT;
 
 /// The high half of the answer to `DM_GETDEFID`: there is a button that Enter presses.
 const HAS_MAIN_BUTTON: isize = 0x534b;
@@ -67,6 +68,7 @@ struct Body {
     page: Sheet,
     below: Sheet,
     places: Places,
+    icons: Icons,
 }
 
 /// The window, as long as it is there.
@@ -193,10 +195,16 @@ impl NoticeWindow {
                 below: Vec::new(),
                 below_tall: 0,
             },
+            icons: Icons::default(),
         };
         body.stand(window, &fonts, scale, work, None);
         *notice.inner.body.borrow_mut() = Some(body);
         Ok(notice)
+    }
+
+    /// The window itself.
+    pub(crate) fn window(&self) -> HWND {
+        self.window
     }
 
     /// Gives the keyboard to the button that Enter presses.
@@ -231,7 +239,7 @@ impl NoticeWindow {
     }
 
     /// Does what one message asks for.
-    fn take(&self, message: &MSG) {
+    pub(crate) fn take(&self, message: &MSG) {
         let before = focus_in(self.window);
         match key_of(self.window, message) {
             Some(came) if self.key(came) => {}
@@ -330,6 +338,7 @@ impl Body {
         };
         let measure = |text: &str, face, width| fonts.measure(text, face, width);
         let bar = bar_width(scale.dpi);
+        self.icons = Icons::of(window, scale.dpi);
         self.places = places(&self.layout, &measure, scale, room, bar);
         let Size { w, h } = self.places.size;
         let mut place = in_the_middle(

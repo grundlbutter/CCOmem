@@ -144,13 +144,13 @@ pub(crate) struct Came {
 /// down presses nothing: the first press belonged to the window before.
 pub(crate) fn what_key_does(came: Came, focus: Option<&Placed>, main: Option<u16>) -> Key {
     let kind = focus.map(|one| one.kind);
-    let long = kind == Some(Kind::Long);
+    let long = matches!(kind, Some(Kind::Long { .. }));
     let typing = long || matches!(kind, Some(Kind::Field { .. }));
     match came.key {
         VK_RETURN | VK_ESCAPE if came.again => Key::Nothing,
         VK_RETURN => match (kind, focus, main) {
-            (Some(Kind::Button { .. }), Some(button), _) => Key::Press(button.id),
-            (Some(Kind::Long), ..) => Key::Nothing,
+            (Some(Kind::Button { .. } | Kind::Link), Some(button), _) => Key::Press(button.id),
+            (Some(Kind::Long { .. }), ..) => Key::Nothing,
             (_, _, Some(main)) => Key::Press(main),
             _ => Key::Nothing,
         },
@@ -255,12 +255,18 @@ mod tests {
                 h: 1,
             },
             enabled: true,
-            guarded: false,
+            guards: None,
             follows: false,
+            table: None,
         }
     }
 
     const BUTTON: Kind = Kind::Button { main: false };
+    const FIELD: Kind = Kind::Field {
+        secret: false,
+        fixed: false,
+        most: 9,
+    };
 
     #[test]
     fn enter_presses_the_button_it_is_at_or_the_main_one() {
@@ -268,11 +274,15 @@ mod tests {
 
         assert_eq!(enter(None, Some(2)), Key::Press(2));
         assert_eq!(enter(Some(&at(BUTTON, 7)), Some(2)), Key::Press(7));
-        for kind in [Kind::Tick { on: false }, Kind::Field { secret: true }] {
+        assert_eq!(enter(Some(&at(Kind::Link, 7)), Some(2)), Key::Press(7));
+        for kind in [Kind::Tick { on: false }, FIELD, Kind::Table] {
             assert_eq!(enter(Some(&at(kind, 7)), Some(2)), Key::Press(2));
             assert_eq!(enter(Some(&at(kind, 7)), None), Key::Nothing);
         }
-        assert_eq!(enter(Some(&at(Kind::Long, 7)), Some(2)), Key::Nothing);
+        assert_eq!(
+            enter(Some(&at(Kind::Long { tab: 0 }, 7)), Some(2)),
+            Key::Nothing
+        );
         assert_eq!(enter(None, None), Key::Nothing);
     }
 
@@ -297,7 +307,7 @@ mod tests {
     #[test]
     fn the_keys_that_scroll() {
         let button = at(BUTTON, 7);
-        let long = at(Kind::Long, 8);
+        let long = at(Kind::Long { tab: 0 }, 8);
         let to = |key, focus| what_key_does(came(key), Some(focus), None);
 
         assert_eq!(to(VK_NEXT, &button), Key::Page { down: true });
@@ -310,7 +320,7 @@ mod tests {
                 ..came(key)
             };
             assert_eq!(what_key_does(held, None, None), Key::End { last });
-            let field = at(Kind::Field { secret: false }, 9);
+            let field = at(FIELD, 9);
             assert_eq!(what_key_does(held, Some(&field), None), Key::Windows);
             assert_eq!(what_key_does(came(key), None, None), Key::Windows);
         }

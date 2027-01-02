@@ -59,6 +59,8 @@ pub(crate) enum Face {
     Body,
     /// An ordinary text in bold.
     Bold,
+    /// A long text in letters of one width.
+    Mono,
     /// The one large line of a window or a page.
     Headline,
     /// The short code that a person compares.
@@ -70,9 +72,10 @@ pub(crate) enum Face {
 }
 
 /// Every kind, in the order in which [`Fonts`] keeps them.
-pub(crate) const FACES: [Face; 6] = [
+pub(crate) const FACES: [Face; 7] = [
     Face::Body,
     Face::Bold,
+    Face::Mono,
     Face::Headline,
     Face::Code,
     Face::Sign,
@@ -84,6 +87,7 @@ impl Face {
     fn size(self, body: i32) -> i32 {
         match self {
             Face::Body | Face::Bold => body,
+            Face::Mono => body * 13 / 14,
             Face::Headline => body * 3 / 2,
             Face::Code | Face::LargeSign => body * 2,
             Face::Sign => body * 8 / 7,
@@ -256,6 +260,10 @@ fn letters(message: &LOGFONTW, face: Face, size: i32) -> LOGFONTW {
             } else {
                 letters.lfWeight = 700;
             }
+        }
+        Face::Mono => {
+            letters.lfPitchAndFamily = FIXED_PITCH as _;
+            name(&mut letters, "Consolas");
         }
         Face::Code => {
             letters.lfWeight = 700;

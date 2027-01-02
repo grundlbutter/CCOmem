@@ -80,9 +80,41 @@ pub(crate) enum Kind {
     Field {
         /// What is typed shows only as dots.
         secret: bool,
+        /// It cannot be changed, only marked and copied.
+        fixed: bool,
+        /// The most characters that it takes.
+        most: u16,
     },
     /// A long text that scrolls by itself and from which a person can copy.
-    Long,
+    Long {
+        /// Where the text after a tab begins, in pixels. 0 is a text without tabs.
+        tab: i32,
+    },
+    /// Words that can be clicked.
+    Link,
+    /// Rows with a box in front of each: see [`Placed::table`].
+    Table,
+}
+
+/// A row of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableRow {
+    /// What tells it from the other rows.
+    pub(crate) about: u64,
+    /// Its box is ticked.
+    pub(crate) ticked: bool,
+    /// Its texts, after the column with the box.
+    pub(crate) cells: Vec<String>,
+}
+
+/// What stands in a [`Kind::Table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Table {
+    /// The head of each column and its width. The first is the one with the boxes.
+    pub(crate) heads: Vec<(String, i32)>,
+    pub(crate) rows: Vec<TableRow>,
+    /// How high a row is.
+    pub(crate) row_tall: i32,
 }
 
 /// One control and where it stands.
@@ -98,10 +130,13 @@ pub(crate) struct Placed {
     pub(crate) place: Place,
     /// A person can use it.
     pub(crate) enabled: bool,
-    /// It takes no click and no key in its first second.
-    pub(crate) guarded: bool,
+    /// What the button says yes to. It takes no click and no key in the first second in which
+    /// the question stands there.
+    pub(crate) guards: Option<String>,
     /// The arrow keys go on to it from the control before it.
     pub(crate) follows: bool,
+    /// The rows of a [`Kind::Table`].
+    pub(crate) table: Option<Table>,
 }
 
 /// Distances in units, which are pixels at a scaling of 100 percent.
@@ -201,8 +236,9 @@ impl<'a> Placer<'a> {
             ground: self.ground,
             place,
             enabled: true,
-            guarded: false,
+            guards: None,
             follows: false,
+            table: None,
         });
     }
 }
@@ -236,7 +272,18 @@ pub(crate) fn scrolled(top: i32, room: i32, tall: i32, what: Scroll) -> i32 {
 /// the same text, and what is left over goes in order with what is left over.
 pub(crate) fn kept(old: &[Placed], new: &[Placed]) -> Vec<Option<usize>> {
     let same_kind = |a: &Placed, b: &Placed| match (a.kind, b.kind) {
-        (Kind::Field { secret: a }, Kind::Field { secret: b }) => a == b,
+        (
+            Kind::Field {
+                secret: a,
+                fixed: c,
+                ..
+            },
+            Kind::Field {
+                secret: b,
+                fixed: d,
+                ..
+            },
+        ) => (a, c) == (b, d),
         (a, b) => std::mem::discriminant(&a) == std::mem::discriminant(&b),
     };
     let mut kept = vec![None; new.len()];
@@ -336,7 +383,7 @@ pub(crate) mod testkit {
     pub(crate) fn measure(scale: Scale) -> impl Fn(&str, Face, i32) -> Size {
         move |text, face, width| {
             let high = match face {
-                Face::Body | Face::Bold | Face::Sign => 18,
+                Face::Body | Face::Bold | Face::Mono | Face::Sign => 18,
                 Face::Headline => 27,
                 Face::Code | Face::LargeSign => 36,
             };
@@ -390,8 +437,9 @@ mod tests {
                 h: 1,
             },
             enabled: true,
-            guarded: false,
+            guards: None,
             follows: false,
+            table: None,
         }
     }
 
@@ -434,7 +482,11 @@ mod tests {
     #[test]
     fn a_control_goes_on_by_its_number() {
         let button = Kind::Button { main: false };
-        let field = |secret| Kind::Field { secret };
+        let field = |secret| Kind::Field {
+            secret,
+            fixed: false,
+            most: 9,
+        };
         let old = [used(button, 1), used(field(false), 2), used(field(true), 3)];
         let new = [
             used(field(true), 3),

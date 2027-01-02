@@ -125,6 +125,16 @@ impl Paint {
         Paint { system, brushes }
     }
 
+    /// Whether the other one has the same colours.
+    pub(crate) fn same(&self, other: &Paint) -> bool {
+        self.system == other.system
+    }
+
+    /// Whether a contrast theme is on.
+    pub(crate) fn contrast(&self) -> bool {
+        self.system.contrast
+    }
+
     pub(crate) fn ink(&self, ink: Ink) -> COLORREF {
         self.system.ink(ink)
     }

@@ -12,11 +12,16 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{FillRect, InvalidateRect, SetBkColor, SetTextColor, HDC};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    FillRect, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, SelectObject, SetBkColor,
+    SetTextColor, HDC, HGDIOBJ,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_SETLIMITTEXT,
+    SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINESCROLL,
+    EM_SETLIMITTEXT, EM_SETSEL, EM_SETTABSTOPS, LVN_ITEMCHANGED, LVS_NOSORTHEADER, LVS_REPORT,
+    LVS_SINGLESEL, LWS_NOPREFIX, NMHDR, NMLISTVIEW, NM_CLICK, NM_RETURN,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -29,18 +34,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO,
     SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN, WM_COMMAND, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NCCREATE, WM_SETFONT,
-    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
-    WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETFONT, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NOTIFY, WM_SETFONT, WM_SETREDRAW, WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use crate::face::Fonts;
 use crate::layout::wide;
 use crate::paint::Paint;
 use crate::place::{kept, scrolled, Ground, Ink, Kind, Placed, Scroll};
-
-/// The most characters that a field takes.
-const LONGEST_TYPED: usize = 4096;
+use crate::table::{self, Told};
 
 /// How long a guarded button takes nothing, in milliseconds.
 pub(crate) const GUARD: u64 = 1000;
@@ -52,6 +56,15 @@ pub(crate) enum Done {
     Pressed(u16),
     /// They changed the text of the field with this number.
     Typed(u16),
+    /// They changed the box of a row in the table with this number.
+    Row {
+        /// The number of the table.
+        id: u16,
+        /// What tells the row from the others.
+        about: u64,
+        /// Whether it is ticked now.
+        on: bool,
+    },
 }
 
 /// What people did, in order, until the window gets to it.
@@ -89,8 +102,11 @@ pub(crate) struct Sheet {
     inner: Rc<Inner>,
     controls: Vec<Control>,
     fonts: Rc<Fonts>,
-    /// The control that had the keyboard when it stopped taking any. It gets it back.
-    lost: Option<u16>,
+    /// The control that had the keyboard when it stopped taking any, and the one that got it
+    /// instead.
+    lost: Option<(u16, Option<u16>)>,
+    /// The next page is another one, so each control on it is made anew.
+    turned: bool,
 }
 
 /// This program, as Windows asks for it when a window is made.
@@ -164,6 +180,7 @@ impl Sheet {
             controls: Vec::new(),
             fonts,
             lost: None,
+            turned: false,
         };
         if window.is_null() {
             return None;
@@ -207,9 +224,20 @@ impl Sheet {
 
     /// Takes new colours and draws everything with them.
     pub(crate) fn set_paint(&self, paint: Rc<Paint>) {
+        for one in &self.controls {
+            if one.placed.kind == Kind::Table {
+                table::dress(one.window, &paint, one.placed.ground);
+            }
+        }
         let before = self.inner.paint.replace(paint);
         self.draw_all();
         drop(before);
+    }
+
+    /// Whether a control scrolls by itself under the mouse.
+    pub(crate) fn scrolls_itself(&self, window: HWND) -> bool {
+        self.placed_of(window)
+            .is_some_and(|one| matches!(one.kind, Kind::Long { .. }))
     }
 
     fn draw_all(&self) {
@@ -229,11 +257,21 @@ impl Sheet {
     ///
     /// A box stands as the data says. The text of a field is set only when the data says
     /// another one than before, so what a person typed stays.
-    pub(crate) fn show(&mut self, new: Vec<Placed>, tall: i32, now: u64) {
+    ///
+    /// It gives `false` when the control with the keyboard is gone and no other one here takes
+    /// it.
+    pub(crate) fn show(&mut self, new: Vec<Placed>, tall: i32, now: u64) -> bool {
         self.inner.quiet.set(true);
         let focused = self.focused();
         let old: Vec<Placed> = self.controls.iter().map(|one| one.placed.clone()).collect();
-        let kept = kept(&old, &new);
+        let mut kept = kept(&old, &new);
+        if std::mem::take(&mut self.turned) {
+            for (from, one) in kept.iter_mut().zip(&new) {
+                if one.kind != Kind::Text {
+                    *from = None;
+                }
+            }
+        }
         let mut before: Vec<Option<Control>> = self.controls.drain(..).map(Some).collect();
         let top = self.inner.top.get();
         let mut controls = Vec::with_capacity(new.len());
@@ -257,8 +295,9 @@ impl Sheet {
             self.scroll(Scroll::By(0));
             self.show_bar();
         }
-        self.keep_focus(focused);
+        let kept = self.keep_focus(focused);
         self.inner.quiet.set(false);
+        kept
     }
 
     /// Makes a control.
@@ -273,15 +312,22 @@ impl Sheet {
                 (BS_AUTOCHECKBOX | BS_MULTILINE | BS_TOP) as u32 | WS_TABSTOP,
                 0,
             ),
-            Kind::Field { secret } => (
-                w!("Edit"),
-                (ES_AUTOHSCROLL | if secret { ES_PASSWORD } else { 0 }) as u32 | WS_TABSTOP,
-                WS_EX_CLIENTEDGE,
-            ),
-            Kind::Long => (
+            Kind::Field { secret, fixed, .. } => {
+                let secret = if secret { ES_PASSWORD } else { 0 };
+                let fixed = if fixed { ES_READONLY } else { 0 };
+                let style = (ES_AUTOHSCROLL | secret | fixed) as u32 | WS_TABSTOP;
+                (w!("Edit"), style, WS_EX_CLIENTEDGE)
+            }
+            Kind::Long { .. } => (
                 w!("Edit"),
                 (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | WS_TABSTOP,
                 WS_EX_CLIENTEDGE,
+            ),
+            Kind::Link => (w!("SysLink"), LWS_NOPREFIX | WS_TABSTOP, 0),
+            Kind::Table => (
+                w!("SysListView32"),
+                LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_TABSTOP,
+                0,
             ),
         };
         let group = if placed.follows { 0 } else { WS_GROUP };
@@ -313,15 +359,22 @@ impl Sheet {
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, colours_of(&placed));
             match placed.kind {
-                Kind::Field { .. } => {
-                    SendMessageW(window, EM_SETLIMITTEXT, LONGEST_TYPED, 0);
+                Kind::Field { most, .. } => {
+                    SendMessageW(window, EM_SETLIMITTEXT, usize::from(most), 0);
                 }
                 Kind::Tick { on } => set_tick(window, on),
                 _ => {}
             }
         }
         send_font(window, &self.fonts, &placed);
-        let guarded_until = placed.guarded.then_some(now.saturating_add(GUARD));
+        if placed.kind == Kind::Table {
+            table::begin(window, true);
+            table::dress(window, &self.inner.paint.borrow(), placed.ground);
+        }
+        if let Some(rows) = &placed.table {
+            table::fill(window, None, rows);
+        }
+        let guarded_until = placed.guards.as_ref().map(|_| now.saturating_add(GUARD));
         set_enabled(window, placed.enabled && guarded_until.is_none());
         Some(Control {
             placed,
@@ -340,8 +393,15 @@ impl Sheet {
         // SAFETY: the control is this value's own, and the text ends with a zero and lives
         // until the call returns. The messages carry no pointer.
         unsafe {
-            if old.text != new.text {
-                SetWindowTextW(window, shown(&new).as_ptr());
+            // What a person types into belongs to them once it is there.
+            let theirs = matches!(new.kind, Kind::Field { fixed: false, .. });
+            if old.text != new.text && !theirs {
+                match new.kind {
+                    Kind::Long { .. } => set_long(window, &old, &new),
+                    _ => {
+                        SetWindowTextW(window, shown(&new).as_ptr());
+                    }
+                }
             }
             if old.place != new.place {
                 let place = new.place;
@@ -358,18 +418,25 @@ impl Sheet {
                 Kind::Button { main } if old.kind != new.kind => {
                     SendMessageW(window, BM_SETSTYLE, push_style(main) as usize, 1);
                 }
+                Kind::Field { most, .. } if old.kind != new.kind => {
+                    SendMessageW(window, EM_SETLIMITTEXT, usize::from(most), 0);
+                }
+                Kind::Long { tab } if old.kind != new.kind => set_tab(window, tab),
                 _ => {}
             }
+        }
+        if let Some(rows) = &new.table {
+            table::fill(window, old.table.as_ref(), rows);
         }
         if old.face != new.face {
             send_font(window, &self.fonts, &new);
         }
         // A question under which the button moved or that asks something else begins anew.
-        let moved = old.place != new.place || old.text != new.text || !old.guarded;
-        guarded_until = match (new.guarded, guarded_until) {
-            (false, _) => None,
-            (true, _) if moved => Some(now.saturating_add(GUARD)),
-            (true, until) => until,
+        let moved = old.place != new.place || old.text != new.text || old.guards != new.guards;
+        guarded_until = match (&new.guards, guarded_until) {
+            (None, _) => None,
+            (Some(_), _) if moved => Some(now.saturating_add(GUARD)),
+            (Some(_), until) => until,
         };
         let usable = new.enabled && guarded_until.is_none();
         if usable != (old.enabled && control.guarded_until.is_none()) {
@@ -414,27 +481,34 @@ impl Sheet {
 
     /// Gives the keyboard on when the control that had it is gone or takes none any more, so
     /// that a person without a mouse is not left standing. When it takes the keyboard again
-    /// and the person did nothing else meanwhile, it gets it back.
-    fn keep_focus(&mut self, before: Option<u16>) {
-        let usable = |id: u16| {
-            self.controls
-                .iter()
-                .any(|one| one.placed.id == id && takes(one))
-        };
+    /// and the person did not go anywhere else meanwhile, it gets it back.
+    fn keep_focus(&mut self, before: Option<u16>) -> bool {
+        let usable = |id: u16| self.control(id).is_some_and(takes);
         match (before, self.lost) {
-            (Some(id), _) if usable(id) => self.lost = None,
-            (Some(id), _) => {
-                self.lost = Some(id);
-                self.focus_first();
-            }
-            (None, _) => {}
-        }
-        if let (Some(lost), Some(now)) = (self.lost, self.focused()) {
-            if lost != now && usable(lost) {
+            (Some(now), Some((lost, instead))) if instead == Some(now) && usable(lost) => {
                 self.lost = None;
                 self.focus(lost);
             }
+            (Some(now), lost) if usable(now) => {
+                self.lost = lost.filter(|(_, instead)| *instead == Some(now));
+            }
+            (Some(now), _) => {
+                let found = self.focus_first();
+                let instead = self.focused();
+                self.lost = Some((now, instead));
+                return found;
+            }
+            (None, _) => {}
         }
+        true
+    }
+
+    /// Makes ready for another page: it begins at its top, and it has no control of the one
+    /// before, even where two have the same number.
+    pub(crate) fn turn(&mut self) {
+        self.lost = None;
+        self.turned = true;
+        self.scroll(Scroll::To(0));
     }
 
     /// Gives the keyboard to the first control that takes it.
@@ -512,7 +586,7 @@ impl Sheet {
     /// Empties every field for a secret.
     pub(crate) fn forget_secrets(&self) {
         for one in &self.controls {
-            if one.placed.kind == (Kind::Field { secret: true }) {
+            if matches!(one.placed.kind, Kind::Field { secret: true, .. }) {
                 self.put(one.placed.id, "");
             }
         }
@@ -531,17 +605,26 @@ impl Sheet {
                 None => {}
             }
         }
+        let focused = self.focused();
+        self.keep_focus(focused);
         waiting
+    }
+
+    /// Whether a guarded button still takes nothing.
+    pub(crate) fn guarding(&self) -> bool {
+        self.controls.iter().any(|one| one.guarded_until.is_some())
     }
 
     /// Lets the time of every guarded button begin anew, because the window was just shown.
     pub(crate) fn begin_guards(&mut self, now: u64) {
+        let focused = self.focused();
         for control in &mut self.controls {
-            if control.placed.guarded {
+            if control.placed.guards.is_some() {
                 control.guarded_until = Some(now.saturating_add(GUARD));
                 set_enabled(control.window, false);
             }
         }
+        self.keep_focus(focused);
     }
 
     /// Scrolls the page.
@@ -618,8 +701,86 @@ fn push_style(main: bool) -> u32 {
 fn shown(placed: &Placed) -> Vec<u16> {
     match placed.kind {
         Kind::Button { .. } | Kind::Tick { .. } => wide(&placed.text.replace('&', "&&")),
-        Kind::Long => wide(&placed.text.replace("\r\n", "\n").replace('\n', "\r\n")),
-        Kind::Text | Kind::Field { .. } => wide(&placed.text),
+        Kind::Long { .. } => wide(&long(&placed.text)),
+        Kind::Text | Kind::Field { .. } | Kind::Table => wide(&placed.text),
+        // The control finds its links by marks between these two signs, so words have none.
+        Kind::Link => wide(&format!("<a>{}</a>", placed.text.replace(['<', '>'], ""))),
+    }
+}
+
+/// A long text with the ends of lines that Windows wants in a field.
+fn long(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Shows a new long text, and keeps what a person marked and the line that they read at the
+/// same words, when new lines only came above them.
+fn set_long(window: HWND, old: &Placed, new: &Placed) {
+    let (before, after) = (long(&old.text), long(&new.text));
+    let (lines, units) = added_above(&before, &after);
+    let (mut from, mut to) = (0u32, 0u32);
+    // SAFETY: the control is a field of Windows. With the first message it writes two numbers,
+    // the text ends with a zero, and everything lives until the calls return.
+    unsafe {
+        let (from_at, to_at) = (&raw mut from, &raw mut to);
+        SendMessageW(window, EM_GETSEL, from_at.addr(), to_at.addr() as isize);
+        let first = SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+        SendMessageW(window, WM_SETREDRAW, 0, 0);
+        SetWindowTextW(window, wide(&after).as_ptr());
+        // Who did not mark anything and reads the top goes on seeing the newest.
+        if (from, to, first) != (0, 0, 0) {
+            let moved = |at: u32| (at + units) as usize;
+            SendMessageW(window, EM_SETSEL, moved(from), moved(to) as isize);
+        }
+        if first > 0 {
+            let now = SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+            SendMessageW(window, EM_LINESCROLL, 0, first + lines as isize - now);
+        }
+        SendMessageW(window, WM_SETREDRAW, 1, 0);
+        InvalidateRect(window, null(), 1);
+    }
+}
+
+/// How many lines, and how many units of UTF-16, came above the old text. Lines that fell off
+/// at its end do not matter.
+fn added_above(old: &str, new: &str) -> (usize, u32) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let goes_on = |more: usize| {
+        let rest = new.get(more..).unwrap_or_default();
+        !rest.is_empty() && rest.iter().zip(&old).all(|(new, old)| new == old)
+    };
+    match (0..new.len()).find(|more| goes_on(*more)) {
+        Some(more) => {
+            let above = new.iter().take(more);
+            let units = above.map(|line| line.encode_utf16().count() as u32 + 2);
+            (more, units.sum())
+        }
+        None => (0, 0),
+    }
+}
+
+/// Lets the text after a tab begin at this pixel.
+fn set_tab(window: HWND, tab: i32) {
+    if tab <= 0 {
+        return;
+    }
+    // The control counts in quarters of the middle width of its letters.
+    // SAFETY: the picture of the control is borrowed and given back with the letters it had,
+    // and each call writes into one value of its kind or reads one number.
+    unsafe {
+        let picture = GetDC(window);
+        let font = SendMessageW(window, WM_GETFONT, 0, 0) as HGDIOBJ;
+        let before = SelectObject(picture, font);
+        let alphabet = wide("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+        let mut size = SIZE::default();
+        GetTextExtentPoint32W(picture, alphabet.as_ptr(), 52, &mut size);
+        SelectObject(picture, before);
+        ReleaseDC(window, picture);
+        let middle = ((size.cx / 26 + 1) / 2).max(1);
+        let stop = tab * 4 / middle;
+        SendMessageW(window, EM_SETTABSTOPS, 1, (&raw const stop).addr() as isize);
+        InvalidateRect(window, null(), 1);
     }
 }
 
@@ -665,6 +826,9 @@ fn send_font(window: HWND, fonts: &Fonts, placed: &Placed) {
     // SAFETY: the letters live as long as `fonts`, which the part keeps for as long as its
     // controls. A control only borrows them.
     unsafe { SendMessageW(window, WM_SETFONT, fonts.get(placed.face).addr(), 1) };
+    if let Kind::Long { tab } = placed.kind {
+        set_tab(window, tab);
+    }
 }
 
 fn set_enabled(window: HWND, enabled: bool) {
@@ -696,8 +860,10 @@ pub(crate) fn text_of(window: HWND) -> String {
         let length = usize::try_from(GetWindowTextLengthW(window)).unwrap_or(0);
         let mut text = vec![0u16; length + 1];
         let got = GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32);
-        let got = text.get(..usize::try_from(got).unwrap_or(0));
-        let read = String::from_utf16_lossy(got.unwrap_or(&[]));
+        let got = text.get(..usize::try_from(got).unwrap_or(0)).unwrap_or(&[]);
+        // A link counts the zero at the end as well.
+        let got = got.split(|unit| *unit == 0).next().unwrap_or(&[]);
+        let read = String::from_utf16_lossy(got);
         // A secret may have stood there, so nothing of it stays behind in this place.
         text.fill(0);
         read
@@ -806,6 +972,26 @@ unsafe fn heard(
             }
             Some(0)
         }
+        WM_NOTIFY => {
+            // SAFETY: with this message Windows gives a place that begins with a `NMHDR`, and
+            // with `LVN_ITEMCHANGED` all of it is a `NMLISTVIEW`.
+            let done = unsafe {
+                let head = second as *const NMHDR;
+                let id = (*head).idFrom as u16;
+                match (*head).code {
+                    NM_CLICK | NM_RETURN => Some(Done::Pressed(id)),
+                    LVN_ITEMCHANGED => match table::told(&*(second as *const NMLISTVIEW)) {
+                        Some(Told::Ticked { about, on }) => Some(Done::Row { id, about, on }),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            if !inner.quiet.get() {
+                inner.heard.borrow_mut().extend(done);
+            }
+            None
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
             let control = second as HWND;
             let paint = inner.paint.borrow().clone();
@@ -876,4 +1062,24 @@ fn thumb(window: HWND) -> i32 {
 pub(crate) fn next_in_order(window: HWND, from: HWND, back: bool) -> HWND {
     // SAFETY: the call takes two windows and a number.
     unsafe { GetNextDlgTabItem(window, from, i32::from(back)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::added_above;
+
+    /// New rows come above, and old ones fall off at the end.
+    #[test]
+    fn what_came_above_is_counted() {
+        let old = "b\r\nc\r\nd";
+
+        assert_eq!(added_above(old, old), (0, 0));
+        assert_eq!(added_above(old, "new\r\nb\r\nc"), (1, 5));
+        assert_eq!(added_above(old, "x\r\ny\r\nb\r\nc\r\nd"), (2, 6));
+        // Another text begins at its top.
+        assert_eq!(added_above(old, "quite\r\nanother"), (0, 0));
+        assert_eq!(added_above(old, ""), (0, 0));
+        // A row that is there twice does not end the search too early.
+        assert_eq!(added_above("a\r\na\r\nb", "a\r\na\r\na\r\nb"), (1, 3));
+    }
 }

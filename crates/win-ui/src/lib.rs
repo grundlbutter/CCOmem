@@ -122,21 +122,30 @@
 )]
 
 pub mod choices;
-#[cfg(test)]
+mod clipboard;
 mod desk;
 mod dialog;
 mod face;
+pub mod icon_picture;
 mod layout;
+mod main_window;
 pub mod message;
 mod notice_places;
 mod notice_window;
+mod page_places;
+pub mod pages;
 mod paint;
+#[doc(hidden)]
+pub mod pictures;
 mod place;
 mod sheet;
 mod station;
+mod table;
 mod text_size;
 mod top;
+mod tray;
 mod version6;
+mod view;
 
 use std::fmt;
 use std::ptr::null_mut;
@@ -146,7 +155,12 @@ use ccomem_notice::{Answer, Notice, NoticeUi};
 use crate::layout::{answer, layout, Before, Layout, Pressed};
 
 pub use crate::choices::{show_choices, Choices, ChoicesWords, Start};
+pub use crate::main_window::{bring_to_front, run_pages, Front, Wake};
 pub use crate::message::{show_message, DefaultButton, Message, MessageAnswer};
+pub use crate::pages::{
+    Button, ButtonKind, Event, Field, FieldKind, IconState, Id, ListRow, LogRow, Look, Mark,
+    MenuRow, Page, Pages, Panel, Part, Sign, Ui,
+};
 pub use crate::station::can_show_window;
 
 /// Why the window was not shown. None of these is an answer: nobody was asked.
