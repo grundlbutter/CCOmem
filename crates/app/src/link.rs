@@ -79,6 +79,9 @@ pub enum NotLinked {
     NoAnswer,
     /// The browser did not come back signed in to the right account.
     NotSeen,
+    /// The site ended the attempt before the person's yes reached it. Most often the browser came
+    /// back signed in to another account; the site does not say so.
+    EndedThere,
 }
 
 impl fmt::Display for NotLinked {
@@ -128,6 +131,10 @@ impl fmt::Display for NotLinked {
             NotLinked::No => f.write_str("you said no."),
             NotLinked::Cancelled => f.write_str("you cancelled it."),
             NotLinked::NoAnswer => f.write_str("there was no answer to the question."),
+            NotLinked::EndedThere => f.write_str(
+                "the site ended this attempt. Most often the browser is signed in to another \
+                 account than the one that approved it.",
+            ),
         }
     }
 }
@@ -898,6 +905,7 @@ impl Attempt<'_> {
                 Ok((503, _)) => (LATER, NotLinked::Refused(Refusal::TryLater)),
                 Ok((status, answer)) => match refused(status, &answer) {
                     NotLinked::Refused(Refusal::NotSeen) => (SEEN_AGAIN, NotLinked::NotSeen),
+                    NotLinked::Refused(Refusal::UnknownKey) => return Err(NotLinked::EndedThere),
                     other => return Err(other),
                 },
                 Err(error) => {

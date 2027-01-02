@@ -124,7 +124,7 @@ impl Status {
             Status::NoDesktop => (4, "There is no desktop to show a window on."),
             Status::ReaderNotStarted => (
                 5,
-                "CCOmem is installed, but its reader could not be started.",
+                "CCOmem is installed, but its game reader could not be started.",
             ),
             Status::NotToItsEnd => (
                 6,
@@ -132,8 +132,8 @@ impl Status {
             ),
             Status::NotOnSearchPath => (
                 7,
-                "CCOmem's folder could not be added to Windows' search path, so a console \
-                 finds its programs only by their full path, but the rest is installed.",
+                "CCOmem is installed, but its folder could not be added to Windows' search path, \
+                 which matters only to people who type commands.",
             ),
             Status::NoStartEntry => (
                 8,
@@ -158,8 +158,8 @@ impl Status {
                 "The data folder exists already, and it is a link, was not made by an \
                  administrator, or holds something although CCOmem is not installed.",
             ),
-            Status::ServiceNotRegistered => (15, "The service could not be registered."),
-            Status::ServiceNotStopped => (16, "The service could not be stopped."),
+            Status::ServiceNotRegistered => (15, "The game reader could not be set up in Windows."),
+            Status::ServiceNotStopped => (16, "The game reader could not be stopped."),
             Status::NoEntry => (
                 17,
                 "The entry in Windows' list of installed programs could not be written, but \
@@ -298,7 +298,7 @@ mod tests {
         (4, "There is no desktop to show a window on."),
         (
             5,
-            "CCOmem is installed, but its reader could not be started.",
+            "CCOmem is installed, but its game reader could not be started.",
         ),
         (
             6,
@@ -306,8 +306,8 @@ mod tests {
         ),
         (
             7,
-            "CCOmem's folder could not be added to Windows' search path, so a console finds \
-             its programs only by their full path, but the rest is installed.",
+            "CCOmem is installed, but its folder could not be added to Windows' search path, \
+             which matters only to people who type commands.",
         ),
         (
             8,
@@ -332,8 +332,8 @@ mod tests {
             "The data folder exists already, and it is a link, was not made by an \
              administrator, or holds something although CCOmem is not installed.",
         ),
-        (15, "The service could not be registered."),
-        (16, "The service could not be stopped."),
+        (15, "The game reader could not be set up in Windows."),
+        (16, "The game reader could not be stopped."),
         (
             17,
             "The entry in Windows' list of installed programs could not be written, but the \
@@ -450,15 +450,15 @@ mod tests {
         assert_eq!(ended, Status::ServiceNotRegistered);
         assert_eq!(
             ended.sentence(),
-            "The service could not be registered. Windows gave the error number 1053."
+            "The game reader could not be set up in Windows. Windows gave the error number 1053."
         );
         // A reader that ends by itself says why with a number of its own.
         let ended = Ended::after(Status::ReaderNotStarted, 0xF004);
         assert_eq!(ended.code(), 0x2AF0_0405);
         assert_eq!(
             ended.sentence(),
-            "CCOmem is installed, but its reader could not be started. The reader itself gave \
-             the number 4."
+            "CCOmem is installed, but its game reader could not be started. The reader itself \
+             gave the number 4."
         );
         for status in Status::ALL {
             let alone = Ended::from(status);

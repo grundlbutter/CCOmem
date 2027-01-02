@@ -301,7 +301,10 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     };
 
     // An app of an earlier install that runs is ended. Then the part with administrator rights.
-    ports.windows.at_work(say::INSTALLING);
+    ports.windows.at_work(match ports.rights.is_elevated() {
+        true => say::INSTALLING_WITH_RIGHTS,
+        false => say::INSTALLING,
+    });
     let ran = ports.stop_app();
     let answer = ports.with_rights(Step::Install(choice.service()));
     ports.windows.work_is_done();
@@ -411,6 +414,9 @@ fn nothing_came_of_it(
                 Status::DataFolder | Status::ServiceNotRegistered => Some(say::PROGRAMS_ARE_THERE),
                 Status::NotToItsEnd => Some(say::NOT_KNOWN_HOW_FAR),
                 // The earlier install, when there is one, stands as it was.
+                Status::BadFile => Some(say::A_FILE_WAS_TAKEN),
+                Status::ServiceNotStopped => Some(say::RESTART_AND_TRY_AGAIN),
+                Status::ProgramFolder => Some(say::DELETE_THE_FOLDER_FIRST),
                 _ => None,
             });
             (ended.sentence(), ended.status)
@@ -419,10 +425,13 @@ fn nothing_came_of_it(
             said.push(say::TO_INSTALL_ALLOW);
             (say::NOTHING_INSTALLED.to_string(), Status::Cancelled)
         }
-        Err(ElevateError::Failed(number)) => (
-            say::with_windows_error(Status::NotStarted.sentence(), number),
-            Status::NotStarted,
-        ),
+        Err(ElevateError::Failed(number)) => {
+            said.push(say::RESTART_AND_TRY_AGAIN);
+            (
+                say::with_windows_error(Status::NotStarted.sentence(), number),
+                Status::NotStarted,
+            )
+        }
     };
     // Where a program of CCOmem runs, this would contradict the sentence.
     if !runs_again && status != Status::StillRunning {
@@ -499,14 +508,20 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     };
 
     // As the person, while the programs are still there.
+    ports.windows.at_work(match elevated {
+        true => say::REMOVING_WITH_RIGHTS,
+        false => say::REMOVING,
+    });
     let ran = ports.stop_app();
     let unlinked = own_files_too && ends_well(ports.starter, UNLINK_WORD, LONGEST_UNLINK);
     let mut said = Vec::new();
     if own_files_too && !unlinked {
         said.push(say::NOT_UNLINKED);
     }
+    let answer = ports.with_rights(Step::Uninstall);
+    ports.windows.work_is_done();
 
-    let (main, status) = match ports.with_rights(Step::Uninstall) {
+    let (main, status) = match answer {
         Ok(Ended {
             status: status @ (Status::Done | Status::NotAllRemoved | Status::Left(_)),
             ..

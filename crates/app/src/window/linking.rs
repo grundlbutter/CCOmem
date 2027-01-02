@@ -141,7 +141,7 @@ pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<
         Linking::Ended {
             came: Err(why),
             site_knows,
-        } => failed(*why, *site_knows),
+        } => failed(*why, *site_knows, &shown.site),
     })
 }
 
@@ -190,10 +190,16 @@ fn waiting(waiting: &Waiting) -> Vec<Part> {
             left(waiting.seconds),
             waiting.goes_to
         )),
-        hint(vec![plain(
-            "Different code, or an account that is not yours? Click Cancel here. Nothing is \
-             linked then.",
-        )]),
+        hint(vec![plain(match waiting.address {
+            None => {
+                "Different code? Click Cancel here. Not your account? Click Sign out at the top of \
+                 that page, then click Open the page again here, and sign in to your own account."
+            }
+            Some(_) => {
+                "Different code? Click Cancel here. Not your account? Click Sign out at the top of \
+                 that page, then open the address once more, and sign in to your own account."
+            }
+        })]),
         Part::Buttons(vec![
             match waiting.address {
                 None => button(OPEN_AGAIN, "Open the page again"),
@@ -226,13 +232,34 @@ fn waiting(waiting: &Waiting) -> Vec<Part> {
 }
 
 /// Why this PC was not linked, in one sentence for each reason, and what to do now.
-pub fn why_not(why: NotLinked) -> &'static str {
-    match why {
+pub fn why_not(why: NotLinked, site: &str) -> String {
+    let plain = match why {
         NotLinked::NoCode => "Nothing was linked: the 5 minutes ran out.",
         NotLinked::NoAnswer => "Nothing was linked: the last question was not answered in time.",
         NotLinked::NotSeen => {
-            "Nothing was linked: the browser is signed in to another account than the one that \
-             clicked Link."
+            "Nothing was linked: your browser did not come back to the site signed in. Try again. \
+             After you clicked Link, leave that page open, and sign in there if it asks you to."
+        }
+        // The button that helps stands on the site's own page, and no new try names it.
+        NotLinked::EndedThere => {
+            return format!(
+                "Nothing was linked: the site ended this try. Most often the browser is signed in \
+                 to another account than the one that clicked Link. Open {site} there and look at \
+                 the top which account it is. If it is not yours, click Sign out. Then try again."
+            )
+        }
+        NotLinked::No => {
+            return format!(
+                "You said no. Nothing is sent to that account. Was it not yours? Open {site} in \
+                 your browser and click Sign out at the top. Then click Link this PC here, and \
+                 sign in to your own account."
+            )
+        }
+        NotLinked::Cancelled => {
+            return format!(
+                "You cancelled it. Nothing goes to the site from this PC. Was another account \
+                 open in the browser? Open {site} there and click Sign out at the top first."
+            )
         }
         NotLinked::NoSite(_) | NotLinked::Door(_) => {
             "Nothing was linked: the site did not answer. Is this PC online, and is its clock \
@@ -275,12 +302,11 @@ pub fn why_not(why: NotLinked) -> &'static str {
         NotLinked::Already => {
             "Nothing was changed. To link it to another account, unlink it first: page Settings."
         }
-        NotLinked::No => "You said no. Nothing is sent to that account.",
-        NotLinked::Cancelled => "You cancelled it. Nothing goes to the site from this PC.",
-    }
+    };
+    plain.to_owned()
 }
 
-fn failed(why: NotLinked, site_knows: bool) -> Vec<Part> {
+fn failed(why: NotLinked, site_knows: bool, site: &str) -> Vec<Part> {
     // What the person wanted themselves is no failure.
     let wanted = matches!(why, NotLinked::No | NotLinked::Cancelled);
     let (mark, head) = match why {
@@ -300,11 +326,12 @@ fn failed(why: NotLinked, site_knows: bool) -> Vec<Part> {
             text: head.to_owned(),
             button: None,
         },
-        plain(why_not(why)),
+        plain(why_not(why, site)),
     ];
     if !site_knows {
         parts.push(plain(
-            "The site could not be told of that. If My data lists this PC, unlink it there.",
+            "The site could not be told of that. If this PC stands there under My data, Options, \
+             unlink it there.",
         ));
     }
     parts.push(Part::Buttons(buttons));

@@ -171,13 +171,20 @@ fn below(shown: &Shown, own: &Linked) -> [Part; 3] {
 }
 
 /// What stands on a page that can say nothing before the notice is agreed.
-pub fn first_the_notice(head: &str) -> Vec<Part> {
+pub fn first_the_notice(head: &str, shown: &Shown) -> Vec<Part> {
     vec![
         title(head),
-        plain(
-            "First read the notice: it says what happens with your data. CCOmem reads and sends \
-             nothing before you agreed to it.",
-        ),
+        plain(match shown.others_read {
+            // Another program may have it read already.
+            Some(true) => {
+                "First read the notice: it says what happens with your data. CCOmem sends \
+                 nothing before you agreed to it."
+            }
+            Some(false) | None => {
+                "First read the notice: it says what happens with your data. CCOmem reads and \
+                 sends nothing before you agreed to it."
+            }
+        }),
         Part::Buttons(vec![button(READ_NOTICE, "Read the notice")]),
     ]
 }

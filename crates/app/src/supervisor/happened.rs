@@ -51,8 +51,8 @@ impl Happened {
     pub(super) fn compare(&mut self, before: &Shown, after: &Shown, met: &[u64]) {
         if let (Some(before), Some(now)) = (before.others_read, after.others_read) {
             let text = match now {
-                true => "Other programs on this PC may read the game through CCOmem now.",
-                false => "Other programs may not read the game through CCOmem any more.",
+                true => "Other programs on this PC may read the game itself through CCOmem now.",
+                false => "Other programs may not read the game itself through CCOmem any more.",
             };
             self.seen.extend((before != now).then(|| Entry {
                 time: after.now,
@@ -164,7 +164,8 @@ fn entry(line: &str, since: u64) -> Option<Entry> {
             "{} sent without a question, as you chose.",
             many("new character is", "new characters are")
         )),
-        ("sent", _) => plain("Something new was sent. The site has it."),
+        // The first one after a start can be empty: it only tells the site what is known.
+        ("sent", _) => plain("Sent. The site has it."),
         ("skip", _) => Some(format!(
             "The site takes nothing of {} any more.",
             many("character", "characters")
@@ -182,7 +183,7 @@ fn entry(line: &str, since: u64) -> Option<Entry> {
             plain("The link with the site ended.")
         }
         ("loop", "key") => plain("The key of this PC's link could not be used."),
-        ("loop", "started") => plain("CCOmem reads and sends."),
+        ("loop", "started") => plain("CCOmem looks at the game now."),
         ("loop", "nothing-to-do") => plain("CCOmem waits until this PC is linked."),
         ("loop", "not-agreed") => plain("CCOmem waits until you agreed to the notice."),
         ("reader", "there") => plain("The game reader is there."),
@@ -281,10 +282,10 @@ mod tests {
         for two in all.windows(2) {
             happened.compare(&two[0], &two[1], &[]);
         }
-        let ended = "Other programs may not read the game through CCOmem any more.";
+        let ended = "Other programs may not read the game itself through CCOmem any more.";
         assert_eq!(texts(&happened), [ended]);
         happened.compare(&is(Some(false)), &is(Some(true)), &[]);
-        let begun = "Other programs on this PC may read the game through CCOmem now.";
+        let begun = "Other programs on this PC may read the game itself through CCOmem now.";
         assert_eq!(texts(&happened), [begun, ended]);
     }
 
@@ -292,7 +293,7 @@ mod tests {
     fn a_line_of_the_log_is_a_sentence() {
         let said = |line: &str| entry(line, 100).map(|entry| entry.text);
         for (line, text) in [
-            ("7 sent  512", "Something new was sent. The site has it."),
+            ("7 sent  512", "Sent. The site has it."),
             ("7 waiting  1", "1 character waits for your answer."),
             (
                 "7 new sent 2",

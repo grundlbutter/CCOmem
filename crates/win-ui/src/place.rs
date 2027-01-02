@@ -212,7 +212,7 @@ impl<'a> Placer<'a> {
 
     /// How high a box with these words is in `w` pixels.
     pub(crate) fn tick_height(&self, words: &str, w: i32) -> i32 {
-        let room = (w - self.scale.px(TICK_SIDE)).max(1);
+        let room = (w - self.scale.with_text(TICK_SIDE)).max(1);
         let text = (self.measure)(words, Face::Body, room).h;
         text.max(self.scale.px(17))
     }

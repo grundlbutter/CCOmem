@@ -25,9 +25,13 @@ const LONGEST_GOODBYE: Duration = Duration::from_secs(2);
 
 /// The size of the window and the room around its text, in the units that Windows measures a
 /// window of this kind with: they grow with the letters, and so with the scale of the screen.
-const WIDTH: u16 = 220;
-const HEIGHT: u16 = 48;
+const WIDTH: u16 = 240;
 const ROOM: u16 = 16;
+
+/// The height of one line of the text, and how many letters a line has room for at least, so
+/// that the window is as high as its text asks for.
+const LINE: u16 = 9;
+const LETTERS: usize = 42;
 
 /// The letters of Windows' own windows.
 const FONT: (&str, u16) = ("Segoe UI", 9);
@@ -133,6 +137,12 @@ fn live(template: &[u32], shared: &Shared) {
     unsafe { DestroyWindow(window) };
 }
 
+/// The height of the window for this text.
+fn height(text: &str) -> u16 {
+    let lines = text.chars().count().div_ceil(LETTERS).clamp(1, 12) as u16;
+    2 * ROOM + lines * LINE
+}
+
 /// What the window does with a message: nothing of its own. So a wish to close it changes
 /// nothing, and Windows does the rest.
 unsafe extern "system" fn answer(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> isize {
@@ -168,7 +178,8 @@ fn template(stand: Stand, title: &str, text: &str) -> Vec<u32> {
     number(&mut words, style);
     number(&mut words, more);
     // One thing in it, its place and its size, no menu, and the usual kind of window.
-    words.extend([1, x, 0, WIDTH, HEIGHT, 0, 0]);
+    let height = height(text);
+    words.extend([1, x, 0, WIDTH, height, 0, 0]);
     text_of(&mut words, title);
     words.push(FONT.1);
     text_of(&mut words, FONT.0);
@@ -178,7 +189,7 @@ fn template(stand: Stand, title: &str, text: &str) -> Vec<u32> {
     }
     number(&mut words, WS_CHILD | WS_VISIBLE | CENTERED);
     number(&mut words, 0);
-    words.extend([ROOM / 2, ROOM, WIDTH - ROOM, HEIGHT - ROOM]);
+    words.extend([ROOM / 2, ROOM, WIDTH - ROOM, height - ROOM]);
     // No number of its own, the kind of window, the text, and nothing more.
     words.extend([0xFFFF, 0xFFFF, A_TEXT]);
     text_of(&mut words, text);
@@ -298,10 +309,10 @@ mod tests {
         let font: Vec<u16> = "Segoe UI".encode_utf16().collect();
         let expected = [
             // A caption without an X, in the middle of the screen.
-            &[0x08C0, 0x90C0, 0, 0, 1, 0, 0, 220, 48, 0, 0, 0x61, 0, 9][..],
+            &[0x08C0, 0x90C0, 0, 0, 1, 0, 0, 240, 41, 0, 0, 0x61, 0, 9][..],
             &font,
             &[0, 0],
-            &[0x0081, 0x5000, 0, 0, 8, 16, 204, 32, 0xFFFF, 0xFFFF, 0x82],
+            &[0x0081, 0x5000, 0, 0, 8, 16, 224, 25, 0xFFFF, 0xFFFF, 0x82],
             &[0x62, 0x63, 0, 0],
         ]
         .concat();

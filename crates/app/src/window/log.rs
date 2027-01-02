@@ -37,7 +37,8 @@ pub fn page(shown: &Shown, clock: Clock, note: Option<Part>) -> Vec<Part> {
     ];
     parts.extend(note);
     parts.push(dim(
-        "A report holds no names, no addresses, no keys and nothing of your characters.",
+        "A report holds no names, no addresses and no keys. Of your characters it holds only how \
+         many there are.",
     ));
     parts
 }

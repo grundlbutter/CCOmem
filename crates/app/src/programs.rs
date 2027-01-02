@@ -18,8 +18,8 @@ const SERVICE: &str = "CCOmemReader";
 pub enum Setup {
     /// There is no such program.
     NotThere,
-    /// It runs now, in windows of its own. It replaces or removes the file of
-    /// this program, so this program has to end.
+    /// It runs now, in windows of its own, and nobody waits for its end. Before it replaces or
+    /// removes the files of CCOmem it ends the app, and only after the person's yes.
     Opened,
     /// It ended with this number.
     Ended(u32),
@@ -40,10 +40,11 @@ pub trait Programs {
     fn ask_for_reader(&self) -> Result<bool, Error>;
     /// Starts the app without a console window. It goes on by itself.
     fn start_app(&self) -> Result<(), Error>;
-    /// Has the installed setup program do a step.
+    /// Has the installed setup program do a step, for a program in a console: an install and a
+    /// removal are only started.
     fn setup(&self, step: SetupStep) -> Result<Setup, Error>;
-    /// The same for somebody who may stop waiting for it: `stop` says so, and this gives
-    /// [`Setup::Opened`] then.
+    /// Has it do a step and waits for its end, or until `stop` says that nobody waits any more.
+    /// This gives [`Setup::Opened`] then.
     fn setup_unless(&self, step: SetupStep, _stop: &dyn Fn() -> bool) -> Result<Setup, Error> {
         self.setup(step)
     }
@@ -105,7 +106,10 @@ impl Programs for InstalledPrograms {
     }
 
     fn setup(&self, step: SetupStep) -> Result<Setup, Error> {
-        self.setup_unless(step, &|| false)
+        // These two replace or remove the file of a console program that is used for this, so it
+        // has to end.
+        let nobody_waits = matches!(step, SetupStep::Install | SetupStep::Uninstall);
+        self.setup_unless(step, &|| nobody_waits)
     }
 
     fn setup_unless(&self, step: SetupStep, stop: &dyn Fn() -> bool) -> Result<Setup, Error> {

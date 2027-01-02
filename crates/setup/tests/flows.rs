@@ -31,9 +31,10 @@ const NOW: u64 = 1_767_225_600;
 
 /// What stands below the two choices of start.
 const EXPLAINS: &str =
-    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
-     while you have opened it from the Start menu.\n\nCCOmem is not made by the makers of the \
-     game, and the rules of the game may not allow tools like it. You use it at your own risk.";
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it runs from the \
+     moment you open it in the Start menu until you choose Quit CCOmem.\n\nCCOmem is not made by \
+     the makers of the game, and the rules of the game may not allow tools like it. You use it at \
+     your own risk.";
 
 const SIGN_IN_COMMAND: &str = r#""X:\Program Files\CCOmem\ccomemw.exe" run"#;
 
@@ -180,8 +181,8 @@ impl Windows for FakeWindows {
             start_when_asked: "Start when I ask",
             chosen: words.chosen,
             explains,
-            foot: "Next, Windows asks for permission to install. Nothing on this PC has changed \
-                   yet.",
+            foot: "Next, Windows asks whether this app from an unknown publisher may make \
+                   changes to your device: click Yes there. Nothing on this PC has changed yet.",
             install: "Install",
             cancel: "Cancel",
         };
@@ -417,9 +418,14 @@ fn last_window(main: &str, sentences: &[&str]) -> Call {
     })
 }
 
-/// The window that stands there while setup is at work.
+/// The window that stands there while setup is at work. Who has the rights already is not told
+/// of a question that never comes.
 fn at_work() -> Call {
-    Call::AtWork("Installing CCOmem. This takes up to a minute.".to_string())
+    Call::AtWork(say::INSTALLING.to_string())
+}
+
+fn removes() -> Call {
+    Call::AtWork(say::REMOVING.to_string())
 }
 
 /// What the settings keep of the answer.
@@ -810,7 +816,8 @@ fn a_step_windows_cannot_start_is_said() {
     assert_eq!(status, Status::NotStarted);
     let sentence = "Windows could not start the step with administrator rights. Windows gave \
                     the error number 1155.";
-    assert_eq!(calls[5..], [Call::WorkIsDone, told(sentence, "")]);
+    let text = "Nothing was changed. Restart this PC, then start setup again.";
+    assert_eq!(calls[5..], [Call::WorkIsDone, told(sentence, text)]);
 }
 
 /// Every way the part with administrator rights can end but those that go on: its sentence is
@@ -846,8 +853,16 @@ fn a_failed_step_ends_the_install() {
                 Status::NotToItsEnd => say::NOT_KNOWN_HOW_FAR,
                 Status::StillRunning if elevated => say::END_IT_WITHOUT_RIGHTS,
                 Status::StillRunning => say::END_IT_FIRST,
+                Status::BadFile => say::A_FILE_WAS_TAKEN,
+                Status::ServiceNotStopped => say::RESTART_AND_TRY_AGAIN,
+                Status::ProgramFolder => say::DELETE_THE_FOLDER_FIRST,
                 _ => "",
             };
+            let works = match elevated {
+                true => say::INSTALLING_WITH_RIGHTS,
+                false => say::INSTALLING,
+            };
+            assert_eq!(calls[2], Call::AtWork(works.to_string()));
             assert_eq!(calls[window - 1], Call::WorkIsDone);
             assert_eq!(calls[window..], [told(&ended.sentence(), text)]);
             assert_eq!(pc.store, FakeStore::new());
@@ -879,8 +894,8 @@ fn the_last_window_says_what_is_missing() {
     let no_path = format!("{} {of_windows}", Status::NotOnSearchPath.sentence());
     let not_in_start = "CCOmem is installed, but its entry in the Start menu could not be made. \
                         Windows gave the error number 1053.";
-    let no_reader = "CCOmem is installed, but its reader could not be started. Windows gave the \
-                     error number 1053.";
+    let no_reader = "CCOmem is installed, but its game reader could not be started. Windows gave \
+                     the error number 1053.";
     for (status, main, mut sentences) in [
         (
             Status::NoEntry,
@@ -1057,7 +1072,9 @@ fn with_the_rights_no_program_is_started() {
         calls,
         [
             question,
+            Call::AtWork("Removing CCOmem. This takes up to a minute.".to_string()),
             Call::TakeHere(Step::Uninstall),
+            Call::WorkIsDone,
             sign_in(None),
             told("CCOmem is removed from this PC.", &said),
         ]
@@ -1215,8 +1232,10 @@ fn a_removal_without_the_box() {
             calls,
             [
                 remove_question(),
+                removes(),
                 stop(),
                 ask("elevated uninstall"),
+                Call::WorkIsDone,
                 sign_in(None),
                 told("CCOmem is removed from this PC.", &said.join("\n\n")),
             ]
@@ -1237,9 +1256,11 @@ fn a_removal_with_the_box() {
         calls,
         [
             remove_question(),
+            removes(),
             stop(),
             unlink(),
             ask("elevated uninstall"),
+            Call::WorkIsDone,
             sign_in(None),
             Call::RemoveOwnFolder,
             told("CCOmem is removed from this PC.", say::WHAT_STAYS),
@@ -1266,7 +1287,7 @@ fn an_unlinking_that_failed_is_said() {
             say::OWN_FILES_AND_KEY_LEFT,
         ];
         let not_all = "Not everything could be removed.";
-        assert_eq!(calls[5..], [told(not_all, &said.join("\n\n"))]);
+        assert_eq!(calls[7..], [told(not_all, &said.join("\n\n"))]);
     }
 }
 
@@ -1313,7 +1334,8 @@ fn a_no_to_windows_removes_nothing() {
         assert_eq!(ended, status);
         let said: Vec<&str> = how_far.into_iter().chain([say::ALREADY_UNLINKED]).collect();
         let window = told(main, &said.join("\n\n"));
-        assert_eq!(calls[3..], [ask("elevated uninstall"), window]);
+        let works = [ask("elevated uninstall"), Call::WorkIsDone, window];
+        assert_eq!(calls[4..], works);
 
         // Without the box, where one ran.
         for start_fails in [false, true] {
@@ -1327,7 +1349,7 @@ fn a_no_to_windows_removes_nothing() {
             let mut said: Vec<&str> = how_far.into_iter().collect();
             said.extend(start_fails.then_some(say::OPEN_IT_AGAIN));
             let window = told(main, &said.join("\n\n"));
-            assert_eq!(calls[3..], [app_started(), window]);
+            assert_eq!(calls[4..], [Call::WorkIsDone, app_started(), window]);
         }
     }
 }
@@ -1361,7 +1383,7 @@ fn a_removal_that_left_something() {
         }
         said.extend(left);
         let said = said.join("\n\n");
-        assert_eq!(calls[5..], [Call::RemoveOwnFolder, told(not_all, &said)]);
+        assert_eq!(calls[7..], [Call::RemoveOwnFolder, told(not_all, &said)]);
     }
 
     let mut own_files_left = Pc {
@@ -1371,7 +1393,7 @@ fn a_removal_that_left_something() {
     let (status, calls) = own_files_left.go(Flow::Uninstall);
     assert_eq!(status, Status::NotAllRemoved);
     let said = [say::WHAT_STAYS, say::OWN_FILES_NOT_REMOVED].join("\n\n");
-    assert_eq!(calls[6], told(not_all, &said));
+    assert_eq!(calls[8], told(not_all, &said));
 
     let mut entry_left = Pc {
         sign_in_fails: true,
@@ -1385,7 +1407,7 @@ fn a_removal_that_left_something() {
         say::SIGN_IN_NOT_REMOVED,
     ]
     .join("\n\n");
-    assert_eq!(calls[4], told(not_all, &said));
+    assert_eq!(calls[6], told(not_all, &said));
 }
 
 // ---- Raw access.

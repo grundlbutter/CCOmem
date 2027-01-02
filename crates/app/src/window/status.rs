@@ -188,17 +188,38 @@ fn characters(shown: &Shown, offer: Offer) -> Option<Part> {
         return Some(row(needs_you(), text, offer(CHOOSE, "Choose")));
     }
     let others = of(Choice::Never) + of(Choice::Skipped);
-    let is = |number: usize| if number == 1 { "is" } else { "are" };
-    let text = match (sent, others) {
-        (0, others) => format!("Characters: none is sent, {others} {} not", is(others)),
-        (sent, 0) => format!("Characters: {sent} {} sent", is(sent)),
-        (sent, others) => format!(
-            "Characters: {sent} {} sent, {others} {} not",
-            is(sent),
-            is(others)
-        ),
+    let too_old = |link: &Linked| link.ended == Some(LinkEnd::TooOld);
+    // Home Assistant gets all of them, so this names the site.
+    let (mark, text) = if shown.link.as_ref().is_some_and(too_old) {
+        // The site takes nothing from this version, whatever the person allowed.
+        let is = |number: usize| if number == 1 { "is" } else { "are" };
+        let text = match (sent, others) {
+            (sent, 0) => format!("Characters: {sent} {} allowed", is(sent)),
+            (0, others) => format!("Characters: none is allowed, {others} {} not", is(others)),
+            (sent, others) => format!(
+                "Characters: {sent} {} allowed, {others} {} not",
+                is(sent),
+                is(others)
+            ),
+        };
+        (not_yet(), text)
+    } else {
+        let goes = |number: usize| if number == 1 { "goes" } else { "go" };
+        let does = |number: usize| if number == 1 { "does" } else { "do" };
+        let text = match (sent, others) {
+            (sent, 0) => format!("Characters: {sent} {} to the site", goes(sent)),
+            (0, others) => format!(
+                "Characters: none goes to the site, {others} {} not",
+                does(others)
+            ),
+            (sent, others) => format!(
+                "Characters: {sent} {} to the site, {others} {} not",
+                goes(sent),
+                does(others)
+            ),
+        };
+        (if sent > 0 { good() } else { not_yet() }, text)
     };
-    let mark = if sent > 0 { good() } else { not_yet() };
     Some(row(mark, text, offer(CHOOSE, "Change")))
 }
 

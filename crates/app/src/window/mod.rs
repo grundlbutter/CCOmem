@@ -66,6 +66,8 @@ pub struct MainWindow {
     questions: Questions,
     /// The person was told that the program goes on without its window.
     told_of_closing: bool,
+    /// The person was told, in this run, that a step is missing before anything is sent.
+    told_of_missing: bool,
 }
 
 /// How far the person is with linking, beside what [`Linking`] says.
@@ -127,6 +129,7 @@ impl MainWindow {
             },
             questions: Questions::default(),
             told_of_closing: false,
+            told_of_missing: false,
         }
     }
 
@@ -168,9 +171,11 @@ impl MainWindow {
                 }
                 status::page(shown, &clock, note)
             }
-            CHARACTERS if !shown.agreed => characters::first_the_notice("Characters"),
+            CHARACTERS if !shown.agreed => characters::first_the_notice("Characters", shown),
             CHARACTERS => characters::page(shown, note),
-            HOME_ASSISTANT if !shown.agreed => characters::first_the_notice("Home Assistant"),
+            HOME_ASSISTANT if !shown.agreed => {
+                characters::first_the_notice("Home Assistant", shown)
+            }
             HOME_ASSISTANT => at_home::page(&at_home::View {
                 shown,
                 changing: self.at_home.changing,
@@ -296,12 +301,14 @@ impl MainWindow {
                 (HOME_ASSISTANT, outcome::turned_off(came))
             }
             Done::Reader(came) => (STATUS, outcome::reader(came)),
-            Done::Setup(came) => match outcome::setup(came, self.removes) {
-                Some(part) if self.removes => (SETTINGS, part),
-                Some(part) => (STATUS, part),
-                // Setup changes the file of this program, and waits for its end.
-                None => return ui.end(),
-            },
+            Done::Setup(came) => {
+                let page = if self.removes { SETTINGS } else { STATUS };
+                match outcome::setup(came, self.removes) {
+                    Some(part) => (page, part),
+                    // It is removed, or nobody waits for setup any more.
+                    None => return ui.end(),
+                }
+            }
             Done::OthersRead(came) => {
                 self.note = outcome::others_read(came).map(|part| (SETTINGS, part));
                 return;
@@ -384,12 +391,16 @@ impl MainWindow {
                 self.ask(Job::Report);
             }
             REPAIR => {
-                self.removes = false;
-                self.ask(Job::Repair);
+                if self.ask(Job::Repair) {
+                    self.removes = false;
+                    self.note = Some((self.which, outcome::setup_is_open(false)));
+                }
             }
             REMOVE => {
-                self.removes = true;
-                self.ask(Job::Remove);
+                if self.ask(Job::Remove) {
+                    self.removes = true;
+                    self.note = Some((self.which, outcome::setup_is_open(true)));
+                }
             }
             LET_OTHERS_READ | STOP_OTHERS => {
                 let on = control == LET_OTHERS_READ;
@@ -417,7 +428,8 @@ impl MainWindow {
             TURN_OFF => _ = self.ask(Job::HomeAssistantOff),
             LOOK_AGAIN => {
                 self.behind.look_again();
-                self.note = Some((self.which, outcome::looks_again()));
+                let looks = has_work(&self.behind.shown());
+                self.note = Some((self.which, outcome::looks_again(looks)));
             }
             UNLINK => self.unlink(key_id, ui),
             _ => {}
@@ -598,19 +610,45 @@ impl MainWindow {
         }
     }
 
-    /// The window was closed by its X. The first time it is said what goes on.
+    /// The window was closed by its X. The first time it is said what goes on. As long as nobody
+    /// is there to send to, that would be untrue, and who closes it then has to know that a step
+    /// is missing: once in each run.
     fn closed(&mut self, ui: &dyn Ui) {
         self.open = false;
         self.leave();
-        if self.told_of_closing || self.behind.shown().told_of_closing {
+        let shown = self.behind.shown();
+        let goes_on = has_work(&shown);
+        let told = match goes_on {
+            true => self.told_of_closing || shown.told_of_closing,
+            // A link that stands and still gives no work is one for a newer CCOmem. No step is
+            // missing here then.
+            false => {
+                let stands = shown.link.as_ref().is_some_and(status::stands);
+                self.told_of_missing || (shown.agreed && stands)
+            }
+        };
+        if told {
             return;
         }
+        let (main, text) = match goes_on {
+            true => (
+                "CCOmem goes on without its window.",
+                "While the game runs it is read, and what you allowed is sent. To open this \
+                 window again, click CCOmem in the Start menu. To end CCOmem, choose Quit CCOmem \
+                 under Settings, or click the small arrow beside the clock, right-click the \
+                 CCOmem icon and choose it there.",
+            ),
+            false => (
+                "CCOmem is not ready yet.",
+                "Nothing is sent before you have agreed to the notice and linked this PC. To go \
+                 on with that, click CCOmem in the Start menu.",
+            ),
+        };
         // Escape and the X of this window mean "OK", so the button that says no says that.
         let answer = ui.ask(&Message {
             title: "CCOmem",
-            main: "CCOmem goes on without its window.",
-            text: "While the game runs it is read, and what you allowed is sent. To end it, \
-                   choose Quit CCOmem in the menu of its icon, or under Settings.",
+            main,
+            text,
             yes: "Quit CCOmem",
             no: Some("OK"),
             box_text: None,
@@ -619,12 +657,24 @@ impl MainWindow {
         let Ok(answer) = answer else {
             return;
         };
-        self.told_of_closing = true;
-        self.behind.ask(Job::ToldOfClosing);
+        match goes_on {
+            true => {
+                self.told_of_closing = true;
+                self.behind.ask(Job::ToldOfClosing);
+            }
+            false => self.told_of_missing = true,
+        }
         if answer.yes {
             ui.end();
         }
     }
+}
+
+/// Whether the game is read and sent to anybody: the notice is agreed to, and there is a link
+/// that stands or the person's own Home Assistant.
+fn has_work(shown: &Shown) -> bool {
+    let linked = shown.link.as_ref().is_some_and(|link| link.ended.is_none());
+    shown.agreed && (linked || matches!(shown.home_assistant, HomeAssistant::On { .. }))
 }
 
 /// How the mark of a page begins that belongs to a link. What follows is the name of its key.

@@ -61,10 +61,9 @@ struct Plays {
     steps: Vec<SetupStep>,
     sign_in: Vec<bool>,
     windows_refuses: bool,
-    /// How often the loop rested and looked again, and whether the program was ended.
+    /// How often the loop rested and looked again.
     rests: usize,
     looks: usize,
-    ended: bool,
     shown: Shown,
 }
 
@@ -123,7 +122,6 @@ impl World {
                 windows_refuses: false,
                 rests: 0,
                 looks: 0,
-                ended: false,
                 shown: Shown::default(),
             }),
         };
@@ -551,10 +549,6 @@ impl Around for Here {
     }
 
     fn redraw(&self) {}
-
-    fn end_program(&self) {
-        self.0.plays().ended = true;
-    }
 
     fn open_time_settings(&self) -> Result<(), Error> {
         self.0.plays().opened.push(String::from("time"));
@@ -1133,21 +1127,28 @@ fn nothing_is_reached_before_the_yes() {
     assert!(!world.has_key());
 }
 
-/// Setup waits for the file of this program, so the program ends, and only then.
+/// Setup ends this program itself, and only after the person's yes. So it is waited for, and a
+/// double click opens no second one.
 #[test]
-fn the_program_ends_when_setup_works() {
+fn setup_opens_once_and_is_waited_for() {
     for (job, step) in [
         (Job::Remove, SetupStep::Uninstall),
         (Job::Repair, SetupStep::Install),
     ] {
         let room = Room::new();
-        room.world.plays().setup = Setup::NotThere;
-        assert_eq!(room.does(job.clone()), Done::Setup(Setup::NotThere));
-        assert!(!room.world.plays().ended);
-        room.world.plays().setup = Setup::Opened;
-        assert_eq!(room.does(job), Done::Setup(Setup::Opened));
-        at_once("the program ends", || room.world.plays().ended);
-        assert_eq!(room.world.plays().steps, [step, step]);
+        for came in [Setup::NotThere, Setup::Ended(1)] {
+            room.world.plays().setup = came;
+            assert_eq!(room.does(job.clone()), Done::Setup(came));
+            assert_eq!(room.world.plays().steps.pop(), Some(step));
+        }
+        room.world.plays().setup_asks = true;
+        room.ask(job.clone());
+        at_once("setup asks", || !room.world.plays().steps.is_empty());
+        assert!(room.jobs.busy() && !room.jobs.ask(job));
+        assert_eq!(room.world.plays().steps, [step]);
+        // The person says yes, and setup has this program end. It waits for nobody then.
+        room.jobs.end();
+        at_once("nobody waits any more", || !room.jobs.busy());
     }
 }
 
@@ -1162,7 +1163,6 @@ fn others_may_read_and_this_one_goes_on() {
             assert_eq!(room.world.plays().steps.pop(), Some(step));
         }
     }
-    assert!(!room.world.plays().ended);
     // The person leaves setup's question where it is, and ends the program.
     room.world.plays().setup_asks = true;
     room.ask(Job::OthersRead(true));

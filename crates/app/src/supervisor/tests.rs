@@ -38,6 +38,34 @@ fn agree(home: &Home) {
     set(home, "consent", yes);
 }
 
+fn key_id(byte: u8) -> String {
+    b64u_encode(&[byte; 32])
+}
+
+/// A link of this PC, with a made-up key.
+fn link(home: &Home) {
+    let site = home.site_in_use().unwrap();
+    let link = Link {
+        upload: upload_address(&site.to_string(), &site).unwrap(),
+        site,
+        site_name: String::from("Example"),
+        key_name: String::from("ccomem-device-00000000"),
+        key_id: key_id(1),
+        account: String::from("alpha"),
+        number: 7,
+        resend: String::new(),
+        skip: vec![],
+        allowed: vec![],
+        refused: vec![],
+        sightings: false,
+        linked_at: None,
+        send_new: false,
+        met: vec![],
+        other: Default::default(),
+    };
+    home.save_link(&link).unwrap();
+}
+
 impl Test {
     fn new(before: impl FnOnce(&Home)) -> Test {
         let folder = folder();
@@ -101,6 +129,19 @@ fn before_the_yes_it_knows_and_keeps_still() {
     std::thread::sleep(FILES / 2);
     assert_eq!(test.wakes(), wakes);
     assert_eq!(test.supervisor.shown().log.len(), 1);
+}
+
+/// A link from before can be seen, and so be ended, also where the notice is not agreed to. Nobody
+/// is asked about a character then.
+#[test]
+fn a_link_is_shown_before_the_yes_too() {
+    let test = Test::new(|_| {});
+    test.until("the first look", |shown| shown.life == Life::Going);
+    link(&test.home());
+    test.until("the link", |shown| shown.link.is_some());
+    let shown = test.supervisor.shown();
+    assert!(!shown.agreed && shown.characters.is_empty());
+    assert_eq!(shown.facts, Facts::default());
 }
 
 /// What another program changes is seen without a word from anybody.
@@ -180,27 +221,7 @@ fn after_the_end_work_is_still_done() {
 fn an_end_that_was_not_kept_counts() {
     let folder = folder();
     let home = Home::new(folder.clone());
-    let key_id = |byte| b64u_encode(&[byte; 32]);
-    let site = home.site_in_use().unwrap();
-    let link = Link {
-        upload: upload_address(&site.to_string(), &site).unwrap(),
-        site,
-        site_name: String::from("Example"),
-        key_name: String::from("ccomem-device-00000000"),
-        key_id: key_id(1),
-        account: String::from("alpha"),
-        number: 7,
-        resend: String::new(),
-        skip: vec![],
-        allowed: vec![],
-        refused: vec![],
-        sightings: false,
-        linked_at: None,
-        send_new: false,
-        met: vec![],
-        other: Default::default(),
-    };
-    home.save_link(&link).unwrap();
+    link(&home);
     agree(&home);
     let works = |ended| matches!(to_do(&home, ended), ToDo::Work);
     let ended = (key_id(1), End::Unlinked);

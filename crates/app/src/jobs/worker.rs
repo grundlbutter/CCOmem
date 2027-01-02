@@ -43,16 +43,11 @@ impl Inside {
                 Work::Job(job) => self.one(outside, home, job),
                 Work::BringBack(choice) => self.choose(outside, home, &choice),
             };
-            let opened = done == Done::Setup(Setup::Opened);
             self.change(|now| {
                 now.working -= 1;
                 now.done.push(done);
             });
             self.loops.look_again();
-            if opened {
-                // Setup replaces or removes the file of this program, and waits for that.
-                self.around.end_program();
-            }
         });
     }
 
@@ -72,25 +67,24 @@ impl Inside {
             },
             Job::StartReader if !gate::is_open(home) => Done::NotAgreed,
             Job::StartReader => Done::Reader(ensure::reader(outside, true).map(|_| ())),
-            Job::Repair => setup(outside, SetupStep::Install),
-            Job::Remove => setup(outside, SetupStep::Uninstall),
-            Job::OthersRead(on) => {
-                let step = if on {
-                    SetupStep::RawOn
-                } else {
-                    SetupStep::RawOff
-                };
-                // The person may leave setup's question open for as long as they like. The end
-                // of this program does not wait for that.
-                let ends = || self.lock().ending;
-                let came = outside.programs.setup_unless(step, &ends);
-                came.map_or_else(Done::Windows, Done::OthersRead)
-            }
+            Job::Repair => self.setup(outside, SetupStep::Install, Done::Setup),
+            Job::Remove => self.setup(outside, SetupStep::Uninstall, Done::Setup),
+            Job::OthersRead(true) => self.setup(outside, SetupStep::RawOn, Done::OthersRead),
+            Job::OthersRead(false) => self.setup(outside, SetupStep::RawOff, Done::OthersRead),
             Job::Report => Done::Report(report::text(&self.loops.shown(), &home.log())),
             Job::Open(place) => self.open(outside, home, place),
             // No other job comes this way.
             _ => Done::Kept,
         }
+    }
+
+    /// Has the installed setup do a step, and waits for its end: one setup at a time. The person
+    /// may leave its question open for as long as they like. The end of this program does not
+    /// wait for that, and setup itself ends it before it touches a file of it.
+    fn setup(&self, outside: &Outside, step: SetupStep, done: fn(Setup) -> Done) -> Done {
+        let ends = || self.lock().ending;
+        let came = outside.programs.setup_unless(step, &ends);
+        came.map_or_else(Done::Windows, done)
     }
 
     /// Sets Home Assistant up. Who turns it off meanwhile means that, so nothing is kept then.
@@ -166,14 +160,6 @@ impl Inside {
             Err(error) => Done::File(error),
         }
     }
-}
-
-/// Has the installed setup do a step, and waits for it only where it opens no window of its own.
-fn setup(outside: &Outside, step: SetupStep) -> Done {
-    outside
-        .programs
-        .setup(step)
-        .map_or_else(Done::Windows, Done::Setup)
 }
 
 /// A web that gives a request up when `stop` says so, for somebody who cannot say that himself.

@@ -2,7 +2,7 @@
 
 use super::ids::*;
 use super::parts::{bold, button, dim, plain, title};
-use super::status::account;
+use super::status::{account, stands};
 use crate::shown::Shown;
 use ccomem_win_ui::{Id, Part};
 use ccomem_win_user::SignIn;
@@ -84,6 +84,16 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
     parts.push(bold("This PC and your account"));
     let notice = button(READ_NOTICE, "Read the notice");
     match &shown.link {
+        Some(link) if !stands(link) => {
+            let mut buttons = vec![notice];
+            if shown.agreed {
+                buttons.insert(0, button(LINK, "Link this PC again"));
+            }
+            parts.extend([
+                plain(format!("The link of this PC to {} is over.", account(link))),
+                Part::Buttons(buttons),
+            ]);
+        }
         Some(link) => parts.extend([
             plain(format!("Linked to {}.", account(link))),
             Part::Buttons(vec![button(UNLINK, "Unlink this PC"), notice]),
@@ -113,7 +123,8 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
             }
             Some(false) | None => {
                 "Quit ends it until you open it again, or until you sign in, if it starts with \
-                 Windows. Within a minute the game is not read any more."
+                 Windows. Within a minute the game is not read any more, unless another program \
+                 on this PC asks CCOmem for it."
             }
         }),
         Part::Buttons(vec![

@@ -164,23 +164,18 @@ pub fn start_in_background(folder: &Path) -> Result<()> {
     start(&Line::background(folder)?, flags).map(drop)
 }
 
-/// Starts the installed setup program with ordinary rights. A switch of raw
-/// access is waited for, and this gives the status that setup ended with.
+/// Starts the installed setup program with ordinary rights, waits for its end
+/// and gives the status that it ended with.
 ///
-/// An install and a removal are only started, and give `None`: they replace or
-/// remove this program's own file, which is in use for as long as it runs. The
-/// same `None` comes as soon as `stop` says that nobody waits any more: setup
-/// goes on by itself then.
+/// `None` comes as soon as `stop` says that nobody waits any more: setup goes
+/// on by itself then. Who is started from a file that setup replaces or removes
+/// must not wait for the end, for that file is in use as long as the program runs.
 pub fn start_setup(
     program_files: &Path,
     step: SetupStep,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<u32>> {
-    let setup = start(&Line::setup(program_files, step)?, 0)?;
-    match step {
-        SetupStep::Install | SetupStep::Uninstall => Ok(None),
-        SetupStep::RawOn | SetupStep::RawOff => ended(&setup, stop),
-    }
+    ended(&start(&Line::setup(program_files, step)?, 0)?, stop)
 }
 
 /// Starts a program as this person, in Windows' system folder. It gets

@@ -15,8 +15,6 @@ pub trait Around: Send + Sync {
     fn with(&self, stop: &dyn Stop, work: &mut dyn FnMut(&Outside, &Home));
     /// Something new is to be shown.
     fn redraw(&self);
-    /// The whole program is to end at once: setup waits for its file.
-    fn end_program(&self);
     /// Opens Windows' own page for the time.
     fn open_time_settings(&self) -> Result<(), Error>;
 }
@@ -65,10 +63,6 @@ impl Around for Here {
 
     fn redraw(&self) {
         self.wake.redraw();
-    }
-
-    fn end_program(&self) {
-        self.wake.end();
     }
 
     #[cfg(not(feature = "stand-in"))]

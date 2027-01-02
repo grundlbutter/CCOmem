@@ -9,7 +9,7 @@ use ccomem_app::jobs::{Done, Job, Linking, Place, Secret};
 use ccomem_app::link::{NotLinked, Unlinked};
 use ccomem_app::programs::Setup;
 use ccomem_app::proto::Refusal;
-use ccomem_app::shown::{Came, Facts, GameReader, HomeAssistant, Life, LinkEnd, Shown};
+use ccomem_app::shown::{Came, Character, Facts, GameReader, HomeAssistant, Life, LinkEnd, Shown};
 use ccomem_app::state::{Choice, StateError, Trouble};
 use ccomem_app::web::WebError;
 use ccomem_app::window::{headline, MainWindow, State};
@@ -303,6 +303,7 @@ fn failures() -> Vec<NotLinked> {
         NotLinked::Cancelled,
         NotLinked::NoAnswer,
         NotLinked::NotSeen,
+        NotLinked::EndedThere,
     ]
 }
 
@@ -432,10 +433,10 @@ fn table() -> Vec<(Shown, State, Sign, &'static str, &'static str, &'static str)
             "The old link does not work any more. After linking, choose your characters once more.", "Link this PC again"),
         (ended(LinkEnd::TooOld), State::TooOld, Stop,
             "This CCOmem is too old for the site",
-            "Nothing is sent. Get the new CCOmem and install it over this one. Your link stays.", "Where to get it"),
+            "Nothing goes to the site. Get the new CCOmem and install it over this one. Your link stays.", "Where to get it"),
         (game(&|counts| counts.unknown_build = 1), State::UnknownBuild, Stop,
             "CCOmem does not know this version of the game yet",
-            "The game was updated. Nothing new is sent until there is a new CCOmem. A report helps to make it.", "Copy for a report"),
+            "The game was updated, and this CCOmem cannot read the new one. A report helps to make a CCOmem that can.", "Copy for a report"),
         ({
             let mut shown = game(&|counts| counts.unknown_build = 1);
             shown.facts.newest = Some("0.3.0".into());
@@ -453,11 +454,11 @@ fn table() -> Vec<(Shown, State, Sign, &'static str, &'static str, &'static str)
             "CCOmem cannot read the game yet",
             "Enter the world with a character and wait a minute. If this stays, start the game again.", ""),
         (linked(vec![alpha(Choice::NotAsked)]), State::FirstWaits(1), Stop,
-            "Nothing is sent yet: choose your characters",
-            "CCOmem found Alpha. Nothing of it is sent before you say yes.", "Choose characters"),
+            "Nothing goes to the site yet: choose your characters",
+            "CCOmem found Alpha. Nothing of it goes to the site before you say yes.", "Choose characters"),
         (linked(vec![alpha(Choice::NotAsked), bravo(Choice::NotAsked)]), State::FirstWaits(2), Stop,
-            "Nothing is sent yet: choose your characters",
-            "CCOmem found 2 characters. Nothing of them is sent before you say yes.", "Choose characters"),
+            "Nothing goes to the site yet: choose your characters",
+            "CCOmem found 2 characters. Nothing of them goes to the site before you say yes.", "Choose characters"),
         // In the evening the game is closed, and the question is still the first thing.
         ({
             let mut shown = linked(vec![alpha(Choice::Send), bravo(Choice::NotAsked)]);
@@ -465,15 +466,30 @@ fn table() -> Vec<(Shown, State, Sign, &'static str, &'static str, &'static str)
             shown
         }, State::Waits(1), Stop,
             "A new character waits for your answer",
-            "Bravo is not sent before you say yes. Your other characters go on as before.", "Choose characters"),
+            "Bravo does not go to the site before you say yes. Your other characters go on as before.", "Choose characters"),
         (linked(vec![alpha(Choice::Send), bravo(Choice::NotAsked), charlie(Choice::NotAsked)]), State::Waits(2), Stop,
             "2 new characters wait for your answer",
-            "They are not sent before you say yes. Your other characters go on as before.", "Choose characters"),
+            "They do not go to the site before you say yes. Your other characters go on as before.", "Choose characters"),
+        // The question comes first, and it does not hide that nothing gets through.
+        ({
+            let mut shown = sending(Came::Clock, None, None);
+            shown.characters.push(charlie(Choice::NotAsked));
+            shown
+        }, State::Waits(1), Stop,
+            "A new character waits for your answer",
+            "Charlie does not go to the site before you say yes. The others do not get through: see Last upload.", "Choose characters"),
+        ({
+            let mut shown = sending(Came::Wait, Some(4 * MINUTE), None);
+            shown.characters.push(charlie(Choice::NotAsked));
+            shown
+        }, State::Waits(1), Stop,
+            "A new character waits for your answer",
+            "Charlie does not go to the site before you say yes. Your other characters go on as before.", "Choose characters"),
         (linked(vec![alpha(Choice::Never)]), State::NoneAllowed, Stop,
-            "None of your characters is sent",
+            "None of your characters goes to the site",
             "You said no to all of them. You can change that at any time.", "Choose characters"),
         (linked(vec![alpha(Choice::Skipped)]), State::KeptAway, Stop,
-            "None of your characters is sent",
+            "None of your characters goes to the site",
             "The site keeps them away, usually because you deleted them there. You can change that.", "Choose characters"),
         (sending(Came::NoAnswer { not_secure: false }, Some(4 * MINUTE), None), State::NoAnswer, Stop,
             "The site did not answer",
@@ -1136,7 +1152,7 @@ fn the_rows_of_the_status() {
         "This PC is linked to the account delta at cco.ccoverwatch.com",
         "The game reader is running (the part of CCOmem that looks at the game)",
         "The game is open: 2 windows, Alpha and Bravo are in the world",
-        "Characters: 2 are sent, 1 is not",
+        "Characters: 2 go to the site, 1 does not",
         open_each,
         "Last upload: 1 minute ago, the site has it",
         "Home Assistant: connected, last message 1 minute ago",
@@ -1168,6 +1184,55 @@ fn the_rows_of_the_status() {
     person.press("Change");
     assert_eq!(person.jobs(), [Job::Open(Place::HowToLink)]);
     assert_eq!(person.which, CHARACTERS);
+}
+
+/// The row says what goes to the site, and nothing goes there from a CCOmem that is too old.
+#[test]
+fn the_row_of_the_characters() {
+    use Choice::{Never, Send, Skipped};
+    let row = |characters: Vec<Character>, end| {
+        let mut shown = linked(characters);
+        shown.link.as_mut().unwrap().ended = end;
+        let page = Person::at(STATUS, shown).page();
+        let row = flat(&page).into_iter().find_map(|part| match part {
+            Part::Row { mark, text, .. } if text.starts_with("Characters: ") => {
+                Some((mark.sign, text["Characters: ".len()..].to_owned()))
+            }
+            _ => None,
+        });
+        row.expect("the row")
+    };
+    let too_old = Some(LinkEnd::TooOld);
+    for (who, end, sign, text) in [
+        (vec![alpha(Send)], None, Sign::Good, "1 goes to the site"),
+        (
+            vec![alpha(Send), bravo(Never), charlie(Skipped)],
+            None,
+            Sign::Good,
+            "1 goes to the site, 2 do not",
+        ),
+        (
+            vec![bravo(Never)],
+            None,
+            Sign::Nothing,
+            "none goes to the site, 1 does not",
+        ),
+        (vec![alpha(Send)], too_old, Sign::Nothing, "1 is allowed"),
+        (
+            vec![alpha(Send), bravo(Send), charlie(Never)],
+            too_old,
+            Sign::Nothing,
+            "2 are allowed, 1 is not",
+        ),
+        (
+            vec![bravo(Never), charlie(Never)],
+            too_old,
+            Sign::Nothing,
+            "none is allowed, 2 are not",
+        ),
+    ] {
+        assert_eq!(row(who, end), (sign, text.to_owned()));
+    }
 }
 
 /// A job that could not be done says so on the page on which it was asked for.
@@ -1407,21 +1472,30 @@ fn each_failure_of_linking_has_a_sentence() {
         person.hear(Event::Woken);
         assert!(person.read().contains("This PC is not linked"));
     }
-    assert!(said.len() >= 14, "{}", said.len());
+    assert!(said.len() >= 15, "{}", said.len());
     let mut person = Person::at(STATUS, agreed());
     person.link(Linking::Ended {
         came: Err(NotLinked::NoAnswer),
         site_knows: false,
     });
-    let unlink_there = "If My data lists this PC, unlink it there.";
+    let unlink_there = "If this PC stands there under My data, Options, unlink it there.";
     assert!(person.read().contains(unlink_there));
     person.link(ended(Err(NotLinked::NotSeen)));
     assert!(!person.read().contains(unlink_there));
-    assert!(person.read().contains(
-        "Nothing was linked: the browser is signed in to another account than the one that \
-         clicked Link."
-    ));
+    let read = person.read();
+    assert!(read.contains("your browser did not come back to the site signed in"));
+    assert!(!read.contains("another account"), "{read}");
+    // Where another account is open, only its "Sign out" helps, and that stands on the site.
+    for why in [NotLinked::EndedThere, NotLinked::No, NotLinked::Cancelled] {
+        person.link(ended(Err(why)));
+        let read = person.read();
+        assert!(
+            read.contains("cco.ccoverwatch.com") && read.contains("click Sign out"),
+            "{read}"
+        );
+    }
     // Another try shows what becomes of it.
+    person.link(ended(Err(NotLinked::NotSeen)));
     person.press("Try again");
     person.press("Link this PC");
     person.link(Linking::Opening);
@@ -1604,6 +1678,11 @@ fn the_log_has_the_times_of_this_pc() {
     person.press("Look again");
     assert_eq!(person.program.looked_again.get(), 1);
     assert!(person.read().contains("looks at the game once more"));
+    let mut nobody = Person::at(LOG, agreed());
+    nobody.press("Look again");
+    assert!(nobody
+        .read()
+        .contains("CCOmem does not look at the game yet."));
     person.press("Copy for a report");
     assert_eq!(person.jobs(), [Job::Report]);
     person.done(Done::Report("lines".to_owned()));
@@ -1644,7 +1723,39 @@ fn unlinking_asks_once_and_says_what_stays() {
     }));
     assert!(person
         .read()
-        .contains("If My data lists this PC, unlink it there."));
+        .contains("If this PC still stands there under My data, Options, unlink it there."));
+}
+
+/// A link that is over is not shown as one that stands, and one that is there can be ended also by
+/// a person who has not agreed to the notice of today.
+#[test]
+fn a_link_that_is_over_or_from_before() {
+    let words = |person: &Person| -> Vec<String> {
+        let all = buttons(&person.page()).into_iter();
+        all.map(|button| button.words).collect()
+    };
+    let mut over = good();
+    over.link.as_mut().unwrap().ended = Some(LinkEnd::OnTheSite);
+    let person = Person::at(SETTINGS, over.clone());
+    assert!(person
+        .read()
+        .contains("The link of this PC to the account delta at cco.ccoverwatch.com is over."));
+    let offered = words(&person);
+    assert!(offered.contains(&"Link this PC again".to_owned()));
+    assert!(!offered.contains(&"Unlink this PC".to_owned()));
+    over.agreed = false;
+    assert!(!words(&Person::at(SETTINGS, over)).contains(&"Link this PC again".to_owned()));
+
+    let before = Shown {
+        agreed: false,
+        ..good()
+    };
+    let mut person = Person::at(SETTINGS, before);
+    assert!(person.read().contains("Linked to the account delta"));
+    person.screen.yes.set(true);
+    person.press("Unlink this PC");
+    let key_id = KEY_ID.to_owned();
+    assert_eq!(person.jobs(), [Job::Unlink { key_id }]);
 }
 
 #[test]
@@ -1661,19 +1772,60 @@ fn the_page_of_the_settings() {
     assert!(person
         .read()
         .contains("switched off in Windows' Task Manager"));
-    person.press("Remove CCOmem from this PC");
-    assert_eq!(person.jobs(), [Job::Remove]);
-    person.done(Done::Setup(Setup::NotThere));
-    assert!(person.read().contains("CCOmem was not removed.") && !person.screen.ended.get());
     person.press("Quit CCOmem");
     assert!(person.screen.ended.get());
+}
+
+/// Setup asks in a window of its own, and ends this program itself after the person's yes. So who
+/// changes their mind there goes on with CCOmem as before.
+#[test]
+fn a_removal_or_a_repair_can_be_given_up() {
+    let mut person = Person::at(SETTINGS, good());
+    person.press("Remove CCOmem from this PC");
+    assert_eq!(person.jobs(), [Job::Remove]);
+    let read = person.read();
+    assert!(read.contains("Nothing is removed before you click Remove there."));
+    for (came, text) in [
+        (Setup::Ended(1), "Nothing was changed."),
+        (Setup::Ended(18), "CCOmem was not removed."),
+        (Setup::NotThere, "CCOmem was not removed."),
+    ] {
+        person.done(Done::Setup(came));
+        assert!(person.read().contains(text), "{}", person.read());
+        assert!(!person.screen.ended.get());
+    }
+    person.done(Done::Setup(Setup::Ended(0)));
+    assert!(person.screen.ended.get());
+
+    let mut shown = good();
+    shown.facts.reader = GameReader::Missing;
+    let mut person = Person::at(STATUS, shown);
+    person.press("Repair CCOmem");
+    assert_eq!(person.jobs(), [Job::Repair]);
+    assert!(person
+        .read()
+        .contains("Setup opens in a window of its own."));
+    for (came, text) in [
+        (Setup::Ended(1), "Nothing was changed."),
+        (Setup::Ended(13), "CCOmem was not repaired."),
+        (Setup::Ended(0), "CCOmem is repaired."),
+    ] {
+        person.done(Done::Setup(came));
+        assert!(person.read().contains(text), "{}", person.read());
+    }
+    assert!(!person.screen.ended.get());
+    // A second click while setup is open opens no second one, and says why.
+    person.program.busy.set(true);
+    person.press("Repair CCOmem");
+    assert!(person.read().contains("Is a window of its setup open?"));
 }
 
 #[test]
 fn others_read_when_the_person_wants_it() {
     let row = "Other programs on this PC can read the game through CCOmem";
     let may = "Programs that you run on this PC can read the game itself through CCOmem";
-    let ends = "Within a minute the game is not read any more.";
+    let ends = "Within a minute the game is not read any more, unless another program on this PC \
+                asks CCOmem for it.";
     let mut person = Person::at(SETTINGS, good());
     let read = person.read();
     assert!(read.contains("Only for a tool you trust that asks for it, such as an overlay."));
@@ -1737,6 +1889,18 @@ fn what_others_may_read_is_not_hidden() {
     assert!(
         text.contains("may already read the game") && !text.contains("reads and sends nothing")
     );
+    for which in [CHARACTERS, AT_HOME] {
+        let person = Person::at(which, shown.clone());
+        assert!(person
+            .read()
+            .contains("CCOmem sends nothing before you agreed to it."));
+        shown.others_read = Some(false);
+        let person = Person::at(which, shown.clone());
+        assert!(person
+            .read()
+            .contains("CCOmem reads and sends nothing before you agreed to it."));
+        shown.others_read = Some(true);
+    }
 }
 
 #[test]
@@ -1748,8 +1912,9 @@ fn the_first_x_says_what_goes_on() {
         asked,
         [
             "CCOmem goes on without its window.|While the game runs it is read, and what you \
-             allowed is sent. To end it, choose Quit CCOmem in the menu of its icon, or under \
-             Settings.|Quit CCOmem|OK"
+             allowed is sent. To open this window again, click CCOmem in the Start menu. To end \
+             CCOmem, choose Quit CCOmem under Settings, or click the small arrow beside the clock, \
+             right-click the CCOmem icon and choose it there.|Quit CCOmem|OK"
         ]
     );
     assert_eq!(person.jobs(), [Job::ToldOfClosing]);
@@ -1768,6 +1933,45 @@ fn the_first_x_says_what_goes_on() {
     person.screen.yes.set(true);
     person.hear(Event::Closed);
     assert!(person.screen.ended.get());
+}
+
+/// Who closes the window before anything can be sent is not told that it is. A step is missing, and
+/// that is said once in each run. The usual words come as soon as they are true.
+#[test]
+fn the_first_x_says_that_a_step_is_missing() {
+    let missing = "CCOmem is not ready yet.|Nothing is sent before you have agreed to the notice \
+                   and linked this PC. To go on with that, click CCOmem in the Start menu.|Quit \
+                   CCOmem|OK";
+    let close = |person: &mut Person| {
+        person.hear(Event::Opened);
+        person.hear(Event::Closed);
+        person.screen.asked.take()
+    };
+    let not_agreed = Shown {
+        agreed: false,
+        ..good()
+    };
+    let mut over = good();
+    over.link.as_mut().unwrap().ended = Some(LinkEnd::OnTheSite);
+    for shown in [not_agreed, agreed(), over] {
+        let mut person = Person::at(STATUS, shown);
+        assert_eq!(close(&mut person), [missing]);
+        // What is kept for good is that the other words were said, and they were not.
+        assert_eq!(person.jobs(), []);
+        assert!(close(&mut person).is_empty());
+        person.change(|shown| *shown = good());
+        assert!(close(&mut person)[0].starts_with("CCOmem goes on without its window."));
+        assert_eq!(person.jobs(), [Job::ToldOfClosing]);
+    }
+    // Home Assistant alone is somebody to send to.
+    let mut person = Person::at(STATUS, at_home());
+    assert!(close(&mut person)[0].starts_with("CCOmem goes on without its window."));
+    // With a CCOmem that is too old for the site neither is true.
+    let mut too_old = good();
+    too_old.link.as_mut().unwrap().ended = Some(LinkEnd::TooOld);
+    let mut person = Person::at(STATUS, too_old);
+    assert!(close(&mut person).is_empty());
+    assert_eq!(person.jobs(), []);
 }
 
 #[test]

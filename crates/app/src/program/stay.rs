@@ -10,7 +10,6 @@ use super::{Ended, Silent, Start, WRONG_WORDS};
 use crate::jobs::{Jobs, Linking};
 use crate::link;
 use crate::outside::{Clock, PcClock, Stop};
-use crate::startstop::BUSY;
 use crate::state::{App, Held, Home};
 use crate::supervisor::Supervisor;
 use crate::window::MainWindow;
@@ -43,7 +42,16 @@ const TOO_MANY_RIGHTS: &str = "CCOmem was started with administrator rights. It 
                                them and does not use them. Open it again without \"Run as \
                                administrator\".";
 
-const NO_ANSWER: &str = "CCOmem is running, but its window did not open. Try again in a moment.";
+const NO_ANSWER: &str =
+    "CCOmem is running, but its window did not open. Try again in a moment. If \
+                         this stays, restart the PC.";
+
+const BUSY: &str = "CCOmem is busy with something else at the moment. Try again in a minute. If \
+                    this stays, restart the PC.";
+
+/// What kept it from beginning stands in the log file, with a number.
+const OWN_FILES: &str = "CCOmem could not start, because it cannot use its own files. Is the disk \
+                         full? If not, restart the PC and open CCOmem again.";
 
 /// How the program was started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +90,7 @@ pub(super) fn stay(start: Start, words: &[&str]) -> Ended {
     if let Err(error) = home.forget_end() {
         note(&home, "not-started", error.name);
         if way == Way::Window {
-            say(&start, &format!("{error}."));
+            say(&start, OWN_FILES);
         }
         return Ended::early(ExitCode::FAILURE);
     }
@@ -128,7 +136,7 @@ fn only_one(start: &Start, home: &Home, way: Way) -> Result<Held, Ended> {
             Err(error) => {
                 note(home, "not-started", error.name);
                 if way == Way::Window {
-                    say(start, &format!("{error}."));
+                    say(start, OWN_FILES);
                 }
                 return Err(Ended::early(ExitCode::FAILURE));
             }

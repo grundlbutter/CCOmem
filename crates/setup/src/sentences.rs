@@ -69,8 +69,8 @@ pub const NO_SERVICE_NOTE: &str =
 
 /// What the two choices of start mean. It stands below them.
 pub const WHAT_THE_CHOICES_MEAN: &str =
-    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
-     while you have opened it from the Start menu.";
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it runs from the \
+     moment you open it in the Start menu until you choose Quit CCOmem.";
 
 /// Stands below that, and alone where there is nothing to choose.
 pub const AT_YOUR_OWN_RISK: &str =
@@ -83,9 +83,11 @@ pub const INSTALL_BUTTON: &str = "Install";
 /// The button that changes nothing. Every window that asks has it.
 pub const CANCEL_BUTTON: &str = "Cancel";
 
-/// The last line of the page with the choices.
+/// The last line of the page with the choices. The programs are not signed, and Windows says so
+/// in its own words: who was not told of that says no.
 pub const BEFORE_WINDOWS_ASKS: &str =
-    "Next, Windows asks for permission to install. Nothing on this PC has changed yet.";
+    "Next, Windows asks whether this app from an unknown publisher may make changes to your \
+     device: click Yes there. Nothing on this PC has changed yet.";
 
 /// Said in a window when the person answered Windows' question for permission with no.
 pub const NOTHING_INSTALLED: &str = "Nothing was installed.";
@@ -100,8 +102,14 @@ pub const TO_INSTALL_PRESS: &str = "To install CCOmem, start setup again and cli
 pub const TO_INSTALL_ALLOW: &str =
     "To install CCOmem, start setup again and answer Windows' question with Yes.";
 
-/// What the window says that stands there while setup is at work.
-pub const INSTALLING: &str = "Installing CCOmem. This takes up to a minute.";
+/// What the window says that stands there while setup is at work. Windows' question comes in that
+/// time, and it can wait behind other windows.
+pub const INSTALLING: &str =
+    "Installing CCOmem. Windows asks you first: click Yes. If you do not see its question, look \
+     for a flashing shield on the taskbar. Then it takes up to a minute.";
+
+/// The same when setup has administrator rights already, so that Windows asks nothing.
+pub const INSTALLING_WITH_RIGHTS: &str = "Installing CCOmem. This takes up to a minute.";
 
 /// The large line of the last window of an install.
 pub const INSTALLED: &str = "CCOmem is installed.";
@@ -109,17 +117,18 @@ pub const INSTALLED: &str = "CCOmem is installed.";
 /// What stands under it. Setup does not look into the person's own files, so this has to be
 /// true for a person who is new to CCOmem and for one whose link from before still stands.
 pub const SENT_WHILE_LINKED: &str =
-    "CCOmem sends to the site only while this PC is linked, and only the characters you said \
-     yes to. If this PC was linked before, it still is, and Home Assistant stays as you set it \
-     up. You can unlink and delete your data at any time, in your account on the site.";
+    "Are you new to CCOmem? Then one step is left: open CCOmem and link this PC to your account \
+     on the site. Nothing goes there before that. If this PC was linked before, it still is, and \
+     Home Assistant stays as you set it up. CCOmem sends only characters that you allowed. You \
+     can unlink and delete your data at any time, in your account on the site.";
 
 /// Added to it: nothing of CCOmem is to be seen after an install, so this says where to look.
 pub const IN_THE_START_MENU: &str = "You find CCOmem in the Start menu at any time.";
 
 /// Stands first when the reader's service did not start.
 pub const RESTART_FOR_THE_READER: &str =
-    "CCOmem works only while its reader runs. Restart this PC: Windows then starts the reader. \
-     If CCOmem still does not find it, start setup once more.";
+    "CCOmem works only while its game reader runs. Restart this PC: Windows then starts it. If \
+     CCOmem still does not find it, start setup once more.";
 
 /// The button of the last window of an install that opens the app's window.
 pub const OPEN_BUTTON: &str = "Open CCOmem";
@@ -181,6 +190,20 @@ pub const PROGRAMS_ARE_THERE: &str =
      Apps, Installed apps, and uninstall CCOmem there. If it is not in that list, an \
      administrator can delete the folder %ProgramFiles%\\CCOmem.";
 
+/// Added when a file was not what setup had written. What was there before is back.
+pub const A_FILE_WAS_TAKEN: &str =
+    "Nothing was changed. A virus scanner may have taken the file away. Restart this PC, then \
+     start setup again. If this stays, tell the person who gave you CCOmem what stands here.";
+
+/// Added when setup had to give up before it changed anything, and a restart is likely to help.
+pub const RESTART_AND_TRY_AGAIN: &str =
+    "Nothing was changed. Restart this PC, then start setup again.";
+
+/// Added when the install folder is none that setup may use.
+pub const DELETE_THE_FOLDER_FIRST: &str =
+    "Nothing was changed. An administrator has to delete the folder %ProgramFiles%\\CCOmem first. \
+     Then start setup again.";
+
 /// Added to the sentence of a step that found a program of CCOmem running, although setup had the
 /// one of this Windows account end before.
 pub const END_IT_FIRST: &str =
@@ -206,9 +229,8 @@ pub const REMOVE_QUESTION: &str = "Remove CCOmem from this PC?";
 
 /// What that window says is removed, and what is not touched.
 pub const WHAT_IS_REMOVED: &str =
-    "This removes the CCOmem programs, the reader's service and the reader's own files from \
-     this PC. What a site holds is not touched. You delete that in your account on the site, \
-     under My data, then Options.";
+    "This removes CCOmem and its game reader from this PC. What a site holds is not touched. You \
+     delete that in your account on the site, under My data, then Options.";
 
 /// The box of that window. It is not ticked at first.
 pub const ALSO_UNLINK_BOX: &str =
@@ -219,6 +241,14 @@ pub const NO_UNLINK_WITH_RIGHTS: &str =
     "Setup was started with administrator rights, so it does not unlink this PC and leaves \
      your own CCOmem files alone. If you want them removed as well, cancel, and start setup \
      without these rights.";
+
+/// What the window says that stands there while setup removes.
+pub const REMOVING: &str =
+    "Removing CCOmem. Windows asks you first: click Yes. If you do not see its question, look for \
+     a flashing shield on the taskbar. Then it takes up to a minute.";
+
+/// The same when setup has administrator rights already.
+pub const REMOVING_WITH_RIGHTS: &str = "Removing CCOmem. This takes up to a minute.";
 
 /// The button that removes. Cancel is the default button of that window.
 pub const REMOVE_BUTTON: &str = "Remove";
@@ -280,21 +310,20 @@ pub const IN_USE_GOES_LATER: &str =
 /// Added to it when the folder of the reader could not be removed. It can also be one that
 /// setup did not make, so this says what may be in it.
 pub const DATA_LEFT: &str =
-    "The folder %ProgramData%\\CCOmem could not be removed. What the reader kept of the \
-     characters of every Windows account on this PC may still be in it. The reader's \
-     files there can be opened by administrators and the system only. To be rid of \
-     them, an administrator has to delete that folder.";
+    "The folder %ProgramData%\\CCOmem could not be removed. What the game reader kept of the \
+     characters of every Windows account on this PC may still be in it. Its files there can be \
+     opened by administrators and the system only. To be rid of them, an administrator has to \
+     delete that folder.";
 
 /// Added to it when the service could not be removed.
 pub const SERVICE_LEFT: &str =
-    "The reader's service could not be removed, and Windows may still list it. Restart this PC. \
-     If it is still there then, install CCOmem again, and uninstall it once more.";
+    "The game reader could not be removed completely, and Windows may still list it. Restart \
+     this PC. If it is still there then, install CCOmem again, and uninstall it once more.";
 
 /// Added to it when what setup wrote about CCOmem for the whole PC could not be removed.
 pub const ENTRY_LEFT: &str =
-    "CCOmem's entry among the installed programs or in the Start menu, its switch for raw \
-     access, or its folder in Windows' search path could not be removed. To remove it, install \
-     CCOmem again, and uninstall it once more.";
+    "Some of CCOmem's entries in Windows could not be removed, for example the one in the Start \
+     menu. To remove them, install CCOmem again, and uninstall it once more.";
 
 /// Added to it when the install folder stays.
 pub const PROGRAM_FOLDER_LEFT: &str =
@@ -303,8 +332,8 @@ pub const PROGRAM_FOLDER_LEFT: &str =
 
 /// Said when the removal could not begin.
 pub const FOLDERS_NOT_NAMED: &str =
-    "Windows did not say where its program folders are, so the programs, the service \
-     and the reader's own files were not removed.";
+    "Windows did not say where its program folders are, so CCOmem and its game reader were not \
+     removed.";
 
 // ---- Raw access.
 
@@ -330,7 +359,7 @@ pub const RAW_CAN_GO_OFF: &str =
      choose Settings.";
 
 /// Said when raw access was switched off.
-pub const RAW_IS_OFF: &str = "No other program can read the game through CCOmem now.";
+pub const RAW_IS_OFF: &str = "No other program can read the game itself through CCOmem now.";
 
 /// What stands below it.
 pub const RAW_CAN_COME_BACK: &str =
@@ -662,8 +691,8 @@ mod tests {
     #[test]
     fn a_failure_can_add_the_number_of_windows() {
         assert_eq!(
-            with_windows_error("The service could not be registered.", 5),
-            "The service could not be registered. Windows gave the error number 5."
+            with_windows_error("The game reader could not be stopped.", 5),
+            "The game reader could not be stopped. Windows gave the error number 5."
         );
         assert_eq!(
             with_windows_error("Not everything could be removed.", u32::MAX),
@@ -685,7 +714,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 69] = [
+    const OF_THE_WINDOWS: [(&str, &str); 75] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -702,8 +731,8 @@ mod tests {
         ),
         (
             WHAT_THE_CHOICES_MEAN,
-            "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends \
-             only while you have opened it from the Start menu.",
+            "Start with Windows: CCOmem is there whenever you play. Start when I ask: it runs \
+             from the moment you open it in the Start menu until you choose Quit CCOmem.",
         ),
         (
             AT_YOUR_OWN_RISK,
@@ -714,7 +743,8 @@ mod tests {
         (CANCEL_BUTTON, "Cancel"),
         (
             BEFORE_WINDOWS_ASKS,
-            "Next, Windows asks for permission to install. Nothing on this PC has changed yet.",
+            "Next, Windows asks whether this app from an unknown publisher may make changes to \
+             your device: click Yes there. Nothing on this PC has changed yet.",
         ),
         (NOTHING_INSTALLED, "Nothing was installed."),
         (INSTALLED, "CCOmem is installed."),
@@ -730,13 +760,22 @@ mod tests {
             TO_INSTALL_ALLOW,
             "To install CCOmem, start setup again and answer Windows' question with Yes.",
         ),
-        (INSTALLING, "Installing CCOmem. This takes up to a minute."),
+        (
+            INSTALLING,
+            "Installing CCOmem. Windows asks you first: click Yes. If you do not see its \
+             question, look for a flashing shield on the taskbar. Then it takes up to a minute.",
+        ),
+        (
+            INSTALLING_WITH_RIGHTS,
+            "Installing CCOmem. This takes up to a minute.",
+        ),
         (
             SENT_WHILE_LINKED,
-            "CCOmem sends to the site only while this PC is linked, and only the characters you \
-             said yes to. If this PC was linked before, it still is, and Home Assistant stays as \
-             you set it up. You can unlink and delete your data at any time, in your account on \
-             the site.",
+            "Are you new to CCOmem? Then one step is left: open CCOmem and link this PC to your \
+             account on the site. Nothing goes there before that. If this PC was linked before, \
+             it still is, and Home Assistant stays as you set it up. CCOmem sends only \
+             characters that you allowed. You can unlink and delete your data at any time, in \
+             your account on the site.",
         ),
         (
             IN_THE_START_MENU,
@@ -744,8 +783,8 @@ mod tests {
         ),
         (
             RESTART_FOR_THE_READER,
-            "CCOmem works only while its reader runs. Restart this PC: Windows then starts the \
-             reader. If CCOmem still does not find it, start setup once more.",
+            "CCOmem works only while its game reader runs. Restart this PC: Windows then starts \
+             it. If CCOmem still does not find it, start setup once more.",
         ),
         (OPEN_BUTTON, "Open CCOmem"),
         (CLOSE_BUTTON, "Close"),
@@ -799,6 +838,21 @@ mod tests {
              list, an administrator can delete the folder %ProgramFiles%\\CCOmem.",
         ),
         (
+            A_FILE_WAS_TAKEN,
+            "Nothing was changed. A virus scanner may have taken the file away. Restart this PC, \
+             then start setup again. If this stays, tell the person who gave you CCOmem what \
+             stands here.",
+        ),
+        (
+            RESTART_AND_TRY_AGAIN,
+            "Nothing was changed. Restart this PC, then start setup again.",
+        ),
+        (
+            DELETE_THE_FOLDER_FIRST,
+            "Nothing was changed. An administrator has to delete the folder \
+             %ProgramFiles%\\CCOmem first. Then start setup again.",
+        ),
+        (
             END_IT_FIRST,
             "CCOmem is still open. Click the small arrow beside the clock, right-click the CCOmem \
              icon and choose Quit CCOmem. Close every console window of CCOmem. If somebody else \
@@ -819,9 +873,17 @@ mod tests {
         (REMOVE_QUESTION, "Remove CCOmem from this PC?"),
         (
             WHAT_IS_REMOVED,
-            "This removes the CCOmem programs, the reader's service and the reader's own \
-             files from this PC. What a site holds is not touched. You delete that in your \
-             account on the site, under My data, then Options.",
+            "This removes CCOmem and its game reader from this PC. What a site holds is not \
+             touched. You delete that in your account on the site, under My data, then Options.",
+        ),
+        (
+            REMOVING,
+            "Removing CCOmem. Windows asks you first: click Yes. If you do not see its \
+             question, look for a flashing shield on the taskbar. Then it takes up to a minute.",
+        ),
+        (
+            REMOVING_WITH_RIGHTS,
+            "Removing CCOmem. This takes up to a minute.",
         ),
         (
             ALSO_UNLINK_BOX,
@@ -887,22 +949,21 @@ mod tests {
         ),
         (
             DATA_LEFT,
-            "The folder %ProgramData%\\CCOmem could not be removed. What the reader \
-             kept of the characters of every Windows account on this PC may still be in \
-             it. The reader's files there can be opened by administrators and the \
-             system only. To be rid of them, an administrator has to delete that \
-             folder.",
+            "The folder %ProgramData%\\CCOmem could not be removed. What the game reader kept \
+             of the characters of every Windows account on this PC may still be in it. Its files \
+             there can be opened by administrators and the system only. To be rid of them, an \
+             administrator has to delete that folder.",
         ),
         (
             SERVICE_LEFT,
-            "The reader's service could not be removed, and Windows may still list it. Restart \
-             this PC. If it is still there then, install CCOmem again, and uninstall it once more.",
+            "The game reader could not be removed completely, and Windows may still list it. \
+             Restart this PC. If it is still there then, install CCOmem again, and uninstall it \
+             once more.",
         ),
         (
             ENTRY_LEFT,
-            "CCOmem's entry among the installed programs or in the Start menu, its switch for raw \
-             access, or its folder in Windows' search path could not be removed. To remove it, \
-             install CCOmem again, and uninstall it once more.",
+            "Some of CCOmem's entries in Windows could not be removed, for example the one in \
+             the Start menu. To remove them, install CCOmem again, and uninstall it once more.",
         ),
         (
             PROGRAM_FOLDER_LEFT,
@@ -912,8 +973,8 @@ mod tests {
         ),
         (
             FOLDERS_NOT_NAMED,
-            "Windows did not say where its program folders are, so the programs, the \
-             service and the reader's own files were not removed.",
+            "Windows did not say where its program folders are, so CCOmem and its game reader \
+             were not removed.",
         ),
         (
             RAW_QUESTION,
@@ -938,7 +999,7 @@ mod tests {
         ),
         (
             RAW_IS_OFF,
-            "No other program can read the game through CCOmem now.",
+            "No other program can read the game itself through CCOmem now.",
         ),
         (
             RAW_CAN_COME_BACK,

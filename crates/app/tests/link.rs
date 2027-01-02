@@ -485,6 +485,21 @@ fn a_way_back_never_seen_undoes_the_link() {
     pc.check_nothing_left();
 }
 
+/// Another account was open in the browser that came back, and the site ended the attempt. It does
+/// not say so, and no new request can help.
+#[test]
+fn an_attempt_that_the_site_ended_is_over() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    let over = json!({"ok": false, "error": "unknown-key"});
+    let answer = ("/v1/link/confirm", 401, over);
+    pc.door.lock().unwrap().instead.push_back(answer);
+    assert_eq!(pc.link(), Err(NotLinked::EndedThere));
+    let paths = ["/v1/link", "/v1/link/confirm", "/v1/link/undo"];
+    assert_eq!(pc.paths(), paths);
+    assert!(pc.said("This PC was NOT linked: the site ended this attempt. Most often the browser"));
+    pc.check_nothing_left();
+}
+
 #[test]
 fn a_no_undoes_the_link() {
     let pc = Pc::new(Plays::HandOver, &[(QUESTION, "maybe"), ("yes or no", "no")]);

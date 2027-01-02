@@ -97,7 +97,7 @@ const COMMANDS: &str = "  ccomem                          where things stand and
   ccomem ha setup                 connect your Home Assistant
   ccomem ha test | ha off         send it a test message | forget it
   ccomem install | uninstall      start the installed setup program
-  ccomem raw on | raw off         have setup switch raw access
+  ccomem raw on | raw off         let other programs read the game | do not
   ccomem help | version           this list | the version of the program";
 
 /// What is said when setup was started.

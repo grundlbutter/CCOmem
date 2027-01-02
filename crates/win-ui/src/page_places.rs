@@ -380,7 +380,7 @@ impl<'a, 'b> Flow<'a, 'b> {
     fn tick(&mut self, id: Id, words: &str, ticked: bool, on: bool) {
         self.end_head();
         let h = self.placer.tick_height(words, self.w);
-        let side = self.px(TICK_SIDE);
+        let side = self.placer.scale.with_text(TICK_SIDE);
         // The box takes clicks beside its words, but not in the empty half of the page.
         let words_w = self.measure(words, Face::Body, (self.w - side).max(1)).w;
         let place = Place {

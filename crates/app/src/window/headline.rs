@@ -161,13 +161,17 @@ pub fn chosen(shown: &Shown, choice: Choice) -> usize {
 fn site(shown: &Shown) -> Option<State> {
     let (sent, waiting) = (chosen(shown, Choice::Send), chosen(shown, Choice::NotAsked));
     match (sent, waiting) {
-        (0, 0) if shown.characters.is_empty() => return None,
-        (0, 0) if chosen(shown, Choice::Never) == 0 => return Some(State::KeptAway),
-        (0, 0) => return Some(State::NoneAllowed),
-        (0, waiting) => return Some(State::FirstWaits(waiting)),
-        (_, 0) => {}
-        (_, waiting) => return Some(State::Waits(waiting)),
+        (0, 0) if shown.characters.is_empty() => None,
+        (0, 0) if chosen(shown, Choice::Never) == 0 => Some(State::KeptAway),
+        (0, 0) => Some(State::NoneAllowed),
+        (0, waiting) => Some(State::FirstWaits(waiting)),
+        (_, 0) => uploads(shown),
+        (_, waiting) => Some(State::Waits(waiting)),
     }
+}
+
+/// Why the characters that are allowed do not get through to the site, or that they are about to.
+fn uploads(shown: &Shown) -> Option<State> {
     let upload = &shown.facts.upload;
     let later = upload.later.filter(|&later| later > shown.now);
     match (upload.came, later) {
@@ -340,15 +344,16 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
         State::TooOld => (
             needs_you(),
             "This CCOmem is too old for the site".into(),
-            "Nothing is sent. Get the new CCOmem and install it over this one. Your link stays."
+            "Nothing goes to the site. Get the new CCOmem and install it over this one. Your link \
+             stays."
                 .into(),
             where_to_get(),
         ),
         State::UnknownBuild => (
             needs_you(),
             UNKNOWN_BUILD.into(),
-            "The game was updated. Nothing new is sent until there is a new CCOmem. A report \
-             helps to make it."
+            "The game was updated, and this CCOmem cannot read the new one. A report helps to make \
+             a CCOmem that can."
                 .into(),
             report(),
         ),
@@ -383,15 +388,15 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
         ),
         State::FirstWaits(waiting) => (
             needs_you(),
-            "Nothing is sent yet: choose your characters".into(),
+            "Nothing goes to the site yet: choose your characters".into(),
             match waiting {
                 1 => format!(
-                    "CCOmem found {}. Nothing of it is sent before you say yes.",
+                    "CCOmem found {}. Nothing of it goes to the site before you say yes.",
                     who_waits(shown)
                 ),
                 _ => format!(
-                    "CCOmem found {waiting} characters. Nothing of them is sent before you say \
-                     yes."
+                    "CCOmem found {waiting} characters. Nothing of them goes to the site before \
+                     you say yes."
                 ),
             },
             choose(),
@@ -400,15 +405,19 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
             needs_you(),
             "A new character waits for your answer".into(),
             format!(
-                "{} is not sent before you say yes. Your other characters go on as before.",
-                who_waits(shown)
+                "{} does not go to the site before you say yes. {}",
+                who_waits(shown),
+                the_others(shown)
             ),
             choose(),
         ),
         State::Waits(waiting) => (
             needs_you(),
             format!("{waiting} new characters wait for your answer"),
-            "They are not sent before you say yes. Your other characters go on as before.".into(),
+            format!(
+                "They do not go to the site before you say yes. {}",
+                the_others(shown)
+            ),
             choose(),
         ),
         State::NoneAllowed => (
@@ -581,7 +590,7 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
 }
 
 const UNKNOWN_BUILD: &str = "CCOmem does not know this version of the game yet";
-const NONE_SENT: &str = "None of your characters is sent";
+const NONE_SENT: &str = "None of your characters goes to the site";
 const NO_ANSWER: &str = "The site did not answer";
 const NOT_AT_HOME: &str = "Home Assistant does not get your characters";
 
@@ -615,6 +624,18 @@ fn host(shown: &Shown) -> &str {
     match shown.site.len() {
         1..=30 => &shown.site,
         _ => "the site",
+    }
+}
+
+/// What becomes of those that are allowed while a new one waits. Nothing else on the page says
+/// it as long as nobody has answered.
+fn the_others(shown: &Shown) -> &'static str {
+    match uploads(shown) {
+        // What cures itself is no trouble.
+        None | Some(State::FirstUpload | State::SiteWaits | State::ClockCured(_)) => {
+            "Your other characters go on as before."
+        }
+        Some(_) => "The others do not get through: see Last upload.",
     }
 }
 

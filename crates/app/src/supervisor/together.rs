@@ -152,14 +152,24 @@ impl<'a> Together<'a> {
             told_of_closing: store.get(TOLD_OF_CLOSING) == Some(Value::Bool(true)),
             ..Shown::default()
         };
-        if !shown.agreed {
-            // Nobody was asked, and what the loop said before is over.
-            return Ok(shown);
-        }
         let last = match &link {
             Some(link) => home.last(&link.key_id)?,
             None => Last::default(),
         };
+        // The person can end a link also where the notice is not agreed to, or not to this one.
+        shown.link = link.as_ref().map(|link| Linked {
+            ended: End::kept(&last).and_then(LinkEnd::of).or(facts.link_ended),
+            key_id: link.key_id.clone(),
+            account: link.account.clone(),
+            site_name: link.site_name.clone(),
+            goes_to: link.upload.host_line(),
+            since: link.linked_at,
+            send_new: link.send_new,
+        });
+        if !shown.agreed {
+            // Nobody was asked, and what the loop said before is over.
+            return Ok(shown);
+        }
         if facts.upload.time.is_none() {
             // The loop did not come to it yet, or has nothing to do.
             let known = Known::of(&last);
@@ -175,15 +185,6 @@ impl<'a> Together<'a> {
             .iter()
             .filter_map(|one| one.seen.clone())
             .collect();
-        shown.link = link.map(|link| Linked {
-            ended: End::kept(&last).and_then(LinkEnd::of).or(facts.link_ended),
-            key_id: link.key_id,
-            account: link.account,
-            site_name: link.site_name,
-            goes_to: link.upload.host_line(),
-            since: link.linked_at,
-            send_new: link.send_new,
-        });
         shown.facts = facts;
         Ok(shown)
     }

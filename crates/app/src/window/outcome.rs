@@ -25,7 +25,10 @@ fn wrong(text: impl Into<String>) -> Part {
 }
 
 pub fn busy() -> Part {
-    to_do("CCOmem is still busy with something else. Try again in a moment.")
+    to_do(
+        "CCOmem is still busy with something else. Is a window of its setup open? Then answer \
+         that one first. If not, try again in a moment.",
+    )
 }
 
 pub fn other_link() -> Part {
@@ -78,8 +81,8 @@ pub fn unlinked(came: Unlinked) -> Part {
     match came.told {
         true => well("This PC is unlinked. Nothing is sent to the site any more."),
         false => to_do(
-            "This PC is unlinked, and nothing is sent any more. The site could not be told. If My \
-             data lists this PC, unlink it there.",
+            "This PC is unlinked, and nothing goes to the site any more. The site could not be \
+             told. If this PC still stands there under My data, Options, unlink it there.",
         ),
     }
 }
@@ -115,8 +118,8 @@ fn no_reader(why: NoReader) -> Part {
              it back."
         }
         NoReader::Declined => {
-            "The game reader was not started, for Windows got no permission. To start it, click \
-             Start it again and then Yes."
+            "The game reader was not started: Windows got no permission. Click Start it once \
+             more, and answer Windows with Yes."
         }
         NoReader::Failed(_) | NoReader::NotRunning | NoReader::NotStarted(_) => {
             "The game reader did not start. Restart this PC. If this stays, start the setup file \
@@ -132,13 +135,29 @@ pub fn reader(came: Result<(), NoReader>) -> Part {
     }
 }
 
-/// Setup was to repair or to remove the program. `None` when its windows are open: then this
-/// program has to end, for setup changes its file.
+/// Setup is at work in windows of its own. It ends this program itself, after the person's yes.
+pub fn setup_is_open(removes: bool) -> Part {
+    let text = match removes {
+        true => {
+            "Setup asks you in a window of its own. Nothing is removed before you click Remove \
+             there."
+        }
+        false => {
+            "Setup opens in a window of its own. Go through it once more: it puts the missing \
+             part back. Your link stays."
+        }
+    };
+    row(waits(), text, None)
+}
+
+/// Setup was to repair or to remove the program. Who clicks Cancel there has changed nothing,
+/// and this program goes on. `None` when there is nothing left to go on with.
 pub fn setup(came: Setup, removes: bool) -> Option<Part> {
     let by_windows = "Open Windows' Settings, Apps, Installed apps, and uninstall CCOmem there.";
     Some(match (came, removes) {
         (Setup::Opened, _) | (Setup::Ended(0), true) => return None,
         (Setup::Ended(0), false) => well("CCOmem is repaired."),
+        (Setup::Ended(CANCELLED), _) => well("Nothing was changed."),
         (_, true) => to_do(format!("CCOmem was not removed. {by_windows}")),
         (Setup::NotThere, false) => to_do(
             "Setup is not on this PC any more. Start the setup file with which you installed \
@@ -209,12 +228,13 @@ fn not_copied() -> Part {
     to_do("Another program holds what is copied at the moment. Try again.")
 }
 
-pub fn looks_again() -> Part {
-    row(
-        waits(),
-        "CCOmem looks at the game once more. What it finds stands on the page Status.",
-        None,
-    )
+/// `looks`: whether CCOmem looks at the game at all.
+pub fn looks_again(looks: bool) -> Part {
+    let text = match looks {
+        true => "CCOmem looks at the game once more. What it finds stands on the page Status.",
+        false => "CCOmem does not look at the game yet. What is missing stands on the page Status.",
+    };
+    row(waits(), text, None)
 }
 
 pub fn no_notice() -> Part {
