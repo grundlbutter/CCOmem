@@ -3,9 +3,8 @@
 How to build CCOmem from the source in this repository, and how to run its checks. Written for somebody who
 has never built a Rust program. (Rust is the programming language that CCOmem is written in.)
 
-No release exists yet. The commands below build and test what is in the repository today: all the parts of
-version 0.1 that [DESIGN.md](DESIGN.md) names. They were run with the one toolchain that this page names,
-and with no other.
+No release exists yet. The commands below build and test what is in the repository today: all the parts that
+[DESIGN.md](DESIGN.md) names. They were run with the one toolchain that this page names, and with no other.
 
 ## 1. What you need
 
@@ -103,12 +102,20 @@ second job beside them builds what a release holds and installs it on a machine 
 - **No network**, once Cargo has fetched the dependencies. Where a test needs a web server, it starts one of
   its own on a loopback address of the PC (`127.0.0.1`): an address that only programs on the same PC can
   reach. No test talks to a site, to a Home Assistant or to another machine.
+- **No place on your screen.** The tests of the windows open real ones and press their buttons, on a desktop
+  of their own that Windows shows on no screen (`crates/win-ui/src/desk.rs`). You see nothing of them, and the
+  window you work in keeps the keyboard. Nothing goes beside the clock, and what you have copied stays: the
+  test of copying has a clipboard of its own.
+
+**Run the tests while your PC is not locked.** While it is, Windows gives the clipboard to nobody. The test of
+copying then tries nothing, and passes all the same.
 
 The repository also holds small programs for tests, and for trying a part by hand. **None of them reads a
 running game**, and none is part of what gets installed:
 
 | Program | What it does |
 |---|---|
+| `crates/app/examples/pages.rs` | draws every page of the window as a picture (see below) |
 | `crates/core/examples/bookdump.rs` | makes a book from lines of text and prints it |
 | `crates/core/examples/buildsdump.rs` | prints the table of numbers per game build |
 | `crates/core/examples/clientdump.rs` | makes one look at a game client whose memory is typed in or piped in |
@@ -116,9 +123,19 @@ running game**, and none is part of what gets installed:
 | `crates/core/examples/kindsdump.rs` | shows what the reader makes of messages given as text |
 | `crates/core/examples/pbdump.rs` | shows how one message given as text is taken apart |
 | `crates/reader/examples/standin.rs` | starts a stand-in game with made-up data, to try the reader with |
-| `crates/win-ui/examples/notice.rs` | shows the notice in a window; it keeps nothing and sends nothing |
+| `crates/win-ui/examples/notice.rs` | shows the notice in a window on your screen; it keeps nothing and sends nothing |
+| `crates/win-ui/examples/pictures.rs` | draws the notice and a few made-up pages as pictures |
 | `tools/fakegame` | the stand-in game, and the part of a test that steers it |
 | `tools/pipeclient` | the part of a test that asks a pipe |
+
+**To see a page of the window** that you changed, you need not install anything. Name a folder that is there:
+
+    cargo +stable-x86_64-pc-windows-gnu run -p ccomem-app --example pages -- <folder>
+
+It writes pictures of every page, in one state after the other, with names and numbers that are made up. They
+are files that end with `.bmp`: the usual window, a small one (`-small`) and one with large letters
+(`-large-letters`). `run -p ccomem-win-ui --example pictures -- <folder>` does the same for the notice.
+Nothing of it comes onto the screen.
 
 Two things that the tests do, and that you may want to know before you run them:
 
@@ -145,7 +162,8 @@ programs in it, use the script.
 
 Started without a word, `ccomem-setup.exe` opens its window and installs, after your yes and Windows'
 question for permission. What it does with administrator rights is tried at every change on a machine that is
-thrown away afterwards (section 4.2). Nobody has gone through its windows on a PC that somebody uses yet.
+thrown away afterwards (section 4.2). What has been tried on a PC that somebody uses, and what has not, stands
+in the [README](../README.md) under "The state of the project".
 
 ### 4.1 Everything that a release holds, with one command
 
@@ -193,18 +211,24 @@ your own PC.
 
 Its second job builds what a release holds and installs it for real, with `tools\try-setup\try-setup.ps1`. An
 ordinary Windows account of that machine then plays the stand-in game, and the installed reader reads it as a
-Windows service. The job also switches raw access, installs again in the other ways, and removes everything.
-Then it installs, repairs and removes CCOmem once more as a person does, through setup's windows and with the
-commands `ccomem install` and `ccomem uninstall`. What it saw stands in the notes of the run. The script makes
-Windows accounts and leaves them there, so it refuses to start anywhere but on a machine of GitHub's that is
-thrown away afterwards. Two things it cannot try: Windows' question for permission, which those machines do
-not ask, and the real game.
+Windows service. The job also lets other programs read the game and takes that back, installs again in the
+other ways, also while CCOmem runs, and removes everything. Then it does as a person does: it installs through
+setup's windows, opens CCOmem from the last of them and from the Start menu, reads each page of its window,
+closes that with the X, ends CCOmem with `ccomem stop` and with "Quit CCOmem", and removes it with the button
+under "Settings". What it saw stands in the notes of the run. The script makes Windows accounts and leaves
+them there, so it refuses to start anywhere but on a machine of GitHub's that is thrown away afterwards. What
+it cannot try: Windows' question for permission, which those machines do not ask; the icon beside the clock;
+a link to a site; and the real game.
 
 ### 4.3 Development builds, and what a hash says
 
 The app can also be built with the cargo feature `stand-in` (a switch that is set when a program is built).
 That is for tests and development, and never used for a release. Such a build says DEVELOPMENT BUILD in its
-first line and in `status`, and refuses to run with administrator rights ([DESIGN.md](DESIGN.md), section 2).
+first line, in `status` and under "Settings", and refuses to run with administrator rights
+([DESIGN.md](DESIGN.md), section 2). It has tests of its own. GitHub's checks do not run them, for the
+programs have administrator rights there. Run them yourself after a change to the app:
+
+    cargo +stable-x86_64-pc-windows-gnu test -p ccomem-app --all-targets --features stand-in --locked
 
 **Do not expect two builds to give the same bytes.** The hash of a file that you built says nothing about a
 file that somebody else built, and a difference between the two proves nothing either way.
