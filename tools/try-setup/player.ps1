@@ -117,12 +117,14 @@ switch ($Do) {
         # Of the three programs one that does not run now, for the file of one that runs is refused
         # to everybody.
         $app = Join-Path $programs 'ccomem.exe'
+        $inStart = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CCOmem.lnk'
         Test-Refused 'stop the service' { Invoke-ServiceControl @('stop', 'CCOmemReader') }
         Test-Refused 'disable the service' { Invoke-ServiceControl @('config', 'CCOmemReader', 'start=', 'disabled') }
         Test-Refused 'remove the service' { Invoke-ServiceControl @('delete', 'CCOmemReader') }
         Test-Refused 'put a file beside the programs' { [System.IO.File]::WriteAllText((Join-Path $programs 'new.txt'), 'x') }
         Test-Refused 'change a program' { [System.IO.File]::OpenWrite($app).Dispose() }
         Test-Refused 'rename a program' { [System.IO.File]::Move($app, "$app.moved") }
+        Test-Refused 'change the entry in the Start menu' { [System.IO.File]::OpenWrite($inStart).Dispose() }
         Test-Refused 'look into the data folder' { [System.IO.Directory]::GetFileSystemEntries((Join-Path $env:ProgramData 'CCOmem')) }
         Test-Refused 'switch raw access on' { New-Item -Path 'HKLM:\SOFTWARE\CCOmem' -Force | New-ItemProperty -Name 'RawApi' -Value 1 }
         Test-Refused 'make a pipe of the same name' { (New-Object IO.Pipes.NamedPipeServerStream 'ccomem-data', 'InOut', 32).Dispose() }

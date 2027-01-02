@@ -102,7 +102,8 @@ fn way_to(path: &str) -> Option<Vec<u8>> {
     let mut way = step(&THIS_PC)?;
     // `X:\`, in a place of 22 bytes.
     let mut root = vec![DRIVE];
-    root.extend(drive.bytes().chain([b'\\']));
+    root.extend(drive.bytes());
+    root.push(b'\\');
     root.resize(1 + 22, 0);
     way.extend(step(&root)?);
     for folder in folders {

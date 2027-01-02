@@ -32,6 +32,7 @@ $Installed = Join-Path $Programs 'ccomem-setup.exe'
 $Service = 'CCOmemReader'
 $Entry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CCOmem'
 $Switch = 'HKLM:\SOFTWARE\CCOmem'
+$StartEntry = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CCOmem.lnk'
 $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 # A folder that the ordinary accounts can read, for what they start.
@@ -158,39 +159,92 @@ function Invoke-Player($Player, [string[]] $Words) {
     return Invoke-Program $PowerShell (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $file) + $Words) $Player
 }
 
+# The windows that a program has on the screen.
+function Get-Windows($Of) {
+    $element = [System.Windows.Automation.AutomationElement]
+    $itsOwn = New-Object System.Windows.Automation.PropertyCondition ($element::ProcessIdProperty), ($Of.Id)
+    return @($element::RootElement.FindAll('Children', $itsOwn))
+}
+
+# Looks for a button in the windows of a program. Gives it, and all that its window says, or nothing
+# when no window has one of that name.
+function Find-Button($Of, [string] $Button) {
+    $every = [System.Windows.Automation.Condition]::TrueCondition
+    foreach ($window in (Get-Windows $Of)) {
+        foreach ($part in $window.FindAll('Descendants', $every)) {
+            # Each button is a window of its own, inside the other.
+            if ($part.Current.Name -eq $Button -and $part.Current.NativeWindowHandle) {
+                return [pscustomobject] @{
+                    Target = [IntPtr] $part.Current.NativeWindowHandle
+                    Said = [Trial.Window]::Words($window.Current.NativeWindowHandle)
+                }
+            }
+        }
+    }
+}
+
 # Waits until a program shows a window with this button, and presses it until it is gone. Gives all
 # that the window says, or nothing when no such window came.
 function Push-Button($Of, [string] $Button, [int] $Seconds = 60) {
-    $element = [System.Windows.Automation.AutomationElement]
-    $itsOwn = New-Object System.Windows.Automation.PropertyCondition ($element::ProcessIdProperty), ($Of.Id)
-    $every = [System.Windows.Automation.Condition]::TrueCondition
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while (-not $Of.HasExited -and $clock.Elapsed.TotalSeconds -lt $Seconds) {
-        foreach ($window in $element::RootElement.FindAll('Children', $itsOwn)) {
-            $target = [IntPtr]::Zero
-            foreach ($part in $window.FindAll('Descendants', $every)) {
-                # Each button is a window of its own, inside the other.
-                if ($part.Current.Name -eq $Button -and $part.Current.NativeWindowHandle) {
-                    $target = [IntPtr] $part.Current.NativeWindowHandle
+        $found = Find-Button $Of $Button
+        if ($found) {
+            do {
+                # The message that clicks a button: BM_CLICK. One that comes while the window is
+                # still on its way up is lost.
+                [void] [Trial.Window]::PostMessage($found.Target, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+                $until = $clock.Elapsed.TotalSeconds + 1
+                while ([Trial.Window]::IsWindow($found.Target) -and $clock.Elapsed.TotalSeconds -lt $until) {
+                    Start-Sleep -Milliseconds 50
                 }
-            }
-            if ($target -ne [IntPtr]::Zero) {
-                $said = [Trial.Window]::Words($window.Current.NativeWindowHandle)
-                do {
-                    # The message that clicks a button: BM_CLICK. One that comes while the window is
-                    # still on its way up is lost.
-                    [void] [Trial.Window]::PostMessage($target, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
-                    $until = $clock.Elapsed.TotalSeconds + 1
-                    while ([Trial.Window]::IsWindow($target) -and $clock.Elapsed.TotalSeconds -lt $until) {
-                        Start-Sleep -Milliseconds 50
-                    }
-                } while ([Trial.Window]::IsWindow($target) -and $clock.Elapsed.TotalSeconds -lt $Seconds)
-                return $said
-            }
+            } while ([Trial.Window]::IsWindow($found.Target) -and $clock.Elapsed.TotalSeconds -lt $Seconds)
+            return $found.Said
         }
         Start-Sleep -Milliseconds 200
     }
     return ''
+}
+
+# Waits until a window of a program says this, and gives all that it says, or nothing when none did.
+function Wait-Said($Of, [string] $Text, [int] $Seconds = 60) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $Of.HasExited -and $clock.Elapsed.TotalSeconds -lt $Seconds) {
+        foreach ($window in (Get-Windows $Of)) {
+            try {
+                $said = [Trial.Window]::Words($window.Current.NativeWindowHandle)
+            } catch {
+                # It closed a moment ago.
+                continue
+            }
+            if ($said -match $Text) {
+                return $said
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return ''
+}
+
+# Waits for a button, presses it once, and waits until a window says this. It is for a window that
+# stays when its button was pressed: Push-Button would press again and again. Gives all that the
+# window says in the end, or nothing.
+function Push-Once($Of, [string] $Button, [string] $Until, [int] $Seconds = 60) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not (Find-Button $Of $Button)) {
+        if ($Of.HasExited -or $clock.Elapsed.TotalSeconds -ge $Seconds) {
+            return ''
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    # The window is up after that, and the button may be another one than a moment ago.
+    Start-Sleep -Seconds 1
+    $found = Find-Button $Of $Button
+    if (-not $found) {
+        return ''
+    }
+    [void] [Trial.Window]::PostMessage($found.Target, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+    return Wait-Said $Of $Until $Seconds
 }
 
 # Lets the person's own app open setup, and gives setup's process. The app does not wait for setup,
@@ -218,6 +272,32 @@ function Test-Ended($Of, [int] $Expected) {
     Test-That "setup ends with $Expected" ($status -eq $Expected) "$status"
 }
 
+# Waits until the programs of CCOmem without a console are these, by the word that each was started
+# with, and no other one.
+function Test-Background([string] $What, [string[]] $Words) {
+    $expected = @($Words | ForEach-Object { "`"$Programs\ccomemw.exe`" $_" })
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 1
+        $now = @(Get-CimInstance Win32_Process -Filter "Name='ccomemw.exe'" | ForEach-Object { $_.CommandLine })
+        $as = ($now -join '; ') -ceq ($expected -join '; ')
+    } until ($as -or $clock.Elapsed.TotalSeconds -ge 20)
+    Test-That $What $as "$($now.Count): $($now -join '; ')"
+}
+
+# The app without a console stays, also while there is nobody to send to, and ends when it is asked.
+function Test-Stays($Player, [string] $When) {
+    $quiet = Start-Program (Join-Path $Programs 'ccomemw.exe') @('run') $Player
+    $ended = $quiet.WaitForExit(8000)
+    Test-That "$When the app in the background stays" (-not $ended) $(if ($ended) { "it ended with $($quiet.ExitCode)" })
+    $stop = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('stop') $Player
+    $ended = $quiet.WaitForExit(15000)
+    Test-That "$When it ends when ccomem stop asks it to" ($stop.Status -eq 0 -and $ended) "$($stop.Status) $($stop.Said)"
+    if (-not $ended) {
+        $quiet.Kill()
+    }
+}
+
 # An account in the group Users, or for an administrator in theirs. The groups go by their numbers:
 # their names are others in other languages.
 function New-Player([string] $Name, [string] $Group = 'S-1-5-32-545') {
@@ -241,7 +321,7 @@ function Wait-Ended([int] $Seconds) {
 }
 
 # Whether something of CCOmem is on the machine: the reader's service, or one of these.
-function Test-Anything([string[]] $Of = @($Programs, $Data, $Entry, $Switch)) {
+function Test-Anything([string[]] $Of = @($Programs, $Data, $Entry, $Switch, $StartEntry)) {
     return [bool] ((Get-Reader) -or ($Of | Where-Object { Test-Path -LiteralPath $_ }))
 }
 
@@ -270,6 +350,24 @@ function Test-SearchPath([bool] $Added = $true) {
     $longer = if ($PathBefore.EndsWith(';')) { "$PathBefore$Programs;" } else { "$PathBefore;$Programs" }
     Test-That 'the folder stands once in the search path, and the rest is as before' ($now -ceq $longer) `
         $(if ($now -cne $longer) { $now })
+}
+
+# The entry in the Start menu, as Windows reads it. Nothing is started from it. The folder is looked
+# through with all that is in it, so that a second one would be found.
+function Test-StartMenu([bool] $There = $true) {
+    $folder = Split-Path $StartEntry
+    $all = @(Get-ChildItem -LiteralPath $folder -Recurse -Force | Where-Object { $_.Name -match 'CCOmem' } |
+            ForEach-Object { $_.FullName })
+    if (-not $There) {
+        Test-That 'the Start menu has nothing of CCOmem' ($all.Count -eq 0) ($all -join ' ')
+        return
+    }
+    Test-That 'the Start menu has one entry for CCOmem' `
+        ($all.Count -eq 1 -and $all[0] -eq $StartEntry) ($all -join ' ')
+    $read = (New-Object -ComObject WScript.Shell).CreateShortcut($StartEntry)
+    Test-That 'it leads to the installed app, with the word show and nothing else' `
+        ($read.TargetPath -eq "$Programs\ccomemw.exe" -and $read.Arguments -ceq 'show' -and -not $read.WorkingDirectory) `
+        "$($read.TargetPath) $($read.Arguments) $($read.WorkingDirectory)"
 }
 
 # The service as setup registers it: its start type, its command and its account.
@@ -370,7 +468,8 @@ Invoke-Part 'The machine' {
         Copy-Item -LiteralPath (Join-Path $StandIn $name) -Destination $Place
     }
     $plan = Invoke-Program $Setup @('plan', 'start=windows')
-    Test-That 'setup prints its plan' ($plan.Status -eq 0 -and $plan.Said) $plan.Status
+    Test-That 'setup prints its plan, with the entry in the Start menu' `
+        ($plan.Status -eq 0 -and $plan.Said.Contains("$StartEntry. ")) $plan.Status
     foreach ($line in (Invoke-Program $Setup @('payload')).Said -split "`r?`n") {
         if ($line -match '^(\S+): \d+ bytes, SHA-256 ([0-9a-f]{64})$') {
             $Sums[$Matches[1]] = $Matches[2]
@@ -400,6 +499,7 @@ Invoke-Part 'The install, starting with Windows' {
     Test-That 'Windows lists it as installed' ($shown.DisplayName -eq 'CCOmem (CCO Memory Service)') `
         "$($shown.DisplayName) $($shown.DisplayVersion), $($shown.EstimatedSize) KiB, $($shown.UninstallString)"
     Test-SearchPath
+    Test-StartMenu
     $found = Invoke-Program "$env:SystemRoot\System32\where.exe" @('ccomem') $one
     Test-That 'a new program finds ccomem by its name' ($found.Said -eq "$Programs\ccomem.exe") $found.Said
     $byHand = Invoke-Program (Join-Path $Programs 'ccomem-reader.exe') @('service')
@@ -426,14 +526,15 @@ Invoke-Part 'An ordinary account plays' {
 
     $tried = Invoke-Player $one @('-Do', 'reach')
     $refused = @($tried.Said -split "`r?`n" | Where-Object { $_ -match '^refused: .+ \(.*(denied|not allowed|ended with 5).*\)$' })
-    Test-That 'an ordinary account can change nothing: nine attempts, all without the right' `
-        ($tried.Status -eq 0 -and $tried.Said -notmatch 'DONE' -and $refused.Count -eq 9) $tried.Said
+    Test-That 'an ordinary account can change nothing: ten attempts, all without the right' `
+        ($tried.Status -eq 0 -and $tried.Said -notmatch 'DONE' -and $refused.Count -eq 10) $tried.Said
 
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('status') $one
     Test-That 'the app asks nobody before a yes to the notice' ($shown.Said -match 'Reader: it is not asked before') $shown.Said
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('preview') $one
     Test-That 'the app shows nothing before a yes to the notice' `
         ($shown.Status -eq 1 -and $shown.Said -eq 'Read the notice first: ccomem consent') "$($shown.Status) $($shown.Said)"
+    Test-Stays $one 'before a yes to the notice'
     $shown = Invoke-Player $one @('-Do', 'agree')
     Test-That 'a yes is kept' ($shown.Said -eq 'kept') $shown.Said
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('preview') $one
@@ -443,8 +544,7 @@ Invoke-Part 'An ordinary account plays' {
         ($shown.Said -match 'Reader: it runs\.' -and $shown.Said -match 'whose messages it hears: 1, ') $shown.Said
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @() $one
     Test-That 'the app says what comes next' ($shown.Said -match 'ccomem link') $shown.Said
-    $quiet = Invoke-Program (Join-Path $Programs 'ccomemw.exe') @('run') $one
-    Test-That 'the quiet app ends by itself while there is nobody to send to' ($quiet.Status -eq 1) $quiet.Status
+    Test-Stays $one 'without a link'
 
     $process = Get-Process -Id (Get-Reader).ProcessId
     Write-Line "the reader so far: $([math]::Round($process.CPU, 2)) s of processor time, $([math]::Round($process.WorkingSet64 / 1MB, 1)) MB"
@@ -486,6 +586,7 @@ Invoke-Part 'Installed again, starting when asked' {
     Invoke-Setup $Setup @('install', 'service=manual')
     Test-Files
     Test-Registered 'Manual' 'Stopped' 'service --on-demand'
+    Test-StartMenu
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('status') $one
     Test-That 'the app starts the service by itself' ($shown.Said -match 'Reader: it runs\.') $shown.Said
     $asked = Invoke-Player $one @('-Do', 'ask', '-Requests', 'book')
@@ -502,6 +603,7 @@ Invoke-Part 'Installed again, starting when asked' {
 Invoke-Part 'Installed again, without a service' {
     Invoke-Setup $Setup @('install', 'service=none')
     Test-SearchPath
+    Test-StartMenu
     Test-That 'there is no service' (-not (Get-Reader))
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('status') $one
     Test-That 'the app says how to start the reader' ($shown.Said -match 'The reader is not running') $shown.Said
@@ -527,12 +629,14 @@ Invoke-Part 'A reader that cannot start' {
     Test-That 'with the reader''s number for a pipe that is taken' ((Get-Reader).ServiceSpecificExitCode -eq 4)
     Test-That 'and Windows lists it as installed' (Test-Path $Entry)
     Test-SearchPath
+    Test-StartMenu
 }
 
 Invoke-Part 'Repaired and removed from its own folder' {
     Invoke-Setup $Installed @('install', 'service=auto')
     Test-Files
     Test-Registered 'Auto' 'Running' 'service'
+    Test-StartMenu
     Invoke-Setup $Installed @('raw', 'on')
     Invoke-Setup $Installed @('uninstall')
     Test-That 'the service is gone' (-not (Get-Reader))
@@ -540,6 +644,7 @@ Invoke-Part 'Repaired and removed from its own folder' {
     Test-That 'Windows does not list it any more' (-not (Test-Path $Entry))
     Test-That 'nor the switch for raw access' (-not (Test-Path $Switch))
     Test-SearchPath $false
+    Test-StartMenu $false
     $list = @(Get-ChildItem -LiteralPath $Programs -Force | ForEach-Object { $_.Name })
     $waiting = @(Get-AtRestart)
     Test-That 'only setup itself is left, and goes at the next restart' `
@@ -555,27 +660,44 @@ Invoke-Part 'Installed and removed from outside' {
     Test-That 'nothing is left' (-not (Test-Anything))
     Invoke-Setup $Setup @('uninstall')
     Test-SearchPath $false
+    Test-StartMenu $false
 }
 
 Invoke-Part 'A person installs it through the windows' {
     $running = Start-Program $Setup @() $person
-    $said = Push-Button $running 'Cancel'
-    Test-That 'the notice comes first' ($said -match 'cco\.ccoverwatch\.com' -and $said -match 'I agree') $said
+    $said = Wait-Said $running 'I agree'
+    Test-That 'the notice comes first' ($said -match 'cco\.ccoverwatch\.com') $said
+    $said = Push-Once $running 'Cancel' 'Nothing was installed\.'
+    Test-That 'a cancel there is said' ($said -match 'start setup again and click I agree\.') $said
+    [void] (Push-Button $running 'Close')
     Test-Ended $running 1
-    Test-That 'after a cancel nothing is there' (-not (Test-Anything))
+
+    $running = Start-Program $Setup @() $person
+    [void] (Push-Button $running 'I agree')
+    $said = Push-Button $running 'Cancel'
+    Test-That 'then the choices, with what each means' `
+        ($said -match 'Start with Windows' -and $said -match 'at your own risk' -and $said -notmatch 'Home Assistant') $said
+    $said = Push-Button $running 'Close'
+    Test-That 'a cancel there is said too' `
+        ($said -match 'Nothing was installed\.' -and $said -match 'start setup again and click Install\.') $said
+    Test-Ended $running 1
+    Test-That 'after both nothing is there' (-not (Test-Anything))
 
     $running = Start-Program $Setup @() $person
     $said = Push-Button $running 'I agree'
     Test-That 'the notice comes again' ($said -ne '')
-    $said = Push-Button $running 'Install'
-    Test-That 'then the choices' `
-        ($said -match 'Start with Windows' -and $said -match 'Set up Home Assistant afterwards') $said
+    [void] (Push-Button $running 'Install')
+    $said = Wait-Said $running 'Installing CCOmem\. This takes up to a minute\.' 20
+    Test-That 'a window stands there during the work' ($said -ne '') $said
     $said = Push-Button $running 'Close' 120
-    Test-That 'then the last window' ($said -match 'CCOmem is installed\.' -and $said -match 'type: ccomem status') $said
+    Test-That 'then the last window' ($said -match 'CCOmem is installed\.' -and `
+            $said -match 'You find CCOmem in the Start menu at any time\.' -and $said -match 'Open CCOmem') $said
     Test-Ended $running 0
     Test-Files
     Test-Registered 'Auto' 'Running' 'service'
     Test-SearchPath
+    Test-StartMenu
+    Test-Background 'Close starts it in the background, because it starts with Windows' @('run')
     $kept = Invoke-Player $person @('-Do', 'kept')
     Test-That 'their answers are kept' ($kept.Said -match '"agreed":true' -and `
             $kept.Said -match '"share":false' -and $kept.Said -match '"start":"windows"') $kept.Said
@@ -596,12 +718,14 @@ Invoke-Part 'A person installs it through the windows' {
     $said = Push-Button $running 'I agree'
     Test-That 'setup begins with the notice again' ($said -match 'cco\.ccoverwatch\.com') $said
     [void] (Push-Button $running 'Install')
-    $said = Push-Button $running 'Close' 120
-    Test-That 'the app can have itself installed again' `
-        ($said -match 'CCOmem is installed\.' -and $said -match 'type: ccomem status') $said
+    $said = Push-Button $running 'Open CCOmem' 120
+    Test-That 'the app can have itself installed again, while it runs in the background' `
+        ($said -match 'CCOmem is installed\.') $said
     Test-Ended $running 0
     Test-Files
     Test-Registered 'Auto' 'Running' 'service'
+    Test-StartMenu
+    Test-Background 'Open CCOmem starts one that opens its window, and no second one' @('show')
 
     $running = Start-Program $Installed @('raw', 'on') $person
     $said = Push-Button $running 'Switch it on'
@@ -617,8 +741,10 @@ Invoke-Part 'A person installs it through the windows' {
     $said = Push-Button $running 'Close' 120
     Test-That 'then it is removed' ($said -match 'CCOmem is removed from this PC\.') $said
     Test-Ended $running 0
-    Test-That 'and nothing runs or is listed' (-not (Test-Anything $Data, $Entry, $Switch))
+    Test-That 'and no service runs and nothing is listed' (-not (Test-Anything $Data, $Entry, $Switch))
+    Test-Background 'nor does the app run any more' @()
     Test-SearchPath $false
+    Test-StartMenu $false
     $kept = Invoke-Player $person @('-Do', 'kept')
     Test-That 'their own file stays, and nothing starts at sign-in' `
         ($kept.Said -match '"agreed":true' -and $kept.Said -match 'at sign-in: none') $kept.Said
