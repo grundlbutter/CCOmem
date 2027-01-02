@@ -73,7 +73,8 @@ struct World {
     server: Mutex<Option<Server>>,
     /// The milliseconds that the test's clock has run. It runs only when somebody waits.
     clock: AtomicU64,
-    held: Held,
+    /// `None` at the very end, when the file of this lock goes too.
+    held: Option<Held>,
     plays: Mutex<Plays>,
 }
 
@@ -100,7 +101,7 @@ impl World {
             door: Arc::clone(&server.door),
             server: Mutex::new(Some(server)),
             clock: AtomicU64::new(0),
-            held: home.keep_apps_out().unwrap().unwrap(),
+            held: home.keep_apps_out().unwrap(),
             folder,
             plays: Mutex::new(Plays {
                 hangs: BTreeSet::new(),
@@ -290,7 +291,8 @@ impl Drop for World {
         for name in &self.plays.get_mut().unwrap().keys {
             let _may_be_gone = WindowsKeys.delete(name);
         }
-        let _run_lock_may_be_held = std::fs::remove_dir_all(&self.folder);
+        self.held = None;
+        let _may_not_be_there = std::fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -540,7 +542,7 @@ impl Around for Here {
 
 impl Loops for World {
     fn held(&self) -> &Held {
-        &self.held
+        self.held.as_ref().unwrap()
     }
 
     fn shown(&self) -> Shown {
