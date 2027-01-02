@@ -392,3 +392,21 @@ fn a_stop_ends_the_wait_for_an_answer() {
     assert_eq!(answer, Err(WebError::Stopped));
     assert!(soon.0.elapsed() < Duration::from_secs(5));
 }
+
+/// Somebody gave up a while ago, and the site has to hear of it all the same.
+#[test]
+fn the_end_of_a_link_is_sent_after_a_stop() {
+    struct Now;
+    impl Stop for Now {
+        fn asked(&self) -> bool {
+            true
+        }
+    }
+    let server = Server::start(vec![answer("200 OK", b"{}")]);
+    let site = site_address(&format!("http://127.0.0.1:{}", server.port)).unwrap();
+    let to = site.at("/end").unwrap();
+    let web = WinHttpUntil(&Now);
+    assert_eq!(web.send("POST", &to, &[], b"{}"), Err(WebError::Stopped));
+    let told = web.send_to_the_end("POST", &to, &[], b"{}");
+    assert_eq!(told, Ok((200, b"{}".to_vec())));
+}

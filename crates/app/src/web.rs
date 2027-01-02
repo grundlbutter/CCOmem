@@ -81,6 +81,33 @@ pub trait Web {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), WebError>;
+
+    /// The same for what has to reach the site although somebody wants to stop, such as the end
+    /// of a link. A web that gives up for such a wish does not do so here.
+    fn send_to_the_end(
+        &self,
+        method: &str,
+        address: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        self.send(method, address, headers, body)
+    }
+}
+
+/// A web whose every request goes through [`Web::send_to_the_end`].
+pub(crate) struct ToTheEnd<'a>(pub &'a dyn Web);
+
+impl Web for ToTheEnd<'_> {
+    fn send(
+        &self,
+        method: &str,
+        address: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        self.0.send_to_the_end(method, address, headers, body)
+    }
 }
 
 /// The real web. A request goes out through Windows' own HTTP client, as
@@ -119,6 +146,16 @@ impl Web for WinHttpUntil<'_> {
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), WebError> {
         send(method, address, headers, body, &|| self.0.asked())
+    }
+
+    fn send_to_the_end(
+        &self,
+        method: &str,
+        address: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        send(method, address, headers, body, &|| false)
     }
 }
 
