@@ -120,7 +120,7 @@ fn it_ends_while_a_site_gives_no_answer() {
 
 /// Whoever in the program goes on waiting does not keep it: it ends itself.
 #[test]
-fn it_ends_while_something_in_it_still_waits() {
+fn it_ends_while_something_waits() {
     let mut pc = Pc::new();
     pc.slow.store(true, Ordering::SeqCst);
     stays(&mut pc);
@@ -145,7 +145,7 @@ fn it_ends_soon_while_it_reads_and_sends() {
 // ---- Nothing is reached while there is nothing to do ----
 
 #[test]
-fn before_the_yes_it_stays_and_reaches_nothing() {
+fn before_the_yes_it_reaches_nothing() {
     let mut pc = Pc::new();
     pc.set_up_ha();
     set(&pc.home(), "consent", json!(null));
@@ -179,7 +179,7 @@ fn a_yes_in_a_console_begins_the_work() {
 }
 
 #[test]
-fn without_a_link_it_stays_and_asks_no_reader() {
+fn without_a_link_it_asks_no_reader() {
     let mut pc = Pc::new();
     let link = pc.home().link().unwrap().unwrap();
     pc.home().remove_link().unwrap();
@@ -197,7 +197,7 @@ fn without_a_link_it_stays_and_asks_no_reader() {
 }
 
 #[test]
-fn home_assistant_that_was_set_up_is_noticed() {
+fn a_new_home_assistant_is_noticed() {
     let mut pc = Pc::new();
     pc.home().remove_link().unwrap();
     stays(&mut pc);
@@ -269,7 +269,7 @@ fn one_in_a_console_keeps_it_out() {
 /// The files of version 0.1 have none of the newer fields. Nobody has to do anything, and what
 /// was not sent before is not sent now.
 #[test]
-fn the_files_of_the_version_before_are_enough() {
+fn files_of_the_last_version_are_enough() {
     let mut pc = Pc::new();
     let file = pc.folder.join("link.json");
     let mut link: serde_json::Value =

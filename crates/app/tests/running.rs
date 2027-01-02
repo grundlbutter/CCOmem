@@ -476,7 +476,7 @@ fn without_a_reader_nothing_is_started() {
 /// What Windows goes by and what the program keeps of the choice say the same, or neither is
 /// changed.
 #[test]
-fn starting_with_windows_is_set_in_both_places() {
+fn the_start_is_set_in_both_places() {
     let pc = Pc::new();
     let start = |pc: &Pc| pc.home().store().unwrap().get("start");
     for (on, entry, word) in [
@@ -504,7 +504,7 @@ fn starting_with_windows_is_set_in_both_places() {
 
 /// The settings can be read and not be written: another program holds the file.
 #[test]
-fn an_entry_without_the_setting_is_taken_back() {
+fn an_entry_alone_is_taken_back() {
     let pc = Pc::new();
     set(&pc.home(), "start", json!("ask"));
     let file = pc.folder.join("settings.json");

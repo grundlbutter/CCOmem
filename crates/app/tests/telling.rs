@@ -48,7 +48,7 @@ fn was_sent(pc: &Pc, name: &str) -> bool {
 // ---- New characters ----
 
 #[test]
-fn after_the_tick_a_new_character_goes_at_once() {
+fn after_the_tick_a_new_one_goes_at_once() {
     let pc = Pc::new();
     pc.change(|link| tick(link, &[ALPHA]));
     pc.at(200, |pc| comes(pc, BRAVO, "Bravo"));
@@ -89,7 +89,7 @@ fn who_waited_before_the_tick_still_waits() {
 /// The loop notes whom it sees also while the box is not ticked. So a tick that comes without
 /// any list of them, as by a hand in the file, is no yes to one that was seen before.
 #[test]
-fn whoever_was_seen_without_the_tick_is_known() {
+fn who_was_seen_before_is_known() {
     let pc = Pc::new();
     comes(&pc, BRAVO, "Bravo");
     pc.at(50, |pc| pc.change(|link| link.send_new = true));
@@ -148,7 +148,7 @@ fn an_unreadable_list_allows_nobody() {
 // ---- What is told ----
 
 #[test]
-fn nothing_new_is_told_when_nothing_changed() {
+fn nothing_is_told_without_a_change() {
     let pc = Pc::new();
     comes(&pc, BRAVO, "Bravo");
     // The reader reads all the time: its times and its count rise, and that is all.
@@ -188,7 +188,7 @@ fn counted(seen: u64, read: u64, no_character: u64) -> Counts {
 /// A reader that started a moment ago has not found the game yet. Nobody is told that the game
 /// does not run, only because the first look came too early.
 #[test]
-fn a_first_look_that_came_too_early_is_not_told() {
+fn a_look_that_came_too_early_is_not_told() {
     let pc = Pc::new();
     pc.has.borrow_mut().counts = Some(counted(0, 0, 0));
     pc.at(2, |pc| pc.has.borrow_mut().counts = Some(counted(1, 1, 0)));
@@ -199,7 +199,7 @@ fn a_first_look_that_came_too_early_is_not_told() {
 }
 
 #[test]
-fn the_log_says_once_how_it_stands_with_the_game() {
+fn the_log_says_once_how_the_game_stands() {
     let pc = Pc::new();
     pc.has.borrow_mut().counts = Some(counted(0, 0, 0));
     pc.at(100, |pc| {
@@ -224,7 +224,7 @@ fn the_log_says_once_how_it_stands_with_the_game() {
 
 /// Two answers of the reader are only for the window. Sending went on without them before.
 #[test]
-fn an_answer_for_the_window_holds_up_no_batch() {
+fn what_the_window_needs_holds_up_nothing() {
     let pc = Pc::new();
     pc.has.borrow_mut().counts_error = Some(ReaderError::NotUnderstood);
     let (_, facts) = told(&pc, 100);
@@ -263,7 +263,7 @@ fn a_new_start_knows_the_last_upload() {
 }
 
 #[test]
-fn a_new_start_knows_the_newer_version_and_the_end() {
+fn a_new_start_knows_version_and_end() {
     let pc = Pc::new();
     pc.door().standing["program"]["latest"] = json!("9.8.7");
     told(&pc, 30);
