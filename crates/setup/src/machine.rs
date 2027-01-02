@@ -107,6 +107,10 @@ pub trait Machine {
     fn has_entry(&mut self) -> Outcome<bool>;
     /// Removes that entry.
     fn remove_entry(&mut self) -> Outcome<()>;
+    /// Writes CCOmem's entry in the Start menu of all accounts, over the one that is there.
+    fn write_start_entry(&mut self, bytes: &[u8]) -> Outcome<()>;
+    /// Removes that entry, when there is one.
+    fn remove_start_entry(&mut self) -> Outcome<()>;
     /// Adds the install folder to the machine's search path, unless it is in it already.
     fn add_to_search_path(&mut self) -> Outcome<()>;
     /// Takes the install folder out of it.
@@ -208,6 +212,13 @@ impl Places {
 pub(crate) fn taken(folder: Outcome<PathBuf>) -> Option<FolderPath> {
     FolderPath::new(folder.ok()?.to_str()?)
 }
+
+/// The answer of a step that is not there yet: the one of Windows for a call it does not have.
+/// No plan has such a step. Package E takes this away.
+const NOT_THERE_YET: Outcome<()> = Err(WinError {
+    call: "CreateFileW",
+    code: 120,
+});
 
 /// A real PC, seen through the calls of Windows.
 #[derive(Debug)]
@@ -381,6 +392,14 @@ impl Machine for WindowsMachine {
     fn add_to_search_path(&mut self) -> Outcome<()> {
         let folder = self.places.install_folder.as_str();
         win::add_to_search_path(&self.places.registry, folder)
+    }
+
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        NOT_THERE_YET
+    }
+
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        NOT_THERE_YET
     }
 
     fn remove_from_search_path(&mut self) -> Outcome<()> {

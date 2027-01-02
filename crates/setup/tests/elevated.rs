@@ -191,6 +191,12 @@ impl Machine for Fake {
     fn add_to_search_path(&mut self) -> Outcome<()> {
         self.note("add path")
     }
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        self.note("write start entry")
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        self.note("remove start entry")
+    }
     fn remove_from_search_path(&mut self) -> Outcome<()> {
         self.note("remove path")
     }
