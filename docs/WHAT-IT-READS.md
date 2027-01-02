@@ -1,17 +1,15 @@
 # What CCOmem reads
 
 Exactly what the reader touches on your PC, so that anybody can hold the code to it. The reader is
-`ccomem-reader.exe`, the half of CCOmem that reads the game. What leaves the PC is in
+`ccomem-reader.exe`, the part of CCOmem that looks at the game. What leaves the PC is in
 [WHAT-IT-SENDS.md](WHAT-IT-SENDS.md).
 
 **CCOmem reads the memory of another program: the game.** It is not made by, or connected with, the makers
 of the game. The game's operators may not allow tools like it. Nothing in it hides from the game or from the
 game's own protection, and nothing ever will. You use it at your own risk.
 
-Version 0.1 is not released. The reader has been run only against made-up game clients (stand-ins): by the
-tests, and as an installed Windows service on a machine of GitHub's that is thrown away afterwards
-([BUILDING.md](BUILDING.md), section 4.2). It has never read the real game, and how long its search takes
-there (section 4) was never measured.
+What was tried with the real game so far, and what was not, stands in the [README](../README.md) under "The
+state of the project".
 
 ## 1. Which programs
 
@@ -48,9 +46,15 @@ goes on for up to 60 seconds, so that a program that is started again finds ever
 the client. A reader that is started only when asked ends 30 seconds after the last connection, and reads
 nothing after that.
 
-**CCOmem's own app is such a program.** While `ccomem run` or its form in the background is going, the
-reader reads your game whenever the game runs. If you chose "Start with Windows", that starts at every
-sign-in, once you have linked the PC or set up Home Assistant.
+**CCOmem's own app is such a program**, once you have agreed to the notice. While this PC is linked or Home
+Assistant is set up, it asks for as long as it runs, also with its window closed. So your game is then read
+whenever CCOmem and the game both run. If CCOmem starts with Windows, it runs from your sign-in on. "Quit
+CCOmem", in the menu of its icon beside the clock or under Settings, ends it. The commands `ccomem status`,
+`ccomem preview` and `ccomem characters` ask for as long as each of them takes.
+
+**Any other program that you run under your Windows account can ask as well.** It can also have Windows start
+the reader where that is installed as a service. Your game is then read for that program, also after you quit
+CCOmem, and also if you never agreed to CCOmem's notice. What such a program gets is in section 7.
 
 ## 4. What it reads in the game's memory
 
@@ -126,25 +130,40 @@ the reader starts afresh.
 Removing CCOmem removes the folder (`docs/DESIGN.md`, section 9).
 
 What a site holds is another matter. Deleting that is in your own hands, in your account there: My data,
-then Options. `ccomem unlink` stops all sending to the site at once. Unlinking on the site stops it at the
-next upload, which the site refuses. See [PRIVACY.md](PRIVACY.md).
+then Options. "Unlink this PC", in the CCOmem window under Settings, stops all sending to the site at once.
+Unlinking on the site stops it at the next upload, which the site refuses. See [PRIVACY.md](PRIVACY.md).
 
 **The log.** The reader notes seven kinds of event, such as "a client was opened". A line holds the number
 and the word of the event and whole numbers such as a process id. The code that writes it takes no text, so
 no name and no chat can get into it. The lines go to the program's error output. A Windows service has none,
-so an installed reader leaves no log file.
+so an installed reader leaves no log file. The log that the CCOmem window shows is the app's own:
+[PRIVACY.md](PRIVACY.md) says what is in it.
 
 If the reader crashes, Windows may make an error report. The reader asks Windows at its start to leave its
 working memory (the heap) out of it, and does not run when Windows refuses that.
 
-## 7. Raw access
+## 7. Other programs on this PC
 
-Raw access is a second pipe, on which another program can ask the reader for bytes from the game client's
-memory instead of your characters' lists. **It is off.** Only an administrator can switch it on, with
-`ccomem raw on`, which starts the setup program; `ccomem raw off` switches it off again.
+There are two things that other programs can get from the reader. They get them only if they run under your
+Windows account, and only about your own game windows.
 
-While it is on, any program that you run under the same Windows account can read everything in the memory of
-your own game clients: received chat, other players, and whatever else the game holds there. That is true
-also for a build of the game that the reader does not know. It cannot write, and it cannot reach another
-program or another account's game. Leave it off unless a tool that you trust needs it. How it is asked:
+**Your characters' lists: always.** That is what section 6 calls the book: your characters with their
+equipment, bag, silver, warehouses and bank counts, and which of them are in the game now. There is no switch
+for it. How it is asked: [LOCAL-API.md](LOCAL-API.md), section 3.
+
+**The game itself: only if you allow it.** This is off. To allow it, open CCOmem and click Settings, then "Let
+other programs read it". CCOmem says what that means and asks once more, and then Windows asks for
+permission. "Do not allow it any more", in the same place, ends it. (The commands are `ccomem raw on` and
+`ccomem raw off`.) While it is on:
+
+- any program that you run under your Windows account can read everything in the memory of your own game
+  windows: received chat, other players, and whatever else the game holds there. That is true also for a
+  build of the game that the reader does not know;
+- it cannot write, and it cannot reach another program or another account's game;
+- it counts for everybody who uses this PC, for each person with their own game windows;
+- your game is read while such a program asks, also after you quit CCOmem;
+- the page Status says "Other programs on this PC can read the game through CCOmem".
+
+Installing CCOmem again leaves this as it is, and removing CCOmem ends it. What such a program keeps or sends
+is not CCOmem's doing. Leave it off unless a tool that you trust needs it. How it is asked:
 [LOCAL-API.md](LOCAL-API.md), section 4.
