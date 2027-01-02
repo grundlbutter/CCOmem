@@ -741,7 +741,7 @@ mod tests {
         assert_eq!(store.get(CONSENT_KEY), Some(agreed_before(true)));
         assert_eq!(
             console.said()[0],
-            "You agreed before. Sharing sightings is on."
+            "You agreed before. \"Contribute to Known Players\" is ticked."
         );
 
         // They look once more, and agree without sharing this time.
@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(outcome, Ok(Outcome::Unchanged));
         assert_eq!(
             console.said()[0],
-            "You agreed before. Sharing sightings is off."
+            "You agreed before. \"Contribute to Known Players\" is not ticked."
         );
     }
 

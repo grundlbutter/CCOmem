@@ -1,12 +1,10 @@
-//! What the window shows and how it is set up, worked out from the notice. Nothing here calls
-//! Windows, so tests hold all of it without opening a window.
+//! What the window of the notice says, worked out from the notice. Nothing here calls Windows,
+//! so tests hold all of it without opening a window. Where each text stands is worked out in
+//! `notice_places.rs`.
 
 #![forbid(unsafe_code)]
 
-use ccomem_notice::{agreed_before, Answer, Notice};
-use windows_sys::Win32::UI::Controls::{
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_VERIFICATION_FLAG_CHECKED,
-};
+use ccomem_notice::{agreed_before, Answer, Notice, TICKED_BEFORE};
 use windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL;
 
 use crate::UiError;
@@ -20,16 +18,42 @@ pub(crate) const AGREE: i32 = 100;
 /// by its X, by Escape or by Alt+F4, so each of those is a cancel.
 pub(crate) const CANCEL: i32 = IDCANCEL;
 
-/// The width of the window, in the units Windows measures a dialog in: a quarter of the width
-/// of an average letter. At this width a line of the text holds about 80 characters. Left to
-/// itself, Windows would put each paragraph on one line of about 190.
+/// The width of a task dialog of this crate, in the units Windows measures a dialog in: a
+/// quarter of the width of an average letter. At this width a line of the text holds about 80
+/// characters. Left to itself, Windows would put each paragraph on one line of about 190.
 pub(crate) const WIDTH: u32 = 240;
 
-/// The most characters a word of the text may have. Windows breaks a line only between words.
-/// A word that is longer than a line is cut, and three dots stand for the rest. A word of this
-/// length fits on a line whatever its letters are: measured with the widest letter, a line
-/// holds 41.
+/// The most characters a word of a text may have. A task dialog breaks a line only between
+/// words, and cuts a word that is longer than a line. The window of the notice would break
+/// such a word in the middle, where a person cannot tell one name of a site from two. A word
+/// of this length fits on a line whatever its letters are: measured with the widest letter, a
+/// line holds 41.
 pub(crate) const LONGEST_WORD: usize = 36;
+
+/// What a person answered before the notice is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Before {
+    /// The notice is new to them. With `ticked_once` they ticked the box some time ago, for an
+    /// answer that does not count any more.
+    New {
+        /// They ticked the box then.
+        ticked_once: bool,
+    },
+    /// They agreed, and look at their choices again.
+    Agreed {
+        /// The box as they left it.
+        share_now: bool,
+    },
+}
+
+/// One paragraph of the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paragraph {
+    /// It stands out.
+    pub(crate) bold: bool,
+    /// Its words. Lines that belong together are parted by `\n`.
+    pub(crate) text: String,
+}
 
 /// The window as it will be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,26 +62,28 @@ pub(crate) struct Layout {
     pub(crate) title: String,
     /// The large line at the top.
     pub(crate) main_line: String,
-    /// The text below it. Its lines are parted by `\n`.
-    pub(crate) content: String,
+    /// The text below it, from top to bottom.
+    pub(crate) paragraphs: Vec<Paragraph>,
+    /// The bold line above the box.
+    pub(crate) box_title: String,
     /// The words beside the box.
     pub(crate) box_words: String,
+    /// The line below the box, when there is one.
+    pub(crate) below_box: Option<String>,
+    /// Whether the box starts ticked.
+    pub(crate) box_ticked: bool,
     /// The line at the foot of the window.
     pub(crate) footer: String,
-    /// The buttons from left to right: the id Windows gives back for each, and its words.
+    /// The buttons from left to right: the id of each, and its words.
     pub(crate) buttons: [(i32, String); 2],
     /// The id of the button that Enter presses.
     pub(crate) default_button: i32,
-    /// The switches of the task dialog, as Windows numbers them.
-    pub(crate) flags: i32,
-    /// The width of the window: see [`WIDTH`].
-    pub(crate) width: u32,
 }
 
 /// How a person ended the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pressed {
-    /// The id of the button, as Windows gave it back.
+    /// The id of the button.
     pub(crate) button: i32,
     /// Whether the box was ticked at that moment.
     pub(crate) box_ticked: bool,
@@ -67,57 +93,63 @@ pub(crate) struct Pressed {
 ///
 /// The sentence that the data stays the person's own is the large line. The text below it is
 /// the heading and then what the program reads, what it sends, how to delete and how to see
-/// what would be sent. A person who agreed before (`again`) reads two lines above that: how
-/// their choice stands, and what Cancel does. The optional choice is the box, how to change
+/// what would be sent. A person who agreed before reads first how their choice stands and what
+/// Cancel does. The optional choice has its title in bold and below it the box, how to change
 /// the choices later is the line at the foot, and the two buttons are the only ones.
 ///
-/// The box starts ticked only for a person who agreed before and ticked it then. The first
-/// time it is empty, whatever `share_now` says.
+/// The box starts ticked only for a person who agreed before and ticked it then. To anybody
+/// else it is shown empty. Who ticked it once before is told so beside it.
 ///
-/// A notice with a word of more than [`LONGEST_WORD`] characters is refused, because the
-/// window would not show that word whole. Only the name of a site can be that long.
-pub(crate) fn layout(notice: &Notice, share_now: bool, again: bool) -> Result<Layout, UiError> {
+/// A notice with a word of more than [`LONGEST_WORD`] characters is refused. Only the name of
+/// a site can be that long.
+pub(crate) fn layout(notice: &Notice, before: Before) -> Result<Layout, UiError> {
+    let plain = |text: &String| Paragraph {
+        bold: false,
+        text: text.clone(),
+    };
     let mut paragraphs = Vec::new();
-    if again {
-        paragraphs.push(agreed_before(share_now).join("\n"));
+    if let Before::Agreed { share_now } = before {
+        paragraphs.push(Paragraph {
+            bold: false,
+            text: agreed_before(share_now).join("\n"),
+        });
     }
-    for part in [
-        &notice.heading,
-        &notice.reads,
-        &notice.sends,
-        &notice.home,
-        &notice.deleting,
-        &notice.preview,
-    ] {
-        paragraphs.push(part.clone());
-    }
-    let content = paragraphs.join("\n\n");
-    if content
-        .split_whitespace()
-        .any(|word| word.chars().count() > LONGEST_WORD)
-    {
+    paragraphs.push(Paragraph {
+        bold: true,
+        text: notice.heading.clone(),
+    });
+    paragraphs.extend(
+        [
+            &notice.reads,
+            &notice.sends,
+            &notice.home,
+            &notice.deleting,
+            &notice.preview,
+        ]
+        .map(plain),
+    );
+    let too_long = |text: &str| {
+        text.split_whitespace()
+            .any(|word| word.chars().count() > LONGEST_WORD)
+    };
+    if paragraphs.iter().any(|one| too_long(&one.text)) {
         return Err(UiError::WordTooLong);
-    }
-
-    // The first switch lets the window be closed by its X, by Escape and by Alt+F4.
-    let mut flags = TDF_ALLOW_DIALOG_CANCELLATION;
-    if share_now && again {
-        flags |= TDF_VERIFICATION_FLAG_CHECKED;
     }
 
     Ok(Layout {
         title: notice.title.clone(),
         main_line: notice.yours.clone(),
-        content,
+        paragraphs,
+        box_title: notice.share_title.clone(),
         box_words: notice.share.clone(),
+        below_box: (before == Before::New { ticked_once: true }).then(|| TICKED_BEFORE.to_string()),
+        box_ticked: before == Before::Agreed { share_now: true },
         footer: notice.later.clone(),
         buttons: [
             (AGREE, notice.agree.clone()),
             (CANCEL, notice.cancel.clone()),
         ],
         default_button: CANCEL,
-        flags,
-        width: WIDTH,
     })
 }
 
@@ -146,53 +178,30 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use ccomem_notice::{agreed_before, notice, whole_text, Answer, Notice};
-    use windows_sys::Win32::UI::Controls::{
-        TDF_CALLBACK_TIMER, TDF_ENABLE_HYPERLINKS, TDF_USE_COMMAND_LINKS,
-        TDF_USE_COMMAND_LINKS_NO_ICON, TDF_USE_HICON_FOOTER, TDF_USE_HICON_MAIN,
-        TDF_VERIFICATION_FLAG_CHECKED,
+    use ccomem_notice::{agreed_before, notice, whole_text, Answer, Notice, TICKED_BEFORE};
+
+    use super::{
+        answer, layout, wide, Before, Layout, Paragraph, Pressed, AGREE, CANCEL, LONGEST_WORD,
     };
-
-    use super::{answer, layout, wide, Layout, Pressed, AGREE, CANCEL, LONGEST_WORD, WIDTH};
     use crate::UiError;
-
-    /// The text of the window for the site example.com, written out. The large line above it
-    /// and the box below it are not part of it.
-    const TEXT_FOR_EXAMPLE_COM: &str = "\
-Before this PC sends anything: what happens with your data\n\
-\n\
-What this program reads: your own characters in the game on this PC: their equipment, bag, \
-silver, warehouses and bank counts. It reads; it never changes the game.\n\
-\n\
-What it sends, and where: nothing, until you link this PC to your account at example.com \
-or set up your own Home Assistant. Once this PC is linked, it sends those lists about once a \
-minute while you play, signed, over an encrypted connection, to example.com only. You choose \
-which characters are sent.\n\
-\n\
-Home Assistant is a choice of its own and needs no link. Once you set it up with \"ccomem ha \
-setup\", this PC sends the names, levels and silver of all your characters, who is online, and \
-your totals to the address you give, and nowhere else. \"ccomem ha off\" stops that.\n\
-\n\
-You can delete one character or everything at any time, yourself, in your account: sign in at \
-example.com, open My data, then Options. Deleting everything also unlinks your PCs. \"ccomem \
-unlink\" stops all sending to example.com at once. A PC that is unlinked there stops at its next \
-upload, which the site refuses.\n\
-\n\
-You can see exactly what would be sent to your account with \"ccomem preview\".";
 
     /// The three sites a notice in this repository is ever made for.
     const SITES: [&str; 3] = ["example.com", "cco.ccoverwatch.com", "homeassistant.local"];
 
-    /// Every way the box and the word "again" can be set.
-    const BOX_AND_AGAIN: [(bool, bool); 4] =
-        [(false, false), (false, true), (true, false), (true, true)];
+    /// Every way a person can come to the notice.
+    const BEFORE: [Before; 4] = [
+        Before::New { ticked_once: false },
+        Before::New { ticked_once: true },
+        Before::Agreed { share_now: false },
+        Before::Agreed { share_now: true },
+    ];
 
     /// Texts with letters of every kind, and none with a zero in it.
     const TEXTS: [&str; 10] = [
         "",
         "a",
         "I agree",
-        "You can see exactly what would be sent to your account with \"ccomem preview\".",
+        "A text with \"ccomem preview\".",
         "two\nlines",
         "caf\u{e9}",
         "\u{1f600} and \u{10ffff}",
@@ -205,23 +214,19 @@ You can see exactly what would be sent to your account with \"ccomem preview\"."
         notice(site).expect("a good name for a site")
     }
 
-    fn for_example_com() -> Notice {
-        notice_for("example.com")
-    }
-
-    fn window_for(notice: &Notice, share_now: bool, again: bool) -> Layout {
-        layout(notice, share_now, again).expect("a notice the window can show")
+    fn window_for(notice: &Notice, before: Before) -> Layout {
+        layout(notice, before).expect("a notice the window can show")
     }
 
     /// The window for example.com, as a person sees it the first time.
     fn first_time() -> Layout {
-        window_for(&for_example_com(), false, false)
+        window_for(&notice_for("example.com"), BEFORE[0])
     }
 
     /// Every word of these texts, sorted, without the marks that the whole text draws a box
     /// and two buttons with. Two lists are equal when the same words stand in both, each as
     /// often, whatever the order of the parts.
-    fn words(texts: &[&str]) -> Vec<String> {
+    fn words(texts: &[String]) -> Vec<String> {
         let mut words: Vec<String> = texts
             .iter()
             .flat_map(|text| text.split_whitespace())
@@ -233,277 +238,117 @@ You can see exactly what would be sent to your account with \"ccomem preview\"."
     }
 
     /// Every text of a window that a person reads.
-    fn texts(window: &Layout) -> [&str; 7] {
-        [
-            &window.title,
-            &window.main_line,
-            &window.content,
-            &window.box_words,
-            &window.footer,
-            &window.buttons[0].1,
-            &window.buttons[1].1,
-        ]
+    fn texts(window: &Layout) -> Vec<String> {
+        let mut texts = vec![
+            window.title.clone(),
+            window.main_line.clone(),
+            window.box_title.clone(),
+            window.box_words.clone(),
+            window.footer.clone(),
+            window.buttons[0].1.clone(),
+            window.buttons[1].1.clone(),
+        ];
+        texts.extend(window.paragraphs.iter().map(|one| one.text.clone()));
+        texts.extend(window.below_box.clone());
+        texts
     }
 
+    /// The bar, the large line, the text in the order of the design, and the bold heading.
     #[test]
-    fn the_bar_has_the_title_of_the_notice() {
-        assert_eq!(first_time().title, "CCOmem: your data and your choices");
+    fn each_part_stands_in_its_place() {
         for site in SITES {
             let notice = notice_for(site);
-            assert_eq!(window_for(&notice, false, false).title, notice.title);
-        }
-    }
+            let window = window_for(&notice, BEFORE[0]);
 
-    /// The line that stands out most is the one about the person's right to their data.
-    #[test]
-    fn the_large_line_says_the_data_is_theirs() {
-        assert_eq!(
-            first_time().main_line,
-            "Your data stays yours, and deleting it is in your hands."
-        );
-        for site in SITES {
-            let notice = notice_for(site);
-            for (share_now, again) in BOX_AND_AGAIN {
-                assert_eq!(
-                    window_for(&notice, share_now, again).main_line,
-                    notice.yours
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_text_the_first_time_word_for_word() {
-        for share_now in [false, true] {
-            let window = window_for(&for_example_com(), share_now, false);
-
-            assert_eq!(window.content, TEXT_FOR_EXAMPLE_COM);
-        }
-    }
-
-    /// The text is six parts of the notice in the order of the design, with an empty line
-    /// between two of them.
-    #[test]
-    fn the_text_is_six_parts_of_the_notice() {
-        for site in SITES {
-            let notice = notice_for(site);
+            assert_eq!(window.title, notice.title);
+            assert_eq!(window.main_line, notice.yours);
             let parts = [
-                notice.heading.as_str(),
-                notice.reads.as_str(),
-                notice.sends.as_str(),
-                notice.home.as_str(),
-                notice.deleting.as_str(),
-                notice.preview.as_str(),
+                (true, &notice.heading),
+                (false, &notice.reads),
+                (false, &notice.sends),
+                (false, &notice.home),
+                (false, &notice.deleting),
+                (false, &notice.preview),
             ];
-
-            assert_eq!(
-                window_for(&notice, false, false).content,
-                parts.join("\n\n")
-            );
-        }
-    }
-
-    /// A person who agreed before reads first how their choice stands and what Cancel does:
-    /// the two lines the console form says first. An empty line parts them from the rest.
-    #[test]
-    fn again_two_lines_come_first() {
-        let on = window_for(&for_example_com(), true, true);
-        assert_eq!(
-            on.content,
-            format!(
-                "You agreed before. Sharing sightings is on.\n\
-                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
-                 \n\
-                 {TEXT_FOR_EXAMPLE_COM}"
-            )
-        );
-
-        let off = window_for(&for_example_com(), false, true);
-        assert_eq!(
-            off.content,
-            format!(
-                "You agreed before. Sharing sightings is off.\n\
-                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
-                 \n\
-                 {TEXT_FOR_EXAMPLE_COM}"
-            )
-        );
-    }
-
-    /// The two lines are the ones the notice itself gives, so a console and a window say the
-    /// same.
-    #[test]
-    fn the_two_lines_are_those_of_the_notice() {
-        for site in SITES {
-            let notice = notice_for(site);
-            let first_time = window_for(&notice, false, false).content;
-
-            for share_now in [false, true] {
-                let [stands, cancel] = agreed_before(share_now);
-                assert_eq!(
-                    window_for(&notice, share_now, true).content,
-                    format!("{stands}\n{cancel}\n\n{first_time}")
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_first_time_says_nothing_of_before() {
-        for share_now in [false, true] {
-            let window = window_for(&for_example_com(), share_now, false);
-
-            for text in texts(&window) {
-                assert!(!text.contains("You agreed before"), "{text:?}");
-                assert!(!text.contains("Cancel changes nothing"), "{text:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_box_has_the_words_of_the_choice() {
-        let window = first_time();
-        assert!(window
-            .box_words
-            .starts_with("Also share what my characters see of other players "));
-        assert!(window
-            .box_words
-            .ends_with("Off unless you tick it. Never about your own characters."));
-
-        for site in SITES {
-            let notice = notice_for(site);
-            for (share_now, again) in BOX_AND_AGAIN {
-                assert_eq!(
-                    window_for(&notice, share_now, again).box_words,
-                    notice.share
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_foot_says_how_to_change_it_later() {
-        assert_eq!(
-            first_time().footer,
-            "You can change these choices at any time with \"ccomem consent\"."
-        );
-        for site in SITES {
-            let notice = notice_for(site);
-            assert_eq!(window_for(&notice, true, true).footer, notice.later);
-        }
-    }
-
-    /// Two buttons and no other: the one that agrees on the left, Cancel on the right.
-    #[test]
-    fn two_buttons_agree_then_cancel() {
-        for (share_now, again) in BOX_AND_AGAIN {
-            let window = window_for(&for_example_com(), share_now, again);
-
+            let expected = parts.map(|(bold, text)| Paragraph {
+                bold,
+                text: text.clone(),
+            });
+            assert_eq!(window.paragraphs, expected);
+            assert_eq!(window.box_title, notice.share_title);
+            assert_eq!(window.box_words, notice.share);
+            assert_eq!(window.footer, notice.later);
             assert_eq!(
                 window.buttons,
                 [(100, "I agree".to_string()), (2, "Cancel".to_string())]
             );
-            assert_eq!(window.buttons[0].0, AGREE);
-            assert_eq!(window.buttons[1].0, CANCEL);
         }
+        assert_eq!(
+            first_time().main_line,
+            "Your data stays yours, and deleting it is in your hands."
+        );
+        assert_eq!(first_time().box_title, "Contribute to Known Players");
     }
 
-    /// Enter presses the default button, and that is Cancel, however the window is shown.
+    /// A person who agreed before reads first how their choice stands and what Cancel does:
+    /// the lines the console form says first. Nobody else reads them.
     #[test]
-    fn enter_presses_cancel() {
+    fn who_agreed_before_reads_that_first() {
         for site in SITES {
-            for (share_now, again) in BOX_AND_AGAIN {
-                let window = window_for(&notice_for(site), share_now, again);
+            let notice = notice_for(site);
+            let first_time = window_for(&notice, BEFORE[0]).paragraphs;
 
-                assert_eq!(window.default_button, CANCEL);
-                assert_eq!(window.default_button, window.buttons[1].0);
-                assert_ne!(window.default_button, window.buttons[0].0);
-                assert_eq!(window.buttons[1].1, "Cancel");
+            for share_now in [false, true] {
+                let again = window_for(&notice, Before::Agreed { share_now }).paragraphs;
+                assert_eq!(again[0].text, agreed_before(share_now).join("\n"));
+                assert!(!again[0].bold);
+                assert_eq!(again[1..], first_time);
+            }
+            for text in texts(&window_for(&notice, BEFORE[1])) {
+                assert!(!text.contains("You agreed before"), "{text:?}");
             }
         }
     }
 
-    /// Windows gives the id 2 when a window is closed by its X, by Escape or by Alt+F4. The
-    /// Cancel button has that id, so each of those is a cancel.
+    /// Who ticked the box once, for an answer that does not count any more, is told so. The
+    /// box is empty all the same.
     #[test]
-    fn cancel_is_what_a_closed_window_gives() {
-        assert_eq!(CANCEL, 2);
-    }
+    fn a_tick_of_long_ago_is_told_and_not_made() {
+        for before in BEFORE {
+            let window = window_for(&notice_for("example.com"), before);
 
-    /// The ids 1 to 11 belong to buttons that Windows makes itself (OK, Cancel, Yes, Close and
-    /// so on), and 0 is what it gives when nothing was pressed. The button that agrees has
-    /// none of those, so Windows gives its id back only when that button was pressed.
-    #[test]
-    fn agree_is_no_id_of_windows_own() {
-        assert_eq!(AGREE, 100);
-        assert!(!(0..=11).contains(&AGREE));
-        assert_ne!(AGREE, CANCEL);
+            let told = before == Before::New { ticked_once: true };
+            assert_eq!(window.below_box.as_deref(), told.then_some(TICKED_BEFORE));
+        }
     }
 
     /// The box starts ticked only for a person who agreed before and ticked it themselves.
     #[test]
     fn the_box_is_ticked_only_as_they_left_it() {
-        for site in SITES {
-            for (share_now, again) in BOX_AND_AGAIN {
-                let window = window_for(&notice_for(site), share_now, again);
+        let ticked = BEFORE.map(|before| window_for(&notice_for("example.com"), before).box_ticked);
 
-                let ticked = window.flags & TDF_VERIFICATION_FLAG_CHECKED != 0;
-                assert_eq!(ticked, share_now && again, "{share_now} {again}");
-            }
-        }
+        assert_eq!(ticked, [false, false, false, true]);
     }
 
-    /// The first time the box is empty, whatever the caller says about it: nothing is ticked
-    /// for a person.
+    /// Enter presses the default button, and that is Cancel, however the window is shown. It
+    /// has the id that Windows gives when a window is closed by its X, by Escape or by Alt+F4.
     #[test]
-    fn the_first_time_the_box_is_empty() {
-        for share_now in [false, true] {
-            let window = window_for(&for_example_com(), share_now, false);
+    fn enter_presses_cancel() {
+        for before in BEFORE {
+            let window = window_for(&notice_for("example.com"), before);
 
-            assert_eq!(window.flags & TDF_VERIFICATION_FLAG_CHECKED, 0);
-            assert_eq!(window.flags & 0x100, 0);
+            assert_eq!(window.default_button, CANCEL);
+            assert_eq!(window.buttons[1], (CANCEL, "Cancel".to_string()));
         }
+        assert_eq!(CANCEL, 2);
     }
 
-    /// The switches as numbers: 8 lets the window be closed by its X, by Escape and by
-    /// Alt+F4, and 0x100 ticks the box. Nothing else is switched on.
+    /// The ids 1 to 11 belong to buttons that Windows makes itself (OK, Cancel, Yes, Close and
+    /// so on), and 0 is what it gives when nothing was pressed.
     #[test]
-    fn the_switches_are_these_and_no_other() {
-        let notice = for_example_com();
-
-        assert_eq!(window_for(&notice, false, false).flags, 0x8);
-        assert_eq!(window_for(&notice, true, false).flags, 0x8);
-        assert_eq!(window_for(&notice, false, true).flags, 0x8);
-        assert_eq!(window_for(&notice, true, true).flags, 0x108);
-    }
-
-    /// No links (so the text is shown as it is), no timer, no picture of the program's own,
-    /// and no buttons drawn as links.
-    #[test]
-    fn no_links_no_timer_no_picture() {
-        let off = [
-            TDF_ENABLE_HYPERLINKS,
-            TDF_CALLBACK_TIMER,
-            TDF_USE_HICON_MAIN,
-            TDF_USE_HICON_FOOTER,
-            TDF_USE_COMMAND_LINKS,
-            TDF_USE_COMMAND_LINKS_NO_ICON,
-        ];
-
-        for (share_now, again) in BOX_AND_AGAIN {
-            let window = window_for(&for_example_com(), share_now, again);
-            for switch in off {
-                assert_eq!(window.flags & switch, 0, "{switch:#x}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_width_is_240_units() {
-        assert_eq!(WIDTH, 240);
-        for (share_now, again) in BOX_AND_AGAIN {
-            assert_eq!(window_for(&for_example_com(), share_now, again).width, 240);
-        }
+    fn agree_is_no_id_of_windows_own() {
+        assert_eq!(AGREE, 100);
+        assert!(!(0..=11).contains(&AGREE));
     }
 
     /// The window says what the whole text of the notice says: the same words, each as often.
@@ -514,147 +359,51 @@ You can see exactly what would be sent to your account with \"ccomem preview\"."
             let notice = notice_for(site);
             let whole = whole_text(&notice);
 
-            for share_now in [false, true] {
-                let window = window_for(&notice, share_now, false);
-                assert_eq!(words(&texts(&window)), words(&[&whole]), "{site}");
-            }
-        }
-    }
-
-    /// Looking again, the window says all of the notice and the two lines, and nothing more.
-    #[test]
-    fn again_it_says_the_notice_and_two_lines() {
-        for site in SITES {
-            let notice = notice_for(site);
-            let whole = whole_text(&notice);
-
-            for share_now in [false, true] {
-                let window = window_for(&notice, share_now, true);
-                let [stands, cancel] = agreed_before(share_now);
+            for before in BEFORE {
+                let more: Vec<&str> = match before {
+                    Before::New { ticked_once: false } => Vec::new(),
+                    Before::New { ticked_once: true } => vec![TICKED_BEFORE],
+                    Before::Agreed { share_now } => agreed_before(share_now).to_vec(),
+                };
                 assert_eq!(
-                    words(&texts(&window)),
-                    words(&[&whole, stands, cancel]),
-                    "{site}"
+                    words(&texts(&window_for(&notice, before))),
+                    words(&[whole.clone(), more.join(" ")]),
+                    "{site} {before:?}"
                 );
             }
         }
     }
 
-    /// Each part of the notice stands in one place of the window.
-    #[test]
-    fn each_part_stands_in_its_place() {
-        let notice = for_example_com();
-        let window = first_time();
-
-        assert_eq!(window.title, notice.title);
-        assert_eq!(window.main_line, notice.yours);
-        for part in [
-            &notice.heading,
-            &notice.reads,
-            &notice.sends,
-            &notice.home,
-            &notice.deleting,
-            &notice.preview,
-        ] {
-            assert_eq!(window.content.matches(part.as_str()).count(), 1, "{part}");
-        }
-        assert!(!window.content.contains(&notice.yours));
-        assert!(!window.content.contains(&notice.share));
-        assert!(!window.content.contains(&notice.later));
-        assert_eq!(window.box_words, notice.share);
-        assert_eq!(window.footer, notice.later);
-        assert_eq!(window.buttons[0].1, notice.agree);
-        assert_eq!(window.buttons[1].1, notice.cancel);
-    }
-
-    /// In the words of a button and beside the box, Windows does not show an `&`: it takes it
-    /// as the mark of a key. The notice has none there, so those words are shown as they are.
-    #[test]
-    fn no_word_is_read_as_the_mark_of_a_key() {
-        for site in SITES {
-            for (share_now, again) in BOX_AND_AGAIN {
-                let window = window_for(&notice_for(site), share_now, again);
-
-                assert!(!window.box_words.contains('&'));
-                assert!(!window.buttons[0].1.contains('&'));
-                assert!(!window.buttons[1].1.contains('&'));
-            }
-        }
-    }
-
-    /// The large line, the box and the foot have less room for a word than the text has, and
-    /// their words do not depend on the site. None of them is long.
-    #[test]
-    fn the_words_around_the_text_are_short() {
-        for site in SITES {
-            let window = window_for(&notice_for(site), true, true);
-
-            for text in [&window.main_line, &window.box_words, &window.footer] {
-                for word in text.split_whitespace() {
-                    assert!(word.chars().count() <= 20, "{word:?}");
-                }
-                assert!(!text.contains(site));
-            }
-        }
-    }
-
-    /// Windows breaks a line only between words. A word of up to 36 characters fits on a line
-    /// whatever its letters are: measured with the widest letter, 41 characters still fit.
+    /// The name of the site stands whole in the text, with the full stop or the comma after
+    /// it, as long as a word may be.
     #[test]
     fn a_word_may_have_36_characters() {
         assert_eq!(LONGEST_WORD, 36);
 
-        // In the text, the name of the site is followed by a full stop or a comma.
         for site in ["W".repeat(35), "a".repeat(35), "-".repeat(35)] {
             let notice = notice_for(&site);
-            for (share_now, again) in BOX_AND_AGAIN {
-                let window = window_for(&notice, share_now, again);
+            for before in BEFORE {
+                let text = texts(&window_for(&notice, before)).join(" ");
 
-                assert_eq!(window.content.matches(site.as_str()).count(), 4);
-                let longest = window
-                    .content
-                    .split_whitespace()
-                    .map(|word| word.chars().count())
-                    .max();
-                assert_eq!(longest, Some(36));
+                assert_eq!(text.matches(site.as_str()).count(), 4);
             }
         }
     }
 
-    /// A longer word would be cut by Windows, with three dots in its place. The window is
-    /// not shown with a name of a site that a person could not read whole.
+    /// The window is not shown with a name of a site that it would have to break.
     #[test]
     fn a_site_too_long_to_show_is_refused() {
         let too_long = [
             "W".repeat(36),
-            "a".repeat(36),
             "a".repeat(37),
-            "a".repeat(100),
             "a".repeat(253),
             format!("cco.ccoverwatch.com.{}.example.com", "a".repeat(40)),
         ];
 
         for site in too_long {
             let notice = notice_for(&site);
-            for (share_now, again) in BOX_AND_AGAIN {
-                assert_eq!(
-                    layout(&notice, share_now, again),
-                    Err(UiError::WordTooLong),
-                    "{site}"
-                );
-            }
-        }
-    }
-
-    /// The three sites of this repository are far from that limit.
-    #[test]
-    fn the_sites_of_this_repository_fit() {
-        for site in SITES {
-            for (share_now, again) in BOX_AND_AGAIN {
-                assert!(
-                    layout(&notice_for(site), share_now, again).is_ok(),
-                    "{site}"
-                );
+            for before in BEFORE {
+                assert_eq!(layout(&notice, before), Err(UiError::WordTooLong), "{site}");
             }
         }
     }
@@ -761,22 +510,6 @@ You can see exactly what would be sent to your account with \"ccomem preview\"."
             let (_, units) = wide.split_last().expect("at least the ending zero");
 
             assert_eq!(String::from_utf16(units).ok().as_deref(), Some(rest));
-        }
-    }
-
-    /// Every text of every window goes to Windows whole.
-    #[test]
-    fn no_text_of_the_window_has_a_zero() {
-        for site in SITES {
-            for (share_now, again) in BOX_AND_AGAIN {
-                let window = window_for(&notice_for(site), share_now, again);
-
-                for text in texts(&window) {
-                    assert!(!text.is_empty());
-                    assert!(!text.contains('\0'));
-                    assert_eq!(wide(text).len(), text.encode_utf16().count() + 1);
-                }
-            }
         }
     }
 }

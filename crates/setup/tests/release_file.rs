@@ -296,6 +296,7 @@ fn is_allowed(library: &str) -> bool {
         "msvcrt.dll",
         "advapi32.dll",
         "user32.dll",
+        "gdi32.dll",
         "shell32.dll",
         "ole32.dll",
     ]

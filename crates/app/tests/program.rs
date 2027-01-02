@@ -72,12 +72,13 @@ fn the_one_without_a_window_takes_one_word() {
 
 /// Every library of Windows that the two programs name in their files. A new
 /// one is added here by a person who has seen why it is needed.
-const LIBRARIES: [&str; 15] = [
+const LIBRARIES: [&str; 16] = [
     "advapi32.dll",
     "api-ms-win-core-synch-l1-2-0.dll",
     "bcrypt.dll",
     "bcryptprimitives.dll",
     "crypt32.dll",
+    "gdi32.dll",
     "kernel32.dll",
     "msvcrt.dll",
     "ncrypt.dll",

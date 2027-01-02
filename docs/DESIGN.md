@@ -347,25 +347,36 @@ A window (in a console session without a desktop: the same text as a form), with
 > What this program reads: your own characters in the game on this PC: their equipment, bag, silver,
 > warehouses and bank counts. It reads; it never changes the game.
 >
-> What it sends, and where: nothing, until you link this PC to your account at {site} or set up your own
-> Home Assistant. Once this PC is linked, it sends those lists about once a minute while you play, signed,
-> over an encrypted connection, to {site} only. You choose which characters are sent.
+> What it sends, and where: nothing, until you link this PC to your account at {site} or set up your own Home
+> Assistant. Once this PC is linked, it sends those lists about once a minute while you play, signed, over an
+> encrypted connection, to {site} only. You choose which characters are sent, in the CCOmem window (it opens
+> from the Start menu) or with "ccomem characters": a new character waits for your yes, unless you yourself
+> switch on "Send new characters without asking me". Closing the CCOmem window does not end the sending.
+> "Quit CCOmem" in the menu of its icon or "ccomem stop" ends it until CCOmem starts again: when you open it,
+> or when you sign in, if it starts with Windows.
 >
-> Home Assistant is a choice of its own and needs no link. Once you set it up with "ccomem ha setup", this PC
-> sends the names, levels and silver of all your characters, who is online, and your totals to the address
-> you give, and nowhere else. "ccomem ha off" stops that.
+> Home Assistant is a choice of its own and needs no link. Once you set it up, in the CCOmem window or with
+> "ccomem ha setup", this PC sends to the address you give, and nowhere else: the names, levels and silver of
+> all your characters (also of those you do not send to the site), who is online, and your totals. "Turn off"
+> on the page Home Assistant or "ccomem ha off" stops that.
 >
 > **Your data stays yours, and deleting it is in your hands.** You can delete one character or everything at
-> any time, yourself, in your account: sign in at {site}, open My data, then Options. Deleting everything also
-> unlinks your PCs. "ccomem unlink" stops all sending to {site} at once. A PC that is unlinked there stops at
-> its next upload, which the site refuses.
+> any time, yourself, in your account: sign in at {site}, open My data, then Options. Deleting everything
+> also unlinks your PCs. "Unlink this PC" in the CCOmem window, under Settings, or "ccomem unlink" stops all
+> sending to {site} at once. A PC that you unlink in your account stops at its next upload, which the site
+> refuses.
 >
-> You can see exactly what would be sent to your account with "ccomem preview".
+> You can see exactly what goes to your account: in the CCOmem window with "See first what would be sent"
+> beside a new character and "See it" beside the last upload, or with "ccomem preview" and "ccomem sent".
 >
-> [ ] Also share what my characters see of other players (name, level, guild, legendary gear) with the
-> site's Known Players list. Optional. Off unless you tick it. Never about your own characters.
+> **Contribute to Known Players**
 >
-> You can change these choices at any time with "ccomem consent".
+> [ ] Also share what my characters see of other players (name, level, guild, legendary gear) with the site's
+> Known Players list. Optional. Off unless you tick it. Never about your own characters. This version keeps
+> your choice and sends nothing of this yet.
+>
+> You can change these choices at any time: open CCOmem from the Start menu and choose Settings, or type
+> "ccomem consent".
 >
 > [ I agree ]   [ Cancel ]
 

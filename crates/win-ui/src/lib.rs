@@ -1,13 +1,20 @@
-//! The one window of CCOmem: the notice about a person's data and their choices, shown as a
-//! task dialog of Windows. It says what `docs/DESIGN.md` section 6 says. The words of the
-//! notice and its form for a console are in `ccomem-notice`. Only this crate calls Windows
-//! for it.
+//! The windows of CCOmem: the notice about a person's data and their choices, the small
+//! windows of the setup program, and the main window with its icon beside the clock. Only this
+//! crate calls Windows for them.
+//!
+//! Each window is first worked out as plain data, by functions that call nothing and that
+//! tests hold, and then shown by a thin layer over Windows' own controls.
+//!
+//! # The notice
+//!
+//! It says what `docs/DESIGN.md` section 6 says. The words of the notice and its form for a
+//! console are in `ccomem-notice`.
 //!
 //! The line that stands out most is the large one at the top: the data stays the person's
 //! own, and deleting it is in their hands. Below it the window says what the program reads,
 //! what it sends and where, how to delete, and how to see what would be sent. The one optional
-//! choice is a box, and the first time it is empty. There are two buttons and no other way to
-//! answer:
+//! choice is a box with its title in bold above it, and the first time it is empty. There are
+//! two buttons and no other way to answer:
 //!
 //! - Only the button "I agree" agrees. What is shared is the state of the box at that moment.
 //! - Enter presses Cancel, because Cancel is the default button. Enter agrees only after the
@@ -15,8 +22,8 @@
 //! - Closing the window by its X, by Escape or by Alt+F4 is a cancel.
 //! - No timer runs, so no answer is ever given for the person.
 //!
-//! The text is shown as it is: links are switched off. The window has no picture at all, so
-//! none that suggests a warning or an error.
+//! The text is shown as it is. Where it is too high for the screen it scrolls, and the two
+//! buttons stay below it.
 //!
 //! # The lines a program needs
 //!
@@ -56,16 +63,18 @@
 //!
 //! # Why no manifest is needed
 //!
-//! A task dialog comes with version 6 of Windows' common controls. A program usually gets
-//! that version by naming it in its manifest; without one, Windows gives it an older version,
-//! which has no task dialog. This crate does not count on the program's manifest. While the
-//! window is open it puts version 6 in force for its own thread, with the manifest that
-//! Windows keeps in `shell32.dll` for the windows of its own shell. So the window opens the
-//! same way in a program with a manifest, in one without, in a test and in an example.
+//! The controls that look like those of Windows today, and the task dialog of the small
+//! windows, come with version 6 of Windows' common controls. A program usually gets that
+//! version by naming it in its manifest; without one, Windows gives it an older version. This
+//! crate does not count on the program's manifest. While a window is open it puts version 6 in
+//! force for its own thread, with the manifest that Windows keeps in `shell32.dll` for the
+//! windows of its own shell. So the windows look the same in a program with a manifest, in one
+//! without, in a test and in an example.
 //!
-//! The task dialog is looked up when the window is to be shown. It is not named among the
-//! things the program needs to start. So where version 6 cannot be had at all, the program
-//! still starts, and [`show_notice`] returns [`UiError::NoTaskDialog`].
+//! The task dialog is looked up when a window is to be shown. It is not named among the things
+//! the program needs to start. So where version 6 cannot be had at all, the program still
+//! starts, and [`show_message`] returns [`UiError::NoTaskDialog`]. The notice needs no task
+//! dialog: it is shown with the older controls then.
 //!
 //! A program with a manifest of its own loses nothing by this. If that manifest names
 //! version 6, both ways lead to the same library.
@@ -113,28 +122,40 @@
 )]
 
 pub mod choices;
+#[cfg(test)]
+mod desk;
 mod dialog;
+mod face;
 mod layout;
 pub mod message;
-mod window;
+mod notice_places;
+mod notice_window;
+mod paint;
+mod place;
+mod sheet;
+mod station;
+mod text_size;
+mod top;
+mod version6;
 
 use std::fmt;
+use std::ptr::null_mut;
 
 use ccomem_notice::{Answer, Notice, NoticeUi};
 
-use crate::layout::{answer, layout, Layout, Pressed};
+use crate::layout::{answer, layout, Before, Layout, Pressed};
 
 pub use crate::choices::{show_choices, Choices, ChoicesWords, Start};
 pub use crate::message::{show_message, DefaultButton, Message, MessageAnswer};
-pub use crate::window::can_show_window;
+pub use crate::station::can_show_window;
 
 /// Why the window was not shown. None of these is an answer: nobody was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiError {
     /// This process has no desktop that a person can see, so nobody could answer a window.
     NoDesktop,
-    /// A word of the notice is longer than a line of the window, where Windows would cut it
-    /// short. Only the name of a site can be that long.
+    /// A word is longer than a line of the window, where Windows would cut it short or break
+    /// it. In the notice only the name of a site can be that long.
     WordTooLong,
     /// Windows gave this program no task dialog: version 6 of its common controls, which
     /// brings it, could not be had.
@@ -182,7 +203,27 @@ impl std::error::Error for UiError {}
 /// The call returns when the person closes the window, and not before: the window never
 /// closes by itself.
 pub fn show_notice(notice: &Notice, share_now: bool, again: bool) -> Result<Answer, UiError> {
-    show_through(can_show_window(), window::show, notice, share_now, again)
+    let before = if again {
+        Before::Agreed { share_now }
+    } else {
+        Before::New { ticked_once: false }
+    };
+    show_before(notice, before)
+}
+
+/// Shows the notice as new, as [`show_notice`] does without `again`, to a person who may have
+/// answered one before.
+///
+/// With `ticked_before` they ticked the box then. It is empty all the same, and a line below
+/// it says so: [`TICKED_BEFORE`](ccomem_notice::TICKED_BEFORE).
+pub fn show_new_notice(notice: &Notice, ticked_before: bool) -> Result<Answer, UiError> {
+    let ticked_once = ticked_before;
+    show_before(notice, Before::New { ticked_once })
+}
+
+fn show_before(notice: &Notice, before: Before) -> Result<Answer, UiError> {
+    let window = |layout: &Layout| notice_window::show(layout, null_mut());
+    show_through(can_show_window(), window, notice, before)
 }
 
 /// Shows the notice through `window`, and turns what the person did there into an answer.
@@ -193,13 +234,12 @@ fn show_through(
     desktop: bool,
     window: impl FnOnce(&Layout) -> Result<Pressed, UiError>,
     notice: &Notice,
-    share_now: bool,
-    again: bool,
+    before: Before,
 ) -> Result<Answer, UiError> {
     if !desktop {
         return Err(UiError::NoDesktop);
     }
-    let layout = layout(notice, share_now, again)?;
+    let layout = layout(notice, before)?;
     let pressed = window(&layout)?;
     Ok(answer(pressed))
 }
@@ -240,7 +280,7 @@ impl NoticeUi for WinNoticeUi {
 mod tests {
     use std::sync::mpsc;
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use ccomem_notice::{
         notice, run_notice, stored_decision, Answer, ConsoleForm, Notice, NoticeError, NoticeUi,
@@ -248,9 +288,10 @@ mod tests {
     };
     use ccomem_ports::testkit::{FakeClock, FakeConsole, FakeStore};
 
-    use super::{can_show_window, show_notice, show_through, UiError, WinNoticeUi};
-    use crate::layout::{layout, Layout, Pressed, AGREE, CANCEL};
-    use crate::window::show_then_cancel;
+    use super::{
+        can_show_window, show_new_notice, show_notice, show_through, UiError, WinNoticeUi,
+    };
+    use crate::layout::{layout, Before, Layout, Pressed, AGREE, CANCEL};
 
     /// A made-up time.
     const NOW: u64 = 1_767_225_600;
@@ -258,6 +299,14 @@ mod tests {
     /// Every way the box and the word "again" can be set.
     const BOX_AND_AGAIN: [(bool, bool); 4] =
         [(false, false), (false, true), (true, false), (true, true)];
+
+    /// Every way a person can come to the notice.
+    const BEFORE: [Before; 4] = [
+        Before::New { ticked_once: false },
+        Before::New { ticked_once: true },
+        Before::Agreed { share_now: false },
+        Before::Agreed { share_now: true },
+    ];
 
     /// Every kind of error, with made-up codes of Windows.
     const ERRORS: [UiError; 5] = [
@@ -326,7 +375,7 @@ mod tests {
     /// answer that nobody can give.
     #[test]
     fn without_a_desktop_no_window_is_tried() {
-        for (share_now, again) in BOX_AND_AGAIN {
+        for before in BEFORE {
             let mut tried = 0;
             let window = |_: &Layout| {
                 tried += 1;
@@ -336,19 +385,19 @@ mod tests {
                 })
             };
 
-            let answer = show_through(false, window, &for_example_com(), share_now, again);
+            let answer = show_through(false, window, &for_example_com(), before);
 
             assert_eq!(answer, Err(UiError::NoDesktop));
             assert_eq!(tried, 0);
         }
     }
 
-    /// The window is shown with the layout of this notice, this box and this "again".
+    /// The window is shown with the layout of this notice for this person.
     #[test]
     fn the_window_gets_the_notice_laid_out() {
         for site in ["example.com", "cco.ccoverwatch.com"] {
             let notice = notice(site).expect("a good name for a site");
-            for (share_now, again) in BOX_AND_AGAIN {
+            for before in BEFORE {
                 let mut seen = Vec::new();
                 let window = |layout: &Layout| {
                     seen.push(layout.clone());
@@ -358,10 +407,10 @@ mod tests {
                     })
                 };
 
-                let answer = show_through(true, window, &notice, share_now, again);
+                let answer = show_through(true, window, &notice, before);
 
                 assert_eq!(answer, Ok(Answer::CANCELLED));
-                let expected = layout(&notice, share_now, again).expect("it can be shown");
+                let expected = layout(&notice, before).expect("it can be shown");
                 assert_eq!(seen, [expected]);
             }
         }
@@ -371,10 +420,9 @@ mod tests {
     fn pressing_agree_agrees() {
         let notice = for_example_com();
 
-        for (share_now, again) in BOX_AND_AGAIN {
+        for before in BEFORE {
             for box_ticked in [false, true] {
-                let answer =
-                    show_through(true, pressing(AGREE, box_ticked), &notice, share_now, again);
+                let answer = show_through(true, pressing(AGREE, box_ticked), &notice, before);
 
                 let expected = Answer {
                     agreed: true,
@@ -393,7 +441,7 @@ mod tests {
 
         for button in [CANCEL, 0, 1, 3, 6, 8, 11, 99, 101, -1, i32::MAX] {
             for box_ticked in [false, true] {
-                let answer = show_through(true, pressing(button, box_ticked), &notice, true, true);
+                let answer = show_through(true, pressing(button, box_ticked), &notice, BEFORE[3]);
 
                 assert_eq!(answer, Ok(Answer::CANCELLED), "{button}");
             }
@@ -403,7 +451,7 @@ mod tests {
     #[test]
     fn an_error_of_the_window_comes_through() {
         for error in ERRORS {
-            let answer = show_through(true, |_| Err(error), &for_example_com(), false, false);
+            let answer = show_through(true, |_| Err(error), &for_example_com(), BEFORE[0]);
 
             assert_eq!(answer, Err(error));
         }
@@ -422,7 +470,7 @@ mod tests {
             })
         };
 
-        let answer = show_through(true, window, &notice, false, false);
+        let answer = show_through(true, window, &notice, BEFORE[0]);
 
         assert_eq!(answer, Err(UiError::WordTooLong));
         assert_eq!(tried, 0);
@@ -533,10 +581,13 @@ mod tests {
         for (share_now, again) in BOX_AND_AGAIN {
             let answer = within_10_seconds(move || {
                 let notice = notice(&long_site()).expect("a good name for a site");
-                show_notice(&notice, share_now, again)
+                [
+                    show_notice(&notice, share_now, again),
+                    show_new_notice(&notice, share_now),
+                ]
             });
 
-            assert_eq!(answer, Err(expected));
+            assert_eq!(answer, [Err(expected); 2]);
         }
     }
 
@@ -596,36 +647,5 @@ mod tests {
         let kept = stored_decision(&store).expect("the decision is stored");
         assert!(kept.agreed && kept.share);
         assert_eq!(kept.at, NOW);
-    }
-
-    /// The one test that opens a window, which is why it does not run with the others.
-    ///
-    /// It shows the notice as a person sees it who agreed before and shares, so the box starts
-    /// ticked. Nobody has to touch it: after 700 ms the timer of the dialog itself presses
-    /// Cancel. If the window has not closed after 10 seconds, the test fails by itself.
-    #[test]
-    #[ignore = "it opens the window for a moment"]
-    fn the_window_opens_and_cancel_closes_it() {
-        let started = Instant::now();
-        let (pressed, answer) = within_10_seconds(|| {
-            let mut pressed = None;
-            let window = |layout: &Layout| {
-                let ended = show_then_cancel(layout, 700);
-                pressed = Some(ended);
-                ended
-            };
-            let answer = show_through(can_show_window(), window, &for_example_com(), true, true);
-            (pressed, answer)
-        });
-        let open_for = started.elapsed();
-
-        let cancelled_with_the_box_ticked = Pressed {
-            button: CANCEL,
-            box_ticked: true,
-        };
-        assert_eq!(pressed, Some(Ok(cancelled_with_the_box_ticked)));
-        assert_eq!(answer, Ok(Answer::CANCELLED));
-        assert!(open_for >= Duration::from_millis(700), "{open_for:?}");
-        println!("cancelled, after {} ms", open_for.as_millis());
     }
 }
