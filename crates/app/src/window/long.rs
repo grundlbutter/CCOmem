@@ -8,8 +8,12 @@ use crate::proto;
 use ccomem_win_ui::{Id, Part};
 use serde_json::Value;
 
-/// A line with something in braces is not broken when it is no longer than this.
-const LINE: usize = 180;
+/// Something in braces that holds no other braces is kept together in lines of about this
+/// length: a thing of the game has ten numbers, and a bag has forty things.
+const LINE: usize = 76;
+
+/// What is longer than this is not looked through for that.
+const SHORT: usize = 400;
 
 /// How many characters get a line in plain words.
 const IN_WORDS: usize = 3;
@@ -146,8 +150,9 @@ pub fn broken(body: &[u8]) -> String {
         match sign {
             '{' | '[' => {
                 out.push(sign);
-                if let Some(short) = fits_a_line(rest.as_str()) {
-                    out.extend(rest.by_ref().take(short));
+                if let Some(short) = holds_no_other(rest.as_str()) {
+                    let inside: String = rest.by_ref().take(short).collect();
+                    push_together(&mut out, &inside, deep + 1);
                 } else {
                     deep += 1;
                     line(&mut out, deep);
@@ -171,11 +176,11 @@ pub fn broken(body: &[u8]) -> String {
     out
 }
 
-/// How many signs there are up to the end of what was just opened, when that is near and nothing
-/// else is opened before it and no sign in it has to be written in another way.
-fn fits_a_line(rest: &str) -> Option<usize> {
+/// How many signs there are up to the end of what was just opened, when nothing else is opened
+/// before it and no sign in it has to be written in another way.
+fn holds_no_other(rest: &str) -> Option<usize> {
     let mut in_text = false;
-    for (at, sign) in rest.chars().take(LINE).enumerate() {
+    for (at, sign) in rest.chars().take(SHORT).enumerate() {
         match sign {
             '\\' => return None,
             sign if !seen(sign) => return None,
@@ -186,6 +191,26 @@ fn fits_a_line(rest: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Writes what [`holds_no_other`] found, with a line break only where a line gets too long.
+fn push_together(out: &mut String, inside: &str, deep: usize) {
+    let mut long = out.chars().rev().take_while(|&sign| sign != '\n').count();
+    let mut in_text = false;
+    let parts = inside.split_inclusive(|sign| {
+        in_text ^= sign == '"';
+        sign == ',' && !in_text
+    });
+    for part in parts {
+        let more = part.chars().count();
+        if long + more > LINE && long > deep * 2 {
+            out.push('\n');
+            out.extend(std::iter::repeat_n("  ", deep));
+            long = deep * 2;
+        }
+        out.push_str(part);
+        long += more;
+    }
 }
 
 /// Whether a sign is seen as what it is. All signs of plain English are, and so are the letters
@@ -226,6 +251,14 @@ mod tests {
         assert!(text.lines().count() > 8, "{text}");
         assert!(text.contains("\n        \"bag\":{\n"), "{text}");
         assert!(text.contains("{\"uid\":1},\n"), "{text}");
+        // One with many numbers fills its lines, and a comma in a text breaks none.
+        let many = "\"a,b\":1,".repeat(30);
+        let body = format!("{{\"items\":[{{{many}\"c\":2}}]}}");
+        let text = broken(body.as_bytes());
+        assert_eq!(without_blanks(&text), body);
+        let lengths: Vec<usize> = text.lines().map(str::len).collect();
+        assert!(lengths.iter().all(|&long| long <= LINE), "{text}");
+        assert_eq!(lengths.len(), 8, "{text}");
     }
 
     /// A name may hold a sign that turns the line around. Then the text would not show what is
