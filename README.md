@@ -155,8 +155,8 @@ take it along. For any other address the program insists on `https`.
 - **Unlink from another device:** in your account on the site, under My data, then Options. This PC learns it
   from the answer to its next upload, which the site refuses, and then sends no more.
 - **Delete what the site has:** in the same place, one character or everything. A character that you deleted
-  there is sent again only after you ticked it in CCOmem, on the page "Characters", and clicked "Take again"
-  on the site.
+  there comes back only after you clicked "Take again" on the site. As a rule you then also have to tick it
+  again in CCOmem, on the page "Characters".
 
 ## 8. Other programs on this PC
 
