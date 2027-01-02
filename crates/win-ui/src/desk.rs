@@ -5,8 +5,7 @@
 //! their windows loses the keyboard. It is gone when the work on it is done.
 
 use std::ptr::{null, without_provenance_mut};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -53,9 +52,14 @@ fn start<T: Send + 'static>(
 
 /// Does `work` on a new thread and a new desktop. Work that is left waiting at a window fails
 /// after half a minute.
+///
+/// There is one such desktop at a time. Windows makes the windows of all programs one after
+/// the other, so many at once would only wait for each other, and the person's own programs
+/// with them.
 pub(crate) fn on_a_desk<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    static NUMBER: AtomicU32 = AtomicU32::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    static NUMBER: Mutex<u32> = Mutex::new(0);
+    let mut number = NUMBER.lock().unwrap_or_else(|broken| broken.into_inner());
+    *number += 1;
     let name = wide(&format!("CCOmem {} {number}", std::process::id()));
     // SAFETY: the name ends with a zero and lives until the call returns. Everything else may
     // be left out.
@@ -67,9 +71,8 @@ pub(crate) fn on_a_desk<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'st
         let _ = done.send(work());
     });
     let result = wait.recv_timeout(Duration::from_secs(30));
-    if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
-        panic!("a window is left open");
-    }
+    let waits = matches!(result, Err(mpsc::RecvTimeoutError::Timeout));
+    assert!(!waits, "a window is left open");
     let ended = thread.join();
     // SAFETY: the thread that stood on the desktop has ended, and its windows with it.
     unsafe { CloseDesktop(desk) };

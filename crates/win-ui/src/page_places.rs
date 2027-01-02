@@ -16,6 +16,9 @@ const SIGN_GAP: i32 = 12;
 const SIGN: i32 = 20;
 /// The width of a field, when there is room for it.
 const FIELD: i32 = 420;
+/// The least room for the text between a sign and a button. Where there is less, the button
+/// stands below the text.
+const TEXT: i32 = 110;
 /// The least lines that are seen of a log and of a long text.
 const LEAST_LINES: i32 = 8;
 
@@ -80,6 +83,8 @@ struct Flow<'a, 'b> {
     spare: i32,
     /// The lowest row that the head of the page has taken, with its sign and its button.
     head_low: i32,
+    /// The button of the head: how much room it takes at the right, and where it ends.
+    head_button: (i32, i32),
     before: Before,
     /// What a question asks that stands here.
     question: String,
@@ -99,6 +104,7 @@ impl<'a, 'b> Flow<'a, 'b> {
             signs: signs_width(page, window),
             spare,
             head_low: 0,
+            head_button: (0, 0),
             before: Before::Nothing,
             question: question(&page.parts),
         };
@@ -196,7 +202,12 @@ impl<'a, 'b> Flow<'a, 'b> {
         };
         if let Some(by) = belongs {
             let at = (self.x + by, self.y);
-            self.y = self.placer.text(at, self.w - by, text, face, ink) + self.px(3);
+            let taken = match self.head_button {
+                (wide, low) if self.before == Before::Head && self.y < low => wide,
+                _ => 0,
+            };
+            let w = (self.w - by - taken).max(1);
+            self.y = self.placer.text(at, w, text, face, ink) + self.px(3);
             if self.before != Before::Head {
                 self.y += self.px(5);
             }
@@ -230,9 +241,8 @@ impl<'a, 'b> Flow<'a, 'b> {
             "" => y,
             word => self.placer.text((x, y), word_w, word, Face::Bold, ink),
         };
-        let button_w = button.map_or(0, |one| {
-            self.placer.button_size(&one.words).w + self.px(SIGN_GAP)
-        });
+        let size = button.map(|one| self.placer.button_size(&one.words));
+        let (button_w, below) = self.beside(size);
         let at = (x + signs, top + self.px(3));
         let text_w = (w - signs - button_w).max(1);
         let text_low = self
@@ -240,14 +250,31 @@ impl<'a, 'b> Flow<'a, 'b> {
             .text(at, text_w, text, Face::Headline, Ink::Plain);
         self.y = text_low + self.px(2);
         let mut lowest = low;
-        if let Some(button) = button {
-            let size = self.placer.button_size(&button.words);
+        if let (Some(button), Some(size), true) = (button, size, below) {
+            let y = self.y.max(low) + self.px(4);
+            self.button(button, self.below_text(size), y, size);
+            self.y = y + size.h + self.px(6);
+        } else if let (Some(button), Some(size)) = (button, size) {
             self.button(button, x + w - size.w, top + self.px(4), size);
-            lowest = lowest.max(top + self.px(4) + size.h);
+            self.head_button = (button_w, top + self.px(4) + size.h);
+            lowest = lowest.max(self.head_button.1);
         }
         // What is said below the line stands beside the word of the sign.
         self.before = Before::Head;
         self.head_low = lowest;
+    }
+
+    /// How much room a button takes from the text at its left, and whether there is too little
+    /// for both, so that it stands below the text.
+    fn beside(&self, button: Option<Size>) -> (i32, bool) {
+        let wide = button.map_or(0, |size| size.w + self.px(SIGN_GAP));
+        let below = wide > 0 && self.w - self.signs - wide < self.window.scale.with_text(TEXT);
+        (if below { 0 } else { wide }, below)
+    }
+
+    /// Where a button begins that stands below the text of its row.
+    fn below_text(&self, size: Size) -> i32 {
+        self.x + self.signs.min(self.w - size.w).max(0)
     }
 
     fn row(&mut self, mark: &Mark, look: Look, text: &str, button: Option<&Button>) {
@@ -258,7 +285,7 @@ impl<'a, 'b> Flow<'a, 'b> {
         let (glyph, ink) = sign(mark.sign);
         let (face, text_ink) = face_of(look);
         let size = button.map(|one| self.placer.button_size(&one.words));
-        let button_w = size.map_or(0, |size| size.w + self.px(SIGN_GAP));
+        let (button_w, below) = self.beside(size);
         let text_w = (self.w - self.signs - button_w).max(1);
         let glyph_w = self.window.scale.with_text(SIGN);
         let glyph_h = self.measure(glyph, Face::Sign, i32::MAX).h;
@@ -266,7 +293,7 @@ impl<'a, 'b> Flow<'a, 'b> {
         let text_h = self.measure(text, face, text_w).h;
         let inner = text_h
             .max(glyph_h)
-            .max(size.map_or(0, |size| size.h))
+            .max(size.map_or(0, |size| if below { 0 } else { size.h }))
             .max(line + self.px(4));
         let top = self.y + self.px(if button.is_some() { 6 } else { 7 });
         // The sign stands beside the first line of a longer text.
@@ -282,11 +309,17 @@ impl<'a, 'b> Flow<'a, 'b> {
         }
         let at = (x + self.signs, first);
         self.placer.text(at, text_w, text, face, text_ink);
+        let mut low = top + inner;
         if let (Some(button), Some(size)) = (button, size) {
-            let at = (x + self.w - size.w, top + (inner - size.h) / 2);
+            let at = if below {
+                low += size.h + self.px(4);
+                (self.below_text(size), low - size.h)
+            } else {
+                (x + self.w - size.w, top + (inner - size.h) / 2)
+            };
             self.button(button, at.0, at.1, size);
         }
-        self.y = top + inner + (top - self.y);
+        self.y = low + (top - self.y);
         self.before = Before::Row;
     }
 
@@ -295,7 +328,8 @@ impl<'a, 'b> Flow<'a, 'b> {
         let place = Place {
             x,
             y,
-            w: size.w,
+            // It never leaves the page, where nobody could find it.
+            w: size.w.min(self.x + self.w - x).max(1),
             h: size.h,
         };
         let id = (self.window.number)(button.id);
@@ -590,4 +624,346 @@ fn signs_width(page: &Page, window: &Window<'_>) -> i32 {
         })
         .max()
         .map_or(0, |widest| widest + px(SIGN_GAP))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::{ListRow, LogRow};
+    use crate::place::testkit::measure;
+
+    fn number(id: Id) -> u16 {
+        id.control + 1000 * u16::try_from(id.about).expect("a small number")
+    }
+
+    fn at(parts: Vec<Part>, scale: Scale, room: Size) -> (Vec<Placed>, i32) {
+        let page = Page {
+            mark: String::new(),
+            parts,
+        };
+        let window = Window {
+            measure: &measure(scale),
+            scale,
+            room,
+            number: &number,
+            typed: &|_| None,
+        };
+        places(&page, &window)
+    }
+
+    const PLAIN: Scale = Scale { dpi: 96, text: 100 };
+    const ROOM: Size = Size { w: 660, h: 560 };
+
+    fn placed(parts: Vec<Part>) -> Vec<Placed> {
+        at(parts, PLAIN, ROOM).0
+    }
+
+    fn text(look: Look, text: &str) -> Part {
+        Part::Text {
+            look,
+            text: text.to_string(),
+        }
+    }
+
+    fn row(look: Look, sign: Sign, word: &str, text: &str, button: Option<&str>) -> Part {
+        Part::Row {
+            mark: Mark {
+                sign,
+                word: word.to_string(),
+            },
+            look,
+            text: text.to_string(),
+            button: button.map(|words| Button::new(Id::new(1), words)),
+        }
+    }
+
+    fn rows() -> Vec<Part> {
+        vec![
+            row(
+                Look::Large,
+                Sign::Trouble,
+                "Needs you",
+                "The game reader does not run, and nothing is sent until it does",
+                Some("Install it again"),
+            ),
+            text(Look::Dim, "Everything else is as it should be."),
+            row(
+                Look::Plain,
+                Sign::Good,
+                "Linked",
+                "To the account of Alpha",
+                Some("Unlink this PC"),
+            ),
+            row(
+                Look::Plain,
+                Sign::Nothing,
+                "Off",
+                "No messages to Home Assistant",
+                None,
+            ),
+        ]
+    }
+
+    fn panel() -> Part {
+        Part::Panel {
+            panel: Panel::Question,
+            parts: vec![
+                text(Look::Bold, "New: Alpha, level 130"),
+                text(Look::Dim, "Time left: 4:30"),
+                Part::Buttons(vec![
+                    Button::guarded(Id::about(3, 1), "Send it"),
+                    Button::default(Id::about(4, 1), "Do not send it"),
+                ]),
+            ],
+        }
+    }
+
+    fn all() -> Vec<Part> {
+        let mut parts = rows();
+        parts.extend([
+            panel(),
+            Part::List {
+                control: 5,
+                heads: ["Send", "Character", "Level"].map(str::to_string).to_vec(),
+                rows: vec![ListRow {
+                    about: 1,
+                    ticked: true,
+                    cells: vec!["Bravo".to_string(), "130".to_string()],
+                }],
+            },
+            Part::Tick {
+                id: Id::new(6),
+                words: "Send new characters without asking me".to_string(),
+                ticked: false,
+                on: true,
+            },
+            text(Look::Dim, "You can still turn off each one of them."),
+            Part::Field(Field {
+                id: Id::new(7),
+                name: "Address".to_string(),
+                kind: FieldKind::Plain {
+                    text: "http://homeassistant.local:8123".to_string(),
+                },
+                most: 200,
+                on: true,
+            }),
+            Part::Link {
+                id: Id::new(8),
+                words: "Read the notice".to_string(),
+            },
+            Part::Buttons(vec![
+                Button::new(Id::new(9), "Connect"),
+                Button::new(Id::new(10), "Send a test message"),
+                Button::new(Id::new(11), "Turn off"),
+            ]),
+            log(3),
+        ]);
+        parts
+    }
+
+    fn log(rows: usize) -> Part {
+        let row = LogRow {
+            time: "22:00:00".to_string(),
+            text: "Sent".to_string(),
+        };
+        Part::Log {
+            id: Id::new(12),
+            rows: vec![row; rows],
+        }
+    }
+
+    fn find<'a>(placed: &'a [Placed], text: &str) -> &'a Placed {
+        let mut found = placed.iter().filter(|one| one.text == text);
+        found.next().unwrap_or_else(|| panic!("no {text:?}"))
+    }
+
+    /// Whatever the scale and however narrow the window: nothing stands on something else,
+    /// nothing is cut off at the side, and every text has the room it needs.
+    #[test]
+    fn nothing_overlaps_and_nothing_is_cut_off() {
+        for dpi in [96, 120, 144, 216] {
+            for text_size in [100, 150, 200] {
+                let scale = Scale {
+                    dpi,
+                    text: text_size,
+                };
+                for w in [360, 660, 1200] {
+                    let room = Size {
+                        w: scale.with_text(w),
+                        h: scale.px(500),
+                    };
+                    let (placed, tall) = at(all(), scale, room);
+                    let told = |one: &Placed| format!("{one:?} at {scale:?} and {w}");
+                    let solid: Vec<&Placed> = placed
+                        .iter()
+                        .filter(|one| !one.text.is_empty() || one.kind != Kind::Text)
+                        .collect();
+                    for (at, one) in solid.iter().enumerate() {
+                        let place = one.place;
+                        assert!(place.x >= 0 && place.y >= 0, "{}", told(one));
+                        assert!(place.x + place.w <= room.w, "{}", told(one));
+                        assert!(place.bottom() <= tall, "{}", told(one));
+                        if one.kind == Kind::Text {
+                            let needs = measure(scale)(&one.text, one.face, place.w);
+                            assert!(needs.h <= place.h, "{}", told(one));
+                        }
+                        for other in solid.iter().skip(at + 1) {
+                            let both = format!("{} and {}", told(one), told(other));
+                            assert!(!place.touches(other.place), "{both}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A sign is a character with a word, and the texts beside all signs begin at one column.
+    #[test]
+    fn signs_stand_in_a_column() {
+        let placed = placed(rows());
+
+        let texts = [
+            "The game reader does not run, and nothing is sent until it does",
+            "Everything else is as it should be.",
+            "To the account of Alpha",
+            "No messages to Home Assistant",
+        ];
+        let columns = texts.map(|text| find(&placed, text).place.x);
+        assert_eq!(columns, [columns[0]; 4]);
+        for (glyph, word, ink) in [
+            ("!", "Needs you", Ink::Amber),
+            ("\u{2713}", "Linked", Ink::Green),
+            ("\u{2212}", "Off", Ink::Dim),
+        ] {
+            assert_eq!(find(&placed, glyph).ink, ink);
+            let word = find(&placed, word);
+            assert_eq!(word.ink, ink);
+            assert!(word.place.x + word.place.w < columns[0]);
+        }
+        let ends = ["Install it again", "Unlink this PC"].map(|words| {
+            let place = find(&placed, words).place;
+            place.x + place.w
+        });
+        assert_eq!(ends, [ROOM.w - SIDE; 2]);
+    }
+
+    /// Only a button that says yes to a question is guarded. It guards what is asked, and not
+    /// the time that is left, which would begin its second anew with each second.
+    #[test]
+    fn a_yes_guards_its_question() {
+        let first = placed(vec![text(Look::Bold, "Characters"), panel(), log(1)]);
+
+        assert_eq!(
+            find(&first, "Send it").guards.as_deref(),
+            Some("New: Alpha, level 130")
+        );
+        let guarded = first.iter().filter(|one| one.guards.is_some()).count();
+        assert_eq!(guarded, 1);
+        let main = |words| matches!(find(&first, words).kind, Kind::Button { main: true });
+        assert!(main("Do not send it"));
+        assert!(!main("Send it"));
+    }
+
+    /// The coloured ground is behind everything of its panel and behind nothing else.
+    #[test]
+    fn a_panel_has_a_ground() {
+        let placed = placed(vec![panel(), text(Look::Plain, "After it")]);
+        let ground = placed
+            .iter()
+            .find(|one| one.text.is_empty() && one.ground == Ground::Question)
+            .expect("a ground");
+
+        for (words, inside) in [
+            ("New: Alpha, level 130", true),
+            ("Time left: 4:30", true),
+            ("Send it", true),
+            ("Do not send it", true),
+            ("After it", false),
+        ] {
+            let one = find(&placed, words);
+            assert_eq!(ground.place.touches(one.place), inside, "{words}");
+            let on = [Ground::Page, Ground::Question][usize::from(inside)];
+            assert_eq!(one.ground, on, "{words}");
+        }
+    }
+
+    /// Buttons that do not fit beside each other stand below each other.
+    #[test]
+    fn buttons_go_on_in_the_next_row() {
+        let buttons = || {
+            vec![Part::Buttons(vec![
+                Button::new(Id::new(1), "Connect"),
+                Button::new(Id::new(2), "Send a test message"),
+            ])]
+        };
+        let tops = |w| {
+            let placed = at(buttons(), PLAIN, Size { w, h: 500 }).0;
+            (placed[0].place.y, placed[1].place.y)
+        };
+
+        let wide = tops(660);
+        assert_eq!(wide.0, wide.1);
+        let narrow = tops(200);
+        assert!(narrow.0 < narrow.1);
+    }
+
+    /// A log takes the room that is left in the window, so that it scrolls and the page does
+    /// not. In a small window it keeps some lines, and the page scrolls.
+    #[test]
+    fn a_log_takes_the_room_that_is_left() {
+        let parts = || vec![text(Look::Plain, "What happened"), log(200)];
+
+        let (_, tall) = at(parts(), PLAIN, ROOM);
+        assert_eq!(tall, ROOM.h);
+
+        let (placed, tall) = at(parts(), PLAIN, Size { w: 660, h: 60 });
+        let line = measure(PLAIN)("", Face::Body, 1).h;
+        assert!(tall > 60);
+        assert_eq!(placed.last().map(|one| one.place.h), Some(8 * line));
+    }
+
+    /// The columns fill the list, and each is as wide as its texts where there is room.
+    #[test]
+    fn the_columns_of_a_list_fill_it() {
+        let list = |name: &str| {
+            let placed = placed(vec![Part::List {
+                control: 5,
+                heads: ["Send", "Character", "Level"].map(str::to_string).to_vec(),
+                rows: vec![ListRow {
+                    about: 1,
+                    ticked: true,
+                    cells: vec![name.to_string(), "130".to_string()],
+                }],
+            }]);
+            let table = placed[0].table.clone().expect("a table");
+            let widths: Vec<i32> = table.heads.iter().map(|(_, width)| *width).collect();
+            assert_eq!(widths.iter().sum::<i32>(), placed[0].place.w);
+            widths
+        };
+
+        let needs = measure(PLAIN)("Charlie Charlie", Face::Body, i32::MAX).w;
+        assert!(list("Charlie Charlie")[1] > needs);
+        let long = list(&"Charlie ".repeat(40));
+        assert!(long[2] > measure(PLAIN)("Level", Face::Body, i32::MAX).w);
+    }
+
+    /// What was typed comes back, and the page's own text stands there only at first.
+    #[test]
+    fn a_field_takes_what_was_typed() {
+        let page = Page {
+            mark: String::new(),
+            parts: all(),
+        };
+        let window = Window {
+            measure: &measure(PLAIN),
+            scale: PLAIN,
+            room: ROOM,
+            number: &number,
+            typed: &|id| (id == Id::new(7)).then(|| "http://example.com".to_string()),
+        };
+
+        let (placed, _) = places(&page, &window);
+
+        find(&placed, "http://example.com");
+    }
 }

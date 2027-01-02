@@ -12,8 +12,8 @@ use crate::kept::Last;
 use crate::listener::{Answer, Limits, Listener};
 use crate::outside::{forget_typed, Heard, Outside, PcKey};
 use crate::proto::{self, Refusal, Standing};
-use crate::send::End;
-use crate::state::{Home, Link, StateError, KEY_NAME_START};
+use crate::send::{seconds, End};
+use crate::state::{Held, Home, Link, StateError, KEY_NAME_START};
 use crate::web::WebError;
 use ccomem_win_user::{sha256, Error};
 use std::cell::Cell;
@@ -71,6 +71,8 @@ pub enum NotLinked {
     NoBrowser,
     /// The person said no.
     No,
+    /// The person cancelled it before their yes.
+    Cancelled,
     /// The person gave no answer.
     NoAnswer,
     /// The browser did not come back signed in to the right account.
@@ -121,6 +123,7 @@ impl fmt::Display for NotLinked {
             }
             NotLinked::NoBrowser => f.write_str("the browser could not be opened."),
             NotLinked::No => f.write_str("you said no."),
+            NotLinked::Cancelled => f.write_str("you cancelled it."),
             NotLinked::NoAnswer => f.write_str("there was no answer to the question."),
         }
     }
@@ -149,6 +152,70 @@ impl From<DoorError> for NotLinked {
 /// What an answer that is not the hoped-for one says.
 fn refused(status: u16, body: &[u8]) -> NotLinked {
     proto::refusal(status, body).map_or(NotLinked::NotUnderstood, NotLinked::Refused)
+}
+
+/// The person who links a PC, as the steps of linking talk to them: at a console, or through the
+/// window. Each function but [`Person::typed`] and [`Person::says_yes`] only tells them
+/// something and waits for nothing.
+pub trait Person: Sync {
+    /// The code to compare with the one on the page, and where uploads will go. `opened` says
+    /// whether the browser opened the page at this address.
+    fn check_code(&self, code: &str, goes_to: &str, address: &str, opened: bool);
+    /// Nothing came back from the browser for a while: the page's code may be typed now.
+    fn may_type(&self);
+    /// What was typed since the last look, if anything was.
+    fn typed(&self) -> Option<String>;
+    /// What was typed is no code.
+    fn not_a_code(&self);
+    /// The last question, before anything is sent for this account. `None` when no answer came
+    /// in the time there is, and when they cancelled.
+    fn says_yes(&self, account: &str, site: &str) -> Option<bool>;
+    /// They said yes, and the link is being finished. `waits_for_browser` says whether the site
+    /// still waits for the browser to come back.
+    fn finishing(&self, waits_for_browser: bool);
+    /// Whether they cancelled. It is asked for in every wait before their yes.
+    fn cancelled(&self) -> bool;
+}
+
+/// Links this PC to an account at `site`. It takes no lock and ends no app: `held` shows that
+/// this program is the one that runs. `outside.stop` ends it as a cancel does, and the undo then
+/// still reaches the site.
+///
+/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+pub fn link_with(
+    outside: &Outside,
+    home: &Home,
+    held: &Held,
+    person: &dyn Person,
+    site: &Site,
+    label: &str,
+) -> Result<(), NotLinked> {
+    let _package_c = (outside, home, held, person, site, label);
+    Err(NotLinked::Cancelled)
+}
+
+/// What came of [`unlink_held`]. On this PC nothing is sent for the link any more, either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unlinked {
+    /// Whether the site knows of it.
+    pub told: bool,
+    /// What of the link could not be removed from this PC.
+    pub left: Option<StateError>,
+}
+
+/// Unlinks this PC, without a lock of its own: see [`link_with`].
+///
+/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+pub fn unlink_held(outside: &Outside, home: &Home, held: &Held) -> Unlinked {
+    let _package_c = (outside, home, held);
+    Unlinked {
+        told: false,
+        left: Some(StateError {
+            name: "link.json",
+            trouble: crate::state::Trouble::Remove,
+            code: 0,
+        }),
+    }
 }
 
 /// Links this PC to an account at `site`, with the person at the console.
@@ -359,6 +426,9 @@ impl Attempt<'_> {
             allowed: Vec::new(),
             refused: Vec::new(),
             sightings: gate::shares(self.home, self.site),
+            linked_at: Some(seconds(self.outside)),
+            // Each link starts with the question for every character.
+            send_new: false,
             other: Default::default(),
         };
         if let Err(error) = self.home.save_link(&link) {

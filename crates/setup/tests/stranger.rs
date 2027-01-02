@@ -49,7 +49,6 @@ impl Windows for &Outside {
     fn choices(&mut self, _: &ChoicesWords<'_>, _: bool) -> Result<Option<Choices>, UiError> {
         Ok(Some(Choices {
             start: Start::Windows,
-            home_assistant: false,
         }))
     }
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError> {
@@ -197,6 +196,12 @@ impl Machine for Pc {
         Ok(())
     }
     fn add_to_search_path(&mut self) -> Outcome<()> {
+        Ok(())
+    }
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
         Ok(())
     }
     fn remove_from_search_path(&mut self) -> Outcome<()> {

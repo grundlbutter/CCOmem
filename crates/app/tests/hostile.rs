@@ -341,6 +341,8 @@ mod built {
                 allowed: vec![ALPHA],
                 refused: vec![],
                 sightings: false,
+                linked_at: None,
+                send_new: false,
                 other: Default::default(),
             };
             home.save_link(&link).unwrap();

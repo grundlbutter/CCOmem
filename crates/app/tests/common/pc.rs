@@ -288,6 +288,8 @@ impl Pc {
             allowed: vec![ALPHA],
             refused: vec![],
             sightings: false,
+            linked_at: None,
+            send_new: false,
             other: Default::default(),
         };
         pc.home().save_link(&link).unwrap();

@@ -21,12 +21,14 @@ mod folder;
 mod hash;
 mod http;
 mod key;
+mod local_time;
 mod own_process;
 mod pipe;
 mod programs;
 mod protect;
 mod random;
 mod service;
+mod sign_in;
 #[cfg(feature = "stand-in")]
 mod stand_in;
 mod stop;
@@ -39,12 +41,14 @@ pub use folder::{local_app_data, program_files};
 pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
+pub use local_time::{local_time, LocalTime};
 pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use programs::{start_in_background, start_reader_with_prompt, start_setup, Line, SetupStep};
 pub use protect::{protect, unprotect};
 pub use random::random;
 pub use service::{service_state, start_service, starts_with_windows, ServiceState};
+pub use sign_in::{set_sign_in, sign_in_entry, SignIn};
 #[cfg(feature = "stand-in")]
 pub use stand_in::StandInPipe;
 pub use stop::{listen_for_stop, stop_asked};
@@ -79,6 +83,16 @@ impl std::error::Error for Error {}
 
 /// What the functions of this crate give back.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The error of a function that is not there yet: the one that Windows gives for a call it does
+/// not have. Package B takes it away.
+fn not_there_yet(call: &'static str) -> Error {
+    const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
+    Error::Windows {
+        call,
+        code: ERROR_CALL_NOT_IMPLEMENTED,
+    }
+}
 
 /// Turns the number a call returned into a result. For every call this crate
 /// checks this way, zero is the one value that means success.

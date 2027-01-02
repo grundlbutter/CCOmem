@@ -205,6 +205,12 @@ pub struct Link {
     /// The person's yes or no to sightings of other players. It is kept here
     /// only to be seen: the choice itself is in `settings.json`.
     pub sightings: bool,
+    /// When this PC was linked, in Unix seconds. `None` in a file of a version
+    /// that did not keep it.
+    pub linked_at: Option<u64>,
+    /// Whether a character that is seen for the first time may be sent without
+    /// a question. Off in a new link, and where the file does not say.
+    pub send_new: bool,
     /// Keys of the file that this version does not know.
     pub other: Keys,
 }
@@ -261,6 +267,12 @@ impl Link {
             allowed: ids(take("allowed")?)?,
             refused: ids(take("refused")?)?,
             sightings: take("sightings")?.as_bool()?,
+            // Version 0.1 wrote neither of these two.
+            linked_at: match take("linked_at") {
+                Some(time) => Some(whole(&time)?),
+                None => None,
+            },
+            send_new: take("send_new").map_or(Some(false), |on| on.as_bool())?,
             other: keys,
         })
     }
@@ -280,8 +292,12 @@ impl Link {
             "allowed": self.allowed,
             "refused": self.refused,
             "sightings": self.sightings,
+            "send_new": self.send_new,
         });
         let mut keys = self.other.clone();
+        if let Some(time) = self.linked_at {
+            keys.insert(String::from("linked_at"), json!(time));
+        }
         if let Value::Object(own) = own {
             keys.extend(own);
         }
@@ -351,6 +367,13 @@ pub enum App {
     Console,
     /// Without one.
     Background,
+}
+
+/// Shows that this program is the one running app of this Windows account, for as long as it
+/// lives. Who is given it need not ask, and must not end or start an app itself.
+pub struct Held {
+    /// The file that is open for that.
+    _file: File,
 }
 
 /// The program's own folder.
@@ -525,6 +548,12 @@ impl Home {
             App::Console => 0,
             App::Background => SHARE_READ,
         })
+    }
+
+    /// The same, as something to hand on to those who need to know it.
+    pub fn hold(&self, how: App) -> Result<Option<Held>, StateError> {
+        let file = self.run_as(how)?;
+        Ok(file.map(|_file| Held { _file }))
     }
 
     /// Keeps every app of this Windows account from starting while a command
@@ -776,6 +805,8 @@ mod tests {
             allowed: vec![3],
             refused: vec![4],
             sightings: false,
+            linked_at: Some(1_798_700_000),
+            send_new: true,
             other: Map::new(),
         }
     }
@@ -870,6 +901,39 @@ mod tests {
         assert_eq!(home.remove_sent(), Ok(()));
     }
 
+    /// It is the same lock that a command looks at, and it goes with the value.
+    #[test]
+    fn one_app_holds_it() {
+        let folder = Folder::new();
+        let held = folder.home().hold(App::Background).unwrap();
+        assert!(held.is_some());
+        assert_eq!(folder.home().running_app(), Some(App::Background));
+        assert!(folder.home().hold(App::Background).unwrap().is_none());
+        assert!(folder.home().only_app().unwrap().is_none());
+        drop(held);
+        assert_eq!(folder.home().running_app(), None);
+        assert!(folder.home().hold(App::Console).unwrap().is_some());
+    }
+
+    /// A link that version 0.1 kept has no moment, and asks for each character.
+    #[test]
+    fn a_link_of_an_older_version_is_read() {
+        let folder = Folder::new();
+        let home = folder.home();
+        let mut old = Value::Object(a_link().write());
+        let keys = old.as_object_mut().unwrap();
+        assert_eq!(keys.remove("linked_at"), Some(json!(1_798_700_000)));
+        assert_eq!(keys.remove("send_new"), Some(json!(true)));
+        folder.put(LINK, &old.to_string());
+        let link = home.link().unwrap().unwrap();
+        assert_eq!((link.linked_at, link.send_new), (None, false));
+        // Nobody makes a moment up when the file is written again.
+        home.save_link(&link).unwrap();
+        old["send_new"] = json!(false);
+        assert_eq!(folder.json(LINK), old);
+        assert_eq!(home.link(), Ok(Some(link)));
+    }
+
     #[test]
     fn a_broken_file_is_named_and_left() {
         let folder = Folder::new();
@@ -893,7 +957,11 @@ mod tests {
             String::from("null"),
             " ".repeat(1 << 20) + "{}",
         ];
+        let newer = ["linked_at", "send_new"];
         for key in a_link().write().keys() {
+            if newer.contains(&key.as_str()) {
+                continue;
+            }
             let mut without = whole.clone();
             without.as_object_mut().unwrap().remove(key);
             texts.push(without.to_string());
@@ -914,6 +982,9 @@ mod tests {
             ("skip", json!([1.5])),
             ("allowed", json!({})),
             ("sightings", json!("yes")),
+            ("linked_at", json!("today")),
+            ("linked_at", json!(null)),
+            ("send_new", json!(1)),
         ] {
             let mut wrong = whole.clone();
             wrong[key] = value;

@@ -152,15 +152,14 @@ pub fn resource(picture: Picture, size: u32) -> Vec<u8> {
     }
     let pixels = pixels(picture, size);
     let rows = || pixels.chunks_exact((size * 4) as usize).rev();
-    for pixel in rows().flat_map(|row| row.chunks_exact(4)) {
-        if let [red, green, blue, solid] = pixel {
-            bytes.extend([blue, green, red, solid]);
-        }
+    for pixel in rows().flat_map(|row| row.as_chunks::<4>().0) {
+        let [red, green, blue, solid] = pixel;
+        bytes.extend([blue, green, red, solid]);
     }
     // The mask says which pixels are clear, for what does not know how solid a pixel is.
     for one in rows() {
         let mut mask = vec![0u8; row as usize];
-        for (at, pixel) in one.chunks_exact(4).enumerate() {
+        for (at, pixel) in one.as_chunks::<4>().0.iter().enumerate() {
             if pixel.last().is_some_and(|solid| *solid < 128) {
                 if let Some(byte) = mask.get_mut(at / 8) {
                     *byte |= 0x80 >> (at % 8);
@@ -212,9 +211,10 @@ mod tests {
                 .iter()
                 .map(|picture| {
                     pixels(*picture, size)
-                        .chunks_exact(4)
-                        .map(|one| {
-                            let [red, green, blue, solid] = [0, 1, 2, 3].map(|at| one[at]);
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&[red, green, blue, solid]| {
                             let sum = u32::from(red) * 3 + u32::from(green) * 6 + u32::from(blue);
                             sum / 10 * u32::from(solid) / 255 + 255 - u32::from(solid)
                         })

@@ -9,8 +9,9 @@ use crate::proto;
 use crate::reader::{Book, Reader, ReaderError};
 use crate::send::{seconds, End, Sender};
 use crate::show::waiting_text;
+use crate::shown::Facts;
 use crate::startstop::{BUSY, NOTHING_TO_DO, RUNS_ALREADY};
-use crate::state::{App, Choice, Home, Link, StateError};
+use crate::state::{App, Choice, Held, Home, Link, StateError};
 use ccomem_win_user::{sha256, PipeError, ServiceState};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -128,6 +129,39 @@ pub fn run(outside: &Outside, home: &Home, how: App) -> bool {
         Err(end) => outside.console.say(&end.to_string()),
     }
     end.is_ok()
+}
+
+/// Why the loop did not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotStart {
+    /// A file of the program could not be used.
+    File(StateError),
+    /// The key of the link is not on this PC any more, or cannot be used.
+    Key,
+    /// There is no reader to ask.
+    Reader(NoReader),
+    /// This PC is not linked, and Home Assistant is off.
+    NothingToDo,
+}
+
+/// How the loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// It was asked to.
+    Asked,
+    /// There is nobody left to send to, or the site wants nothing more.
+    Ended(End),
+    CannotStart(CannotStart),
+}
+
+/// Reads and sends until [`Outside::stop`] says so, or until there is nobody left to send to. It
+/// takes no lock and looks at no wish of another command: `held` shows that the lock is there,
+/// and whoever holds it does the rest. `tell` is given the facts after each look.
+///
+/// It is not there yet, and nothing calls it. Package B puts the real one in its place.
+pub fn run_held(outside: &Outside, home: &Home, held: &Held, tell: &dyn Fn(Facts)) -> Over {
+    let _package_b = (outside, home, held, tell);
+    Over::CannotStart(CannotStart::NothingToDo)
 }
 
 const TO_END: &str = "Press Ctrl+C to end.";

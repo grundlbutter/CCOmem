@@ -29,6 +29,12 @@ use serde_json::{json, Value};
 /// A made-up time at which the person answers. Windows' question takes a minute.
 const NOW: u64 = 1_767_225_600;
 
+/// What stands below the two choices of start.
+const EXPLAINS: &str =
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
+     while you have opened it from the Start menu.\n\nCCOmem is not made by the makers of the \
+     game, and the rules of the game may not allow tools like it. You use it at your own risk.";
+
 const SIGN_IN_COMMAND: &str = r#""X:\Program Files\CCOmem\ccomemw.exe" run"#;
 
 /// A window that only tells something, or asks: all of it but the title, which is always
@@ -47,7 +53,8 @@ struct Shown {
 #[derive(Debug, Clone, PartialEq)]
 enum Call {
     Notice(Notice, bool, bool),
-    Choices(bool),
+    /// With a service, and the way to start that was chosen at first.
+    Choices(bool, Start),
     Message(Shown),
     AskWindows(Vec<String>),
     TakeHere(Step),
@@ -89,7 +96,6 @@ fn pc() -> Pc {
         }),
         choices: Ok(Some(Choices {
             start: Start::Windows,
-            home_assistant: false,
         })),
         message: Ok(MessageAnswer {
             yes: true,
@@ -138,10 +144,14 @@ impl Windows for FakeWindows {
         words: &ChoicesWords<'_>,
         with_service: bool,
     ) -> Result<Option<Choices>, UiError> {
-        let (main, text) = if with_service {
-            (say::HOW_TO_START, "")
+        let (main, text, explains) = if with_service {
+            (say::HOW_TO_START, "", EXPLAINS)
         } else {
-            (say::INSTALL_QUESTION, say::NO_SERVICE_NOTE)
+            (
+                say::INSTALL_QUESTION,
+                say::NO_SERVICE_NOTE,
+                say::AT_YOUR_OWN_RISK,
+            )
         };
         let expected = ChoicesWords {
             title: "CCOmem setup",
@@ -149,14 +159,16 @@ impl Windows for FakeWindows {
             text,
             start_with_windows: "Start with Windows",
             start_when_asked: "Start when I ask",
-            home_assistant: "Set up Home Assistant afterwards",
+            chosen: words.chosen,
+            explains,
             foot: "Next, Windows asks for permission to install. Nothing on this PC has changed \
                    yet.",
             install: "Install",
             cancel: "Cancel",
         };
         assert_eq!(*words, expected);
-        self.calls.borrow_mut().push(Call::Choices(with_service));
+        let call = Call::Choices(with_service, words.chosen);
+        self.calls.borrow_mut().push(call);
         self.choices
     }
 
@@ -452,16 +464,10 @@ fn without_a_desktop_no_flow_does_anything() {
     }
 }
 
-/// Everything in its order, for "Start with Windows" with the link and Home Assistant.
+/// Everything in its order, for "Start with Windows" with the link.
 #[test]
 fn an_install_that_starts_with_windows() {
-    let mut pc = Pc {
-        choices: Ok(Some(Choices {
-            start: Start::Windows,
-            home_assistant: true,
-        })),
-        ..pc()
-    };
+    let mut pc = pc();
 
     let (status, calls) = pc.install();
 
@@ -470,15 +476,14 @@ fn an_install_that_starts_with_windows() {
         calls,
         [
             first_notice(SITE),
-            Call::Choices(true),
+            Call::Choices(true, Start::Windows),
             stop(),
             ask("elevated install service=auto"),
             kept_answer(false, SITE),
             kept_start("windows"),
             sign_in(Some(SIGN_IN_COMMAND)),
-            installed(&[say::SENT_WHILE_LINKED, say::SENT_TO_HOME_ASSISTANT]),
+            installed(&[say::SENT_WHILE_LINKED]),
             in_a_console("link"),
-            in_a_console("ha setup"),
             app_started(),
         ]
     );
@@ -499,10 +504,7 @@ fn an_install_that_starts_when_asked() {
         (false, Start::Windows, "service=none"),
     ] {
         let mut pc = Pc {
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start })),
             ..pc()
         };
 
@@ -513,7 +515,7 @@ fn an_install_that_starts_when_asked() {
             calls,
             [
                 first_notice(SITE),
-                Call::Choices(with_service),
+                Call::Choices(with_service, Start::Windows),
                 stop(),
                 ask(&format!("elevated install {service}")),
                 kept_answer(false, SITE),
@@ -530,10 +532,7 @@ fn an_install_that_starts_when_asked() {
     // On a PC that is new to CCOmem there was no app to end.
     for stopped in [Ok(None), Err(failure())] {
         let mut pc = Pc {
-            choices: Ok(Some(Choices {
-                start: Start::Ask,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start: Start::Ask })),
             runs: vec![("stop", stopped)],
             ..pc()
         };
@@ -542,8 +541,7 @@ fn an_install_that_starts_when_asked() {
     }
 }
 
-/// The person closes the last window: nothing is linked. Home Assistant needs no link, so it is
-/// set up all the same for a person who ticked its box, and for nobody else.
+/// The person closes the last window: nothing is linked, and CCOmem starts all the same.
 #[test]
 fn closing_the_last_window_links_nothing() {
     let closed = Ok(MessageAnswer {
@@ -551,25 +549,42 @@ fn closing_the_last_window_links_nothing() {
         box_ticked: false,
     });
     let no_window = Err(UiError::NoTaskDialog);
-    for (message, home_assistant) in [(closed, false), (closed, true), (no_window, true)] {
-        let mut pc = Pc {
-            choices: Ok(Some(Choices {
-                start: Start::Windows,
-                home_assistant,
-            })),
-            message,
-            ..pc()
-        };
+    for message in [closed, no_window] {
+        let mut pc = Pc { message, ..pc() };
 
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        let mut said = vec![say::SENT_WHILE_LINKED];
-        said.extend(home_assistant.then_some(say::SENT_TO_HOME_ASSISTANT));
-        let mut last = vec![installed(&said)];
-        last.extend(home_assistant.then(|| in_a_console("ha setup")));
-        last.push(app_started());
+        let last = [installed(&[say::SENT_WHILE_LINKED]), app_started()];
         assert_eq!(calls[7..], last);
+    }
+}
+
+/// The way to start that was chosen before is chosen at first. Setup with administrator rights
+/// does not go by what is kept in the person's own folder.
+#[test]
+fn the_way_chosen_before_comes_first() {
+    for (kept, elevated, first) in [
+        (None, false, Start::Windows),
+        (Some(json!("windows")), false, Start::Windows),
+        (Some(json!("ask")), false, Start::Ask),
+        (Some(json!("something else")), false, Start::Windows),
+        (Some(json!(7)), false, Start::Windows),
+        (Some(json!("ask")), true, Start::Windows),
+    ] {
+        let mut pc = Pc { elevated, ..pc() };
+        pc.store
+            .set("start", kept.clone())
+            .expect("the store works");
+
+        let (status, calls) = pc.install();
+
+        assert_eq!(status, Status::Done);
+        assert_eq!(calls[1], Call::Choices(true, first), "{kept:?}");
+        // What counts is what the page gives back, and not what was chosen at first.
+        if !elevated {
+            assert!(calls.contains(&kept_start("windows")), "{calls:?}");
+        }
     }
 }
 
@@ -691,7 +706,10 @@ fn a_cancel_at_the_choices_ends_it() {
             ..pc()
         };
 
-        let expected = vec![first_notice(SITE), Call::Choices(with_service)];
+        let expected = vec![
+            first_notice(SITE),
+            Call::Choices(with_service, Start::Windows),
+        ];
         assert_eq!(
             pc.go(Flow::Install { with_service }),
             (Status::Cancelled, expected)
@@ -935,17 +953,13 @@ fn an_app_that_was_ended_is_started_again() {
 #[test]
 fn with_the_rights_no_program_is_started() {
     let to_link = say::app_not_started_with_rights("ccomem link");
-    let to_set_up = say::home_assistant_yourself("ccomem ha setup");
     for (start, own_sentence) in [
         (Start::Windows, Some(say::STARTS_AT_NEXT_SIGN_IN)),
         (Start::Ask, None),
     ] {
         let mut pc = Pc {
             elevated: true,
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: true,
-            })),
+            choices: Ok(Some(Choices { start })),
             ..pc()
         };
 
@@ -954,10 +968,8 @@ fn with_the_rights_no_program_is_started() {
         assert_eq!(status, Status::Done);
         let mut said = vec![
             say::SENT_WHILE_LINKED,
-            say::SENT_TO_HOME_ASSISTANT,
             &to_link,
             say::NOTHING_KEPT_WITH_RIGHTS,
-            &to_set_up,
         ];
         said.extend(own_sentence);
         let last = told("CCOmem is installed.", &said.join("\n\n"));
@@ -1044,10 +1056,7 @@ fn what_could_not_be_kept_is_said() {
         (Start::Ask, say::SIGN_IN_NOT_REMOVED),
     ] {
         let mut no_entry = Pc {
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start })),
             sign_in_fails: true,
             ..pc()
         };
@@ -1062,37 +1071,8 @@ fn what_could_not_be_kept_is_said() {
 /// An app that cannot be started is said once, and the install stands.
 #[test]
 fn an_app_that_does_not_start_is_said() {
-    let both = Choices {
-        start: Start::Windows,
-        home_assistant: true,
-    };
-    for (runs, start_fails, last) in [
-        (
-            vec![("link", Err(failure()))],
-            false,
-            vec![in_a_console("link"), app_started()],
-        ),
-        (
-            vec![("ha setup", Err(failure()))],
-            true,
-            vec![
-                in_a_console("link"),
-                in_a_console("ha setup"),
-                app_started(),
-            ],
-        ),
-        (
-            vec![],
-            true,
-            vec![
-                in_a_console("link"),
-                in_a_console("ha setup"),
-                app_started(),
-            ],
-        ),
-    ] {
+    for (runs, start_fails) in [(vec![("link", Err(failure()))], false), (vec![], true)] {
         let mut pc = Pc {
-            choices: Ok(Some(both)),
             runs,
             start_fails,
             ..pc()
@@ -1101,9 +1081,12 @@ fn an_app_that_does_not_start_is_said() {
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        let (say, before) = calls[8..].split_last().expect("calls");
-        assert_eq!(before, last);
-        assert_eq!(*say, told(say::APP_NOT_STARTED, ""));
+        let last = [
+            in_a_console("link"),
+            app_started(),
+            told(say::APP_NOT_STARTED, ""),
+        ];
+        assert_eq!(calls[8..], last);
     }
 
     // One that started and ended badly has said so itself, in its own window.

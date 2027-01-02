@@ -569,7 +569,8 @@ Invoke-Part 'A person installs it through the windows' {
     Test-That 'the notice comes again' ($said -ne '')
     $said = Push-Button $running 'Install'
     Test-That 'then the choices' `
-        ($said -match 'Start with Windows' -and $said -match 'Set up Home Assistant afterwards') $said
+        ($said -match 'Start with Windows' -and $said -match 'You use it at your own risk\.' -and `
+            $said -notmatch 'Home Assistant') $said
     $said = Push-Button $running 'Close' 120
     Test-That 'then the last window' ($said -match 'CCOmem is installed\.' -and $said -match 'type: ccomem status') $said
     Test-Ended $running 0

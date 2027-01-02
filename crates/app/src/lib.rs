@@ -18,6 +18,7 @@ pub mod door;
 pub mod ensure;
 pub mod gate;
 pub mod home_assistant;
+pub mod jobs;
 pub mod kept;
 pub mod link;
 pub mod listener;
@@ -32,11 +33,14 @@ pub mod reader;
 pub mod run;
 pub mod send;
 pub mod show;
+pub mod shown;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
 pub mod startstop;
 pub mod state;
+pub mod supervisor;
 pub mod web;
+pub mod window;
 
 /// The version of the program, as the workspace manifest declares it.
 pub fn version() -> &'static str {

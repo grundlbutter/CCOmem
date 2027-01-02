@@ -5,7 +5,7 @@
 use crate::commands::{self, parse, Command};
 use crate::outside::{
     forget_typed, Browser, Console, CtrlC, CtrlCOrCommand, Heard, NoticeWindow, Outside, PcClock,
-    Terminal, UsualBrowser, Window, WindowsKeys, WindowsRandom,
+    Stop, Terminal, UsualBrowser, Window, WindowsKeys, WindowsRandom,
 };
 use crate::programs::Programs;
 use crate::reader::Readers;
@@ -29,52 +29,103 @@ const WINDOW_STAYS: Duration = Duration::from_secs(600);
 /// How often such a window looks whether the person wants it to close.
 const LOOK: Duration = Duration::from_millis(500);
 
+/// What the program was started with, as far as its threads need it. It is plain data: each
+/// thread makes its own [`Outside`] of it, for that cannot go from one to another.
+#[derive(Debug, Clone)]
+pub struct Start {
+    /// The folder of the program's files.
+    home: PathBuf,
+    /// What a development build was told.
+    #[cfg(feature = "stand-in")]
+    options: crate::stand_in::Options,
+}
+
 /// What depends on whether this is a build for a release.
 struct Build {
-    home: PathBuf,
     readers: Box<dyn Readers>,
     browser: Box<dyn Browser>,
     programs: Box<dyn Programs>,
 }
 
-/// A build for a release: the person's own folder, the installed reader and
-/// their usual browser.
-#[cfg(not(feature = "stand-in"))]
-fn build<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Build, &'a [&'a str]), String> {
-    let build = Build {
-        home: real,
-        readers: Box::new(crate::reader::InstalledReader),
-        browser: Box::new(UsualBrowser),
-        programs: Box::new(crate::programs::InstalledPrograms),
-    };
-    Ok((build, words))
+impl Start {
+    /// Does some work with the real things around the program: its own reader connection, and a
+    /// web that gives up when `stop` says so. No notice is shown from there.
+    ///
+    /// What has to reach the site although somebody wants to stop goes through another call,
+    /// with a `stop` that does not know of that wish.
+    pub fn outside<T>(
+        &self,
+        stop: &dyn Stop,
+        console: &dyn Console,
+        work: impl FnOnce(&Outside, &Home) -> T,
+    ) -> T {
+        let build = self.build();
+        let outside = Outside {
+            web: &WinHttpUntil(stop),
+            ha_web: &HaWeb,
+            clock: &PcClock::start(),
+            console,
+            keys: &WindowsKeys,
+            browser: &*build.browser,
+            random: &WindowsRandom,
+            readers: &*build.readers,
+            programs: &*build.programs,
+            window: &NoWindow,
+            stop,
+        };
+        work(&outside, &Home::new(self.home.clone()))
+    }
+
+    /// A build for a release: the installed reader and the person's usual
+    /// browser.
+    #[cfg(not(feature = "stand-in"))]
+    fn build(&self) -> Build {
+        Build {
+            readers: Box::new(crate::reader::InstalledReader),
+            browser: Box::new(UsualBrowser),
+            programs: Box::new(crate::programs::InstalledPrograms),
+        }
+    }
+
+    /// A development build: what its options say, and never the real things.
+    #[cfg(feature = "stand-in")]
+    fn build(&self) -> Build {
+        use crate::stand_in::{NoBrowser, NoReader, StandInPrograms};
+        Build {
+            browser: match self.options.no_browser {
+                true => Box::new(NoBrowser),
+                false => Box::new(UsualBrowser),
+            },
+            readers: match self.options.reader.clone() {
+                Some(reader) => Box::new(reader),
+                None => Box::new(NoReader),
+            },
+            programs: Box::new(StandInPrograms(self.options.clone())),
+        }
+    }
 }
 
-/// A development build: what its options say, and never the real things.
+/// A build for a release takes every word as one of the command, and has its
+/// files in the person's own folder.
+#[cfg(not(feature = "stand-in"))]
+fn begin<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Start, &'a [&'a str]), String> {
+    Ok((Start { home: real }, words))
+}
+
+/// A development build has its options before the command.
 #[cfg(feature = "stand-in")]
-fn build<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Build, &'a [&'a str]), String> {
-    use crate::stand_in::{options, NoBrowser, NoReader, StandInPrograms};
+fn begin<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Start, &'a [&'a str]), String> {
+    use crate::stand_in::options;
     // Where Windows does not say which rights there are, they count as too many.
     let elevated = ccomem_win_user::is_elevated().unwrap_or(true);
     let (options, words) = options(words, &real, elevated).map_err(|why| why.to_string())?;
-    let build = Build {
-        home: options.home.clone(),
-        browser: match options.no_browser {
-            true => Box::new(NoBrowser),
-            false => Box::new(UsualBrowser),
-        },
-        readers: match options.reader.clone() {
-            Some(reader) => Box::new(reader),
-            None => Box::new(NoReader),
-        },
-        programs: Box::new(StandInPrograms(options)),
-    };
-    Ok((build, words))
+    let home = options.home.clone();
+    Ok((Start { home, options }, words))
 }
 
 /// The console of the program that has none. What would be said is dropped:
 /// what matters of it is in the log, in the program's own words.
-struct Silent;
+pub(crate) struct Silent;
 
 impl Console for Silent {
     fn say(&self, _text: &str) {}
@@ -188,15 +239,16 @@ fn start(
             return Ended::early(ExitCode::FAILURE);
         }
     };
-    let read = build(&words, real).and_then(|(build, words)| Ok((build, read(words)?)));
-    let (build, command) = match read {
+    let read = begin(&words, real).and_then(|(start, words)| Ok((start, read(words)?)));
+    let (start, command) = match read {
         Ok(read) => read,
         Err(why) => {
             console.say(&why);
             return Ended::early(ExitCode::from(WRONG_WORDS));
         }
     };
-    let home = Home::new(build.home);
+    let build = start.build();
+    let home = Home::new(start.home);
     let mut outside = Outside {
         web: &WinHttp,
         ha_web: &HaWeb,
@@ -231,10 +283,43 @@ fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{wait_for_enter, LOOK, WINDOW_STAYS};
-    use crate::outside::{Console, Heard};
+    use super::{begin, wait_for_enter, Silent, LOOK, WINDOW_STAYS};
+    use crate::outside::{Console, Heard, Stop};
     use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
     use std::time::Duration;
+
+    /// Each thread makes its own, and all of them work in the folder of the start.
+    #[test]
+    fn a_thread_makes_its_own_outside() {
+        let folder = std::env::temp_dir().join(format!("ccomem-start-{}", std::process::id()));
+        let text = folder.to_str().unwrap();
+        let (words, real): (&[&str], _) = if cfg!(feature = "stand-in") {
+            (&["--home", text, "--no-browser", "run"], "C:\\real")
+        } else {
+            (&["run"], text)
+        };
+        let (start, left) = begin(words, PathBuf::from(real)).unwrap();
+        assert_eq!(left, ["run"]);
+        for asked in [true, false] {
+            struct Says(bool);
+            impl Stop for Says {
+                fn asked(&self) -> bool {
+                    self.0
+                }
+            }
+            let start = start.clone();
+            let thread = std::thread::spawn(move || {
+                start.outside(&Says(asked), &Silent, |outside, home| {
+                    assert!(!outside.console.attended());
+                    (outside.stop.asked(), home.sent())
+                })
+            });
+            // Nothing is made in the folder by that alone.
+            assert_eq!(thread.join().unwrap(), (asked, folder.join("sent")));
+            assert!(!folder.exists());
+        }
+    }
 
     /// A window in which the person presses Enter at one of the looks.
     #[derive(Default)]

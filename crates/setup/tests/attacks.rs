@@ -175,6 +175,12 @@ impl Machine for Pc {
     fn add_to_search_path(&mut self) -> Outcome<()> {
         Ok(())
     }
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        Ok(())
+    }
     fn remove_from_search_path(&mut self) -> Outcome<()> {
         Ok(())
     }

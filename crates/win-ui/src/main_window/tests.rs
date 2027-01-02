@@ -1,7 +1,7 @@
 //! The main window with pages that are made up, on a desktop that nobody sees. Its icon is only
 //! told to the test.
 
-use std::sync::{mpsc, Mutex, MutexGuard};
+use std::sync::mpsc;
 use std::time::Instant;
 
 use ccomem_notice::notice;
@@ -26,13 +26,6 @@ use crate::DefaultButton;
 thread_local! {
     /// The time that a test sets. Without one it is the time of Windows.
     pub(super) static TIME: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-/// For the tests in which one thread waits for another: one of them at a time, so that the
-/// others do not take all of the PC from it.
-fn alone() -> MutexGuard<'static, ()> {
-    static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 type OnEvent = Box<dyn FnMut(&Event, &dyn Ui, &mut Vec<Page>)>;
@@ -676,7 +669,7 @@ fn a_box_shows_what_the_page_says() {
         };
 
         click(&app, &mut pages, box_6);
-        assert_eq!(pages.heard_now(), [event.clone()]);
+        assert_eq!(pages.heard_now(), std::slice::from_ref(&event));
         assert!(ticked(&app), "the program did not take it");
         takes.set(true);
         click(&app, &mut pages, box_6);
@@ -762,7 +755,6 @@ fn while_it_runs(
     open: bool,
     act: impl FnOnce(Wake) + Send + 'static,
 ) -> (Duration, Vec<Event>, Vec<u32>) {
-    let _one = alone();
     on_a_desk(move || {
         let (way, wait) = mpsc::channel();
         let other = helper(move || {
@@ -802,8 +794,8 @@ fn until_in_front(wake: Wake) {
     panic!("no window came");
 }
 
-/// It takes about a tenth of a second. A PC on which all the tests run at once may be slower.
-const SOON: Duration = Duration::from_secs(3);
+/// How long the end may take.
+const SOON: Duration = Duration::from_secs(1);
 
 /// Another thread wakes the window and ends it. The icon is added at the start and goes at the
 /// end, and the window is never shown when it is not asked for.
@@ -924,5 +916,35 @@ fn windows_may_end() {
 
         assert_eq!(told.borrow().last(), Some(&NIM_DELETE));
         assert!(!app.work(&mut pages));
+    });
+}
+
+#[test]
+fn nobody_is_woken_without_a_window() {
+    let wake = Wake::nobody();
+    wake.redraw();
+    wake.end();
+    assert_eq!(wake.window(), 0);
+}
+
+/// The other threads of the program are given one.
+#[test]
+fn the_way_to_the_window_goes_to_any_thread() {
+    fn any_thread<T: Send + Sync + Copy + 'static>(_: T) {}
+    any_thread(Wake::nobody());
+}
+
+/// Where Windows begins with a new taskbar, the icon is added to it.
+#[test]
+fn the_icon_comes_back_with_a_new_taskbar() {
+    on_a_desk(|| {
+        let (app, told) = window();
+        app.inner.tray.get().expect("an icon").add();
+        told.take();
+
+        // SAFETY: the call takes a window and numbers.
+        unsafe { SendMessageW(app.window, messages().taskbar, 0, 0) };
+
+        assert!(told.borrow().contains(&NIM_ADD));
     });
 }

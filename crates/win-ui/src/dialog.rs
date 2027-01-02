@@ -33,8 +33,11 @@ pub(crate) struct Dialog {
     /// The text below it. Empty is no text.
     pub(crate) content: String,
     /// The choices of which one is taken, from top to bottom: the id Windows gives back for
-    /// each, and its words. The first one is chosen at first.
+    /// each, and its words.
     pub(crate) choices: Vec<(i32, String)>,
+    /// The id of the choice that is chosen at first. In a window without choices it says
+    /// nothing.
+    pub(crate) first_choice: i32,
     /// The words beside the box, which starts empty. Without words there is no box.
     pub(crate) box_words: Option<String>,
     /// The line at the foot of the window. Empty is no line.
@@ -145,7 +148,11 @@ fn config(
         } else {
             choices.as_ptr()
         },
-        nDefaultRadioButton: dialog.choices.first().map_or(0, |(id, _)| *id),
+        nDefaultRadioButton: if choices.is_empty() {
+            0
+        } else {
+            dialog.first_choice
+        },
         pszVerificationText: or_null(&wide.box_words),
         pszFooter: or_null(&wide.footer),
         cxWidth: WIDTH,
@@ -281,6 +288,7 @@ mod tests {
             main_line: "A question?".to_string(),
             content: "A text.\n\nAnother.".to_string(),
             choices: vec![(201, "One".to_string()), (202, "Two".to_string())],
+            first_choice: 202,
             box_words: Some("A box".to_string()),
             footer: "A foot.".to_string(),
             buttons: vec![(GO_ON, "Go on".to_string()), (CANCEL, "Cancel".to_string())],
@@ -335,7 +343,7 @@ mod tests {
         assert_eq!({ config.nDefaultButton }, 2);
         assert_eq!({ config.cRadioButtons }, 2);
         assert_eq!({ config.pRadioButtons }, choices.as_ptr());
-        assert_eq!({ config.nDefaultRadioButton }, 201);
+        assert_eq!({ config.nDefaultRadioButton }, 202);
         assert_eq!({ config.cxWidth }, 240);
         for (row, id, words) in [
             (&buttons[0], 100, &wide.buttons[0]),

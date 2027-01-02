@@ -6,7 +6,7 @@
 
 use std::ffi::c_void;
 use std::mem::transmute;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 use windows_sys::core::{GUID, HRESULT};
 
@@ -115,7 +115,7 @@ unsafe fn asked(settings: *mut c_void) -> Option<f64> {
         let every = *settings.cast::<*const Every>();
         let told = ((*every).query)(settings, &SECOND, &mut second);
         ((*every).release)(settings);
-        if told < 0 || second.cast_const() == null() {
+        if told < 0 || second.is_null() {
             return None;
         }
         let calls = *second.cast::<*const Settings2>();

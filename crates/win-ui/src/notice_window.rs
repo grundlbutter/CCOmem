@@ -884,10 +884,10 @@ mod tests {
             let address = owner.addr();
             let helper = helper(move || {
                 let owner: HWND = std::ptr::without_provenance_mut(address);
-                let found = || unsafe {
+                let found = || {
                     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GW_ENABLEDPOPUP};
                     // SAFETY: the call takes a window and a number.
-                    GetWindow(owner, GW_ENABLEDPOPUP)
+                    unsafe { GetWindow(owner, GW_ENABLEDPOPUP) }
                 };
                 for _ in 0..400 {
                     let notice = found();

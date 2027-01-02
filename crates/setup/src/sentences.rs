@@ -54,7 +54,8 @@ pub const HOW_TO_START: &str = "How should CCOmem start?";
 /// choose about the start then.
 pub const INSTALL_QUESTION: &str = "Install CCOmem on this PC?";
 
-/// The first choice of start. It is the one that is chosen at first.
+/// The first choice of start. It is the one that is chosen at first for a person who chose
+/// none before.
 pub const START_WITH_WINDOWS: &str = "Start with Windows";
 
 /// The second choice of start.
@@ -66,8 +67,15 @@ pub const NO_SERVICE_NOTE: &str =
     "The reader is not installed as a service, so Windows asks for permission each time the \
      reader is started.";
 
-/// The box about Home Assistant. It is not ticked at first.
-pub const HOME_ASSISTANT_BOX: &str = "Set up Home Assistant afterwards";
+/// What the two choices of start mean. It stands below them.
+pub const WHAT_THE_CHOICES_MEAN: &str =
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
+     while you have opened it from the Start menu.";
+
+/// Stands below that, and alone where there is nothing to choose.
+pub const AT_YOUR_OWN_RISK: &str =
+    "CCOmem is not made by the makers of the game, and the rules of the game may not allow tools \
+     like it. You use it at your own risk.";
 
 /// The button that goes on with the install.
 pub const INSTALL_BUTTON: &str = "Install";
@@ -92,11 +100,6 @@ pub const SENT_WHILE_LINKED: &str =
      yes to. If this PC was linked before, or Home Assistant was set up before, that goes on \
      whenever CCOmem runs. You can unlink and delete your data at any time, in your account on \
      the site.";
-
-/// Added to it for a person who ticked the box for Home Assistant.
-pub const SENT_TO_HOME_ASSISTANT: &str =
-    "Once you have set up Home Assistant, it gets the names, levels and silver of all your \
-     characters, who is online, and your totals. That needs no link and no yes for a character.";
 
 /// Added to it: nothing of CCOmem is to be seen after an install, so this says where to look.
 /// A path between quotes is a command in Command Prompt, and not in every other console.
@@ -163,11 +166,6 @@ pub const NOTHING_KEPT_WITH_RIGHTS: &str =
      this setup were not kept. CCOmem shows you the notice again, with the question about other \
      players, before it does anything for the first time. If you agreed to it before, that \
      answer still counts.";
-
-/// Added to it for a person who ticked the box for Home Assistant.
-pub fn home_assistant_yourself(command: &str) -> String {
-    format!("To set up Home Assistant, type there: {command}")
-}
 
 /// Added to it for a person who chose "Start with Windows".
 pub const STARTS_AT_NEXT_SIGN_IN: &str =
@@ -673,10 +671,6 @@ mod tests {
              setup does not start it. To link this PC, open a new, ordinary Command Prompt \
              window and type: ccomem link"
         );
-        assert_eq!(
-            home_assistant_yourself("ccomem ha setup"),
-            "To set up Home Assistant, type there: ccomem ha setup"
-        );
     }
 
     /// Every fixed sentence of the windows, with its full text.
@@ -695,7 +689,16 @@ mod tests {
             "The reader is not installed as a service, so Windows asks for permission each \
              time the reader is started.",
         ),
-        (HOME_ASSISTANT_BOX, "Set up Home Assistant afterwards"),
+        (
+            WHAT_THE_CHOICES_MEAN,
+            "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends \
+             only while you have opened it from the Start menu.",
+        ),
+        (
+            AT_YOUR_OWN_RISK,
+            "CCOmem is not made by the makers of the game, and the rules of the game may not \
+             allow tools like it. You use it at your own risk.",
+        ),
         (INSTALL_BUTTON, "Install"),
         (CANCEL_BUTTON, "Cancel"),
         (
@@ -710,12 +713,6 @@ mod tests {
              said yes to. If this PC was linked before, or Home Assistant was set up before, \
              that goes on whenever CCOmem runs. You can unlink and delete your data at any time, \
              in your account on the site.",
-        ),
-        (
-            SENT_TO_HOME_ASSISTANT,
-            "Once you have set up Home Assistant, it gets the names, levels and silver of all \
-             your characters, who is online, and your totals. That needs no link and no yes for \
-             a character.",
         ),
         (
             RESTART_FOR_THE_READER,

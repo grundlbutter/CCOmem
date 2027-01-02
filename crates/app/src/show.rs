@@ -1,7 +1,7 @@
 //! The commands that show a person where things stand and take their choices:
 //! `characters`, `status`, `preview` and `sent`.
 
-use crate::batch::{self, BODY_MOST};
+use crate::batch::{self, Broken, BODY_MOST};
 use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::home_assistant;
@@ -57,6 +57,50 @@ fn reader_and_book(outside: &Outside) -> Option<Connected> {
         outside.console.say(&error.to_string());
     }
     asked.ok()
+}
+
+/// Why nobody can say what would be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPreview {
+    /// This PC is not linked.
+    NotLinked,
+    /// The reader could not be asked.
+    Reader(NoReader),
+    /// A file of the program could not be used.
+    File(StateError),
+    /// What the reader knows cannot be sent: it is not as it must be.
+    NotFit(Broken),
+    /// The reader does not know this character now.
+    NotKnown,
+}
+
+/// The exact bytes that would be sent next, or `None` when that is nothing. With `uid` they hold
+/// that character alone, as if it were allowed and nothing of it was sent before. Nothing is
+/// sent and no file is changed.
+///
+/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+pub fn preview_of(
+    outside: &Outside,
+    home: &Home,
+    uid: Option<u64>,
+) -> Result<Option<Vec<u8>>, NoPreview> {
+    let _package_c = (outside, home, uid);
+    Err(NoPreview::NotLinked)
+}
+
+/// Keeps the person's yes or never for a character, in the link with this key. `false` when that
+/// link is not there any more: then nothing was changed.
+///
+/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+pub fn choose(
+    outside: &Outside,
+    home: &Home,
+    key_id: &str,
+    uid: u64,
+    send: bool,
+) -> Result<bool, StateError> {
+    let _package_c = (outside, home, key_id, uid, send);
+    Ok(false)
 }
 
 /// `ccomem preview`: writes the exact bytes of the next batch, and nothing
