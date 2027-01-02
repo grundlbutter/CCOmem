@@ -1153,7 +1153,7 @@ fn the_program_ends_when_setup_works() {
 
 /// That step replaces no file of this program, so the program goes on.
 #[test]
-fn other_programs_may_read_and_this_one_goes_on() {
+fn others_may_read_and_this_one_goes_on() {
     let room = Room::new();
     for (on, step) in [(true, SetupStep::RawOn), (false, SetupStep::RawOff)] {
         for came in [Setup::NotThere, Setup::Ended(1), Setup::Ended(0)] {

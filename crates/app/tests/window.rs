@@ -1670,7 +1670,7 @@ fn the_page_of_the_settings() {
 }
 
 #[test]
-fn other_programs_may_read_when_the_person_wants_it() {
+fn others_read_when_the_person_wants_it() {
     let row = "Other programs on this PC can read the game through CCOmem";
     let may = "Programs that you run on this PC can read the game itself through CCOmem";
     let ends = "Within a minute the game is not read any more.";
@@ -1725,7 +1725,7 @@ fn other_programs_may_read_when_the_person_wants_it() {
 
 /// What another program reads is not hidden from a person who has agreed to nothing yet.
 #[test]
-fn nobody_is_told_that_nothing_is_read_when_it_may_be() {
+fn what_others_may_read_is_not_hidden() {
     let mut shown = Shown {
         agreed: false,
         ..agreed()
