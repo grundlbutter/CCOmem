@@ -25,6 +25,30 @@
 //! The text is shown as it is. Where it is too high for the screen it scrolls, and the two
 //! buttons stay below it.
 //!
+//! # The main window
+//!
+//! [`run_pages`] shows it and stays until it is ended. What it shows is what a [`Pages`] gives
+//! as plain data: names, a [`Page`], an [`IconState`] and a menu. What the person does comes
+//! back as an [`Event`], and the program answers through the [`Ui`] that comes with it. All of
+//! that is on one thread, so nothing in a [`Pages`] may wait. Other threads have a [`Wake`].
+//!
+//! - A page that is drawn again changes only what differs. The keyboard, the caret, what was
+//!   typed and the place that was scrolled to stay.
+//! - Two parts are the same one when they have the same [`Id`]. So a part that comes back with
+//!   its id keeps what a person did with it.
+//! - A [`Button::guarded`] takes no click and no key in its first second. That second begins
+//!   anew when the window comes to the front and when the question of its panel changes. A text
+//!   in [`Look::Dim`], such as the time that is left, is no part of the question.
+//! - A box stands as the page says. When the program does not take a tick, the box goes back.
+//! - Each change of a field is an [`Event::Typed`], also one by pasting, but not one by
+//!   [`Ui::put`]. The event says which field it was. Only [`Ui::typed`] gives the text.
+//! - A secret field is emptied when the person leaves its page and when the window is closed.
+//! - While [`Ui::ask`] or [`Ui::notice`] waits for an answer, no other event comes and the page
+//!   is not drawn again. What happened meanwhile comes after it.
+//!
+//! [`mod@icon_picture`] draws the pictures of the icon, and needs no Windows for it, so that a
+//! build script can put the same ones into the file of a program.
+//!
 //! # The lines a program needs
 //!
 //! In its `Cargo.toml`:

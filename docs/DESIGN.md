@@ -94,7 +94,8 @@ rights.
                        process's memory.
     crates/win-user    Windows calls of the app: hashing, the key store, protected storage, random bytes, HTTPS,
                        the pipe client, opening the browser
-    crates/win-ui      Windows calls of the windows: the notice of section 6, and setup's choices and messages
+    crates/win-ui      Windows calls of the windows: the notice of section 6, setup's choices and messages,
+                       and the main window with its icon beside the clock (section 4.2)
     crates/win-setup   Windows calls of setup: its folders and files, the service, the entries that Windows keeps,
                        and starting itself again with administrator rights
     crates/ports       what the app needs from outside its own rules, each as a small interface: a person at a
@@ -323,6 +324,32 @@ console window for `ccomem` alone, as it does for setup's "Link this PC now", th
 until the person presses Enter, for ten minutes at most: so its last words can be read. It does not wait when
 setup goes on with a window of its own, when the app was ended by another command, or after Ctrl+C.
 
+### 4.2 The window and its icon
+
+The window has a list of pages on the left and one page on the right. Its parts are Windows' own controls,
+with the letters, colours, contrast themes, scaling and text size that the person set in Windows. What a page
+shows is plain data; where everything stands is worked out by functions that call nothing.
+
+- **Nothing moves under the hand.** A page that is drawn again changes only what differs. The keyboard, the
+  caret, what was typed and the place that was scrolled to stay. A new row comes below the others, and in the
+  log, where the newest stands first, the lines that a person reads stay where they are.
+- **A yes is never an accident.** A button that says yes to a question, such as "Send it", takes no click and
+  no key in the first second in which its question is on the screen and the window is in front. Enter never
+  presses it unless the person went to it, and nothing says yes after a time.
+- **Each click belongs to what was seen.** It carries the mark of the page that was on the screen, so that
+  the program can leave out a click that was meant for something that is gone.
+- **The X hides the window** and ends nothing. Escape does nothing in it. In a question and in the notice,
+  the X and Escape mean the answer that changes nothing.
+- **A key that is typed shows as dots.** It is in no event and no message of an error, and its field is
+  emptied when the person leaves the page or closes the window.
+- **The icon** tells how it stands by its shape and by its words, not only by its colour. Where Windows does
+  not take it, the program goes on without it and tries again for some minutes, and it comes back when there
+  is a new taskbar. The names of characters are never in it, in its menu or in a message beside the clock.
+- **One way to end.** The program can end the window from any thread, also while a question, the notice or
+  the menu stands open. None of them counts as a yes then. Windows is never held up when the person signs
+  out.
+- **A second start** finds the window by the name of its class, on the same desktop, and asks it to open.
+
 ## 5. The built-in site
 
 The program is built with one site address, `https://cco.ccoverwatch.com`: the one that `PROTOCOL.md` 1
@@ -379,6 +406,11 @@ A window (in a console session without a desktop: the same text as a form), with
 > "ccomem consent".
 >
 > [ I agree ]   [ Cancel ]
+
+In the window the title "Contribute to Known Players" stands in bold right above the box. Where the text is
+too high for the screen it scrolls, and the two buttons are always seen. Enter, Escape and the X mean Cancel;
+the Tab key goes from the box to "I agree" and then to "Cancel". In the form for a console the title has a
+line of its own.
 
 The box is never ticked for the person. Cancel: nothing is linked and nothing is sent to the site; in setup,
 Cancel changes nothing on the PC. The answer is kept in `settings.json` with the notice's version and the site
