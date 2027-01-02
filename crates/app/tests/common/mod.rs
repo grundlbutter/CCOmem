@@ -420,3 +420,12 @@ pub fn whole(bytes: &[u8]) -> Option<Got> {
     got.body = bytes[head + 4..].to_vec();
     (got.body.len() >= length).then_some(got)
 }
+
+/// The names of the characters in a batch or a message.
+pub fn names(body: &Value) -> Vec<&str> {
+    let characters = body["characters"].as_array().unwrap();
+    characters
+        .iter()
+        .map(|one| one["name"].as_str().unwrap())
+        .collect()
+}

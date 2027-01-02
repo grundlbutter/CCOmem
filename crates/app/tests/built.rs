@@ -6,8 +6,8 @@
 mod common;
 
 use ccomem_app::state::Link;
-use common::real::{names, until, without_made, Pc, ALPHA, BRAVO, CCOMEM};
-use common::{agreed_to, set};
+use common::real::{until, without_made, Pc, ALPHA, BRAVO, CCOMEM};
+use common::{agreed_to, names, set};
 use serde_json::{json, Value};
 
 #[test]

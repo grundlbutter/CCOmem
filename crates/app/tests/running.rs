@@ -9,14 +9,16 @@ use ccomem_app::commands::{self, Command};
 use ccomem_app::outside::{CtrlCOrCommand, Stop};
 use ccomem_app::programs::Setup;
 use ccomem_app::run::{CannotStart, Over};
+use ccomem_app::startstop::{set_starts_with_windows, NotSet};
 use ccomem_app::state::App;
 use ccomem_app::web::{Step, Web, WebError};
-use ccomem_ports::WebFailure;
-use ccomem_win_user::{ServiceState, SetupStep};
+use ccomem_ports::{Store, WebFailure};
+use ccomem_win_user::{ServiceState, SetupStep, SignIn};
 use common::pc::{hold_as_app, HaDoes, Pc, AWAY};
 use common::{random_text, set};
 use serde_json::json;
 use std::cell::RefCell;
+use std::os::windows::fs::OpenOptionsExt;
 use std::process::{Command as Program, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -469,6 +471,52 @@ fn without_a_reader_nothing_is_started() {
         assert_eq!(pc.plays.borrow().service_starts, 0);
         assert!(pc.running.get() < Duration::from_secs(1));
     }
+}
+
+/// What Windows goes by and what the program keeps of the choice say the same, or neither is
+/// changed.
+#[test]
+fn starting_with_windows_is_set_in_both_places() {
+    let pc = Pc::new();
+    let start = |pc: &Pc| pc.home().store().unwrap().get("start");
+    for (on, entry, word) in [
+        (true, SignIn::On, "windows"),
+        (true, SignIn::On, "windows"),
+        (false, SignIn::Off, "ask"),
+    ] {
+        let set = set_starts_with_windows(&pc.outside(), &pc.home(), on);
+        assert_eq!(set, Ok(()));
+        assert_eq!(pc.plays.borrow().sign_in, entry);
+        assert_eq!(start(&pc), Some(json!(word)));
+    }
+    // Windows says no.
+    pc.plays.borrow_mut().sign_in_kept = false;
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    assert!(matches!(set, Err(NotSet::Windows(_))), "{set:?}");
+    assert_eq!(start(&pc), Some(json!("ask")));
+    // The settings cannot be used.
+    pc.plays.borrow_mut().sign_in_kept = true;
+    std::fs::write(pc.folder.join("settings.json"), "{").unwrap();
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    assert!(matches!(set, Err(NotSet::File(_))), "{set:?}");
+    assert_eq!(pc.plays.borrow().sign_in, SignIn::Off);
+}
+
+/// The settings can be read and not be written: another program holds the file.
+#[test]
+fn an_entry_without_the_setting_is_taken_back() {
+    let pc = Pc::new();
+    set(&pc.home(), "start", json!("ask"));
+    let file = pc.folder.join("settings.json");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    drop(held);
+    assert!(matches!(set, Err(NotSet::File(_))), "{set:?}");
+    assert_eq!(pc.plays.borrow().sign_in, SignIn::Off);
 }
 
 // ---- Setup, the overview and the status ----

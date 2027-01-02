@@ -8,7 +8,7 @@ mod common;
 
 use ccomem_app::address::{site_address, upload_address};
 use ccomem_app::state::{App, Link};
-use common::real::{unix_now, until, Pc, CCOMEM, CCOMEMW};
+use common::real::{until, Pc, CCOMEM, CCOMEMW};
 use common::{agreed_to, set};
 use serde_json::json;
 use std::io::{ErrorKind, Read};
@@ -283,7 +283,7 @@ fn the_files_of_the_version_before_are_enough() {
     until("the first batch", || !pc.batches().is_empty());
     until("the question", || pc.log().contains(" waiting  1\n"));
     ends(&mut pc);
-    assert_eq!(common::real::names(&pc.batches()[0]), ["Alpha"]);
+    assert_eq!(common::names(&pc.batches()[0]), ["Alpha"]);
     let after = pc.home().link().unwrap().unwrap();
     assert!(!after.send_new);
     before.number = after.number;
@@ -291,6 +291,5 @@ fn the_files_of_the_version_before_are_enough() {
         (after.allowed, after.refused),
         (before.allowed, before.refused)
     );
-    assert!(unix_now() > 0);
     pc.finish();
 }
