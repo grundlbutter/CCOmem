@@ -4,13 +4,16 @@
 #         -Setup <the setup program> -StandIn <the folder that cargo built the stand-in into>
 #
 # It installs CCOmem with administrator rights, lets the installed reader read a stand-in game that
-# runs under an ordinary Windows account, switches raw access on and off, installs again in the other
-# ways, and removes everything. Then it does the same as a person does, through the windows. What it
-# saw goes into the notes of the run, which everybody can read.
+# runs under an ordinary Windows account, lets other programs read that game and stops that again,
+# installs again in the other ways, and removes everything. Then it does the same as a person does,
+# through the windows of setup, and goes through the window of CCOmem itself: its pages, its X, the
+# entry in the Start menu, and the ways to end it. What it saw goes into the notes of the run, which
+# everybody can read.
 #
 # It makes three Windows accounts and does not remove them, so it is only for a machine that is thrown
 # away afterwards, and it refuses to start on any but one of GitHub's. What it cannot try: Windows'
-# question for permission, which these machines do not ask, and the real game.
+# question for permission, which these machines do not ask, the icon beside the clock, a link to a
+# site, and the real game.
 
 param(
     [Parameter(Mandatory = $true)] [string] $Setup,
@@ -38,9 +41,10 @@ $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
 # A folder that the ordinary accounts can read, for what they start.
 $Place = Join-Path $env:SystemDrive '\ccomem-trial'
 
-# What was seen since the last note of the run, and what was wrong in any part.
+# What was seen since the last note of the run, what was wrong in any part, and how much was looked at.
 $Lines = New-Object System.Collections.Generic.List[string]
 $Bad = New-Object System.Collections.Generic.List[string]
+$Looked = 0
 
 function Write-Line([string] $Line) {
     Write-Host $Line
@@ -57,9 +61,10 @@ function Write-Note([string] $Kind, [string] $Title, [string[]] $Text) {
 
 # Holds something against what was seen. The trial goes on either way.
 function Test-That([string] $What, [bool] $Holds, [string] $Seen = '') {
+    $script:Looked += 1
     $line = if ($Holds) { "good: $What" } else { "NOT SO: $What" }
     $seen = $Seen.Trim()
-    $most = if ($Holds) { 300 } else { 1500 }
+    $most = if ($Holds) { 200 } else { 1500 }
     if ($seen.Length -gt $most) {
         $seen = $seen.Substring(0, $most) + ' ...'
     }
@@ -161,9 +166,21 @@ function Invoke-Player($Player, [string[]] $Words) {
 
 # The windows that a program has on the screen.
 function Get-Windows($Of) {
-    $element = [System.Windows.Automation.AutomationElement]
-    $itsOwn = New-Object System.Windows.Automation.PropertyCondition ($element::ProcessIdProperty), ($Of.Id)
-    return @($element::RootElement.FindAll('Children', $itsOwn))
+    foreach ($window in [Trial.Window]::Shown($Of.Id)) {
+        try {
+            [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        } catch {
+            # It closed a moment ago.
+            continue
+        }
+    }
+}
+
+# What each of them says, if it says anything.
+function Get-Said($Of) {
+    foreach ($window in [Trial.Window]::Shown($Of.Id)) {
+        [Trial.Window]::Words($window) | Where-Object { $_ }
+    }
 }
 
 # Looks for a button in the windows of a program. Gives it, and all that its window says, or nothing
@@ -210,13 +227,7 @@ function Push-Button($Of, [string] $Button, [int] $Seconds = 60) {
 function Wait-Said($Of, [string] $Text, [int] $Seconds = 60) {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while (-not $Of.HasExited -and $clock.Elapsed.TotalSeconds -lt $Seconds) {
-        foreach ($window in (Get-Windows $Of)) {
-            try {
-                $said = [Trial.Window]::Words($window.Current.NativeWindowHandle)
-            } catch {
-                # It closed a moment ago.
-                continue
-            }
+        foreach ($said in (Get-Said $Of)) {
             if ($said -match $Text) {
                 return $said
             }
@@ -247,12 +258,8 @@ function Push-Once($Of, [string] $Button, [string] $Until, [int] $Seconds = 60) 
     return Wait-Said $Of $Until $Seconds
 }
 
-# Lets the person's own app open setup, and gives setup's process. The app does not wait for setup,
-# which replaces or removes the app's file.
-function Open-Setup([string] $Word) {
-    $app = Invoke-Program (Join-Path $Programs 'ccomem.exe') @($Word) $person
-    Test-That "ccomem $Word opens setup and ends" `
-        ($app.Status -eq 0 -and $app.Said -eq 'Setup opens in a window of its own.') "$($app.Status) $($app.Said)"
+# Waits until setup is open, and gives its process.
+function Wait-Setup {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while ($clock.Elapsed.TotalSeconds -lt 20) {
         $found = @(Get-Process -Name 'ccomem-setup' -ErrorAction SilentlyContinue)
@@ -264,6 +271,15 @@ function Open-Setup([string] $Word) {
         Start-Sleep -Milliseconds 100
     }
     throw "setup did not open: $($found.Count)"
+}
+
+# Lets the person's own app open setup, and gives setup's process. The app does not wait for setup,
+# which replaces or removes the app's file.
+function Open-Setup([string] $Word) {
+    $app = Invoke-Program (Join-Path $Programs 'ccomem.exe') @($Word) $person
+    Test-That "ccomem $Word opens setup and ends" `
+        ($app.Status -eq 0 -and $app.Said -eq 'Setup opens in a window of its own.') "$($app.Status) $($app.Said)"
+    return Wait-Setup
 }
 
 # Waits for the end of a program whose last button was pressed.
@@ -285,17 +301,93 @@ function Test-Background([string] $What, [string[]] $Words) {
     Test-That $What $as "$($now.Count): $($now -join '; ')"
 }
 
+# Ends the app without a console with "ccomem stop". It has 10 seconds for that, whatever stands open.
+function Test-Stop($Of, $Player, [string] $When) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $stop = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('stop') $Player
+    $ended = $Of.WaitForExit(15000)
+    $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+    Test-That "ccomem stop ends it within 10 seconds $When" ($stop.Status -eq 0 -and $ended -and $seconds -lt 10) `
+        "$($stop.Status) $($stop.Said) $seconds s"
+    if (-not $ended) {
+        $Of.Kill()
+    }
+}
+
 # The app without a console stays, also while there is nobody to send to, and ends when it is asked.
 function Test-Stays($Player, [string] $When) {
     $quiet = Start-Program (Join-Path $Programs 'ccomemw.exe') @('run') $Player
     $ended = $quiet.WaitForExit(8000)
     Test-That "$When the app in the background stays" (-not $ended) $(if ($ended) { "it ended with $($quiet.ExitCode)" })
-    $stop = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('stop') $Player
-    $ended = $quiet.WaitForExit(15000)
-    Test-That "$When it ends when ccomem stop asks it to" ($stop.Status -eq 0 -and $ended) "$($stop.Status) $($stop.Said)"
-    if (-not $ended) {
-        $quiet.Kill()
+    Test-Stop $quiet $Player $When
+}
+
+# Waits until the window of CCOmem is on the screen. Gives its program, the window, and its two parts:
+# the list on the left and the page on the right.
+function Wait-App([int] $Seconds = 30) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
+        foreach ($program in @(Get-Process -Name 'ccomemw' -ErrorAction SilentlyContinue)) {
+            foreach ($shown in (Get-Windows $program)) {
+                if ($shown.Current.ClassName -eq 'CCOmem.Window') {
+                    [void] $program.Handle
+                    $window = [IntPtr] $shown.Current.NativeWindowHandle
+                    return [pscustomobject] @{
+                        Program = $program
+                        Title = $shown.Current.Name
+                        Window = $window
+                        List = [Trial.Window]::Part($window, 'SysListView32')
+                        Page = [Trial.Window]::Part($window, 'CCOmem.Sheet')
+                    }
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 200
     }
+    throw 'no window of CCOmem came'
+}
+
+# Opens CCOmem as a click on its entry in the Start menu does, and gives its window.
+function Open-App($Player) {
+    # Windows' command shell opens it with "start", which takes the first words between quotation
+    # marks as the title of a window.
+    $shell = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $opened = Invoke-Program $shell @('/d', '/c', 'start', 'the entry', $StartEntry) $Player
+    if ($opened.Status -ne 0) {
+        throw "the entry in the Start menu does not open: $($opened.Status) $($opened.Said)"
+    }
+    return Wait-App
+}
+
+# Goes to a page by the keyboard: the key Home to the first one, and an arrow down for each further one.
+function Open-Page($App, [int] $Further) {
+    foreach ($key in @(0x24) + @(0x28) * $Further) {
+        # The messages of a key that goes down and up again: WM_KEYDOWN and WM_KEYUP.
+        [void] [Trial.Window]::PostMessage($App.List, 0x100, [IntPtr] $key, [IntPtr] 1)
+        [void] [Trial.Window]::PostMessage($App.List, 0x101, [IntPtr] $key, [IntPtr] 1)
+    }
+}
+
+# Waits until the page says this, and holds it against what stands there.
+function Test-Page($App, [string] $What, [string] $Text, [int] $Seconds = 20) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 100
+        $said = [Trial.Window]::Words($App.Page)
+    } until ($said -match $Text -or $App.Program.HasExited -or $clock.Elapsed.TotalSeconds -ge $Seconds)
+    Test-That $What ($said -match $Text) $said
+}
+
+# Closes the window by its X, which must not end the program.
+function Close-App($App) {
+    # The message that a click on the X gives a window: WM_SYSCOMMAND with SC_CLOSE.
+    [void] [Trial.Window]::PostMessage($App.Window, 0x112, [IntPtr] 0xF060, [IntPtr]::Zero)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ([Trial.Window]::IsWindowVisible($App.Window) -and $clock.Elapsed.TotalSeconds -lt 10) {
+        Start-Sleep -Milliseconds 100
+    }
+    Test-That 'the X closes the window, and the program goes on' `
+        (-not [Trial.Window]::IsWindowVisible($App.Window) -and -not $App.Program.HasExited)
 }
 
 # An account in the group Users, or for an administrator in theirs. The groups go by their numbers:
@@ -399,6 +491,15 @@ Add-Type -Namespace Trial -Name Window -ReferencedAssemblies Accessibility `
 public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 [DllImport("user32.dll")]
 public static extern bool IsWindow(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+static extern IntPtr FindWindowEx(IntPtr of, IntPtr after, string kind, string title);
+delegate bool Each(IntPtr window, IntPtr more);
+[DllImport("user32.dll")]
+static extern bool EnumWindows(Each each, IntPtr more);
+[DllImport("user32.dll")]
+static extern uint GetWindowThreadProcessId(IntPtr window, out uint program);
 [DllImport("oleacc.dll")]
 static extern int AccessibleObjectFromWindow(IntPtr window, uint part, ref Guid kind,
     [MarshalAs(UnmanagedType.Interface)] out IAccessible found);
@@ -406,9 +507,29 @@ static extern int AccessibleObjectFromWindow(IntPtr window, uint part, ref Guid 
 static extern int AccessibleChildren(IAccessible of, int first, int count,
     [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int got);
 
-// What a window says: its texts, and the words beside its boxes and circles. This is the older of
-// Windows' two ways to ask for them. By the newer one, which finds the buttons above, only the first
-// window of a program has any.
+// The windows that a program has on the screen, also one that belongs to another one of them, as the
+// notice does to the window of CCOmem.
+public static IntPtr[] Shown(int program) {
+    var found = new List<IntPtr>();
+    EnumWindows((window, more) => {
+        uint whose;
+        GetWindowThreadProcessId(window, out whose);
+        if (whose == program && IsWindowVisible(window)) {
+            found.Add(window);
+        }
+        return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+}
+
+// The first part of a window that is of this kind.
+public static IntPtr Part(IntPtr of, string kind) {
+    return FindWindowEx(of, IntPtr.Zero, kind, null);
+}
+
+// What a window says, as a screen reader gets it: its texts, the rows of its lists, and the words on
+// its buttons and beside its boxes and circles. This is the older of Windows' two ways to ask for
+// them. By the newer one, which finds the buttons above, only the first window of a program has any.
 public static string Words(IntPtr window) {
     var words = new List<string>();
     var kind = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
@@ -421,14 +542,14 @@ public static string Words(IntPtr window) {
 
 static void Collect(IAccessible of, object self, List<string> words, int depth) {
     try {
-        // 1 to 3 are the title bar, the menu and a scroll bar, which are Windows' own. 41 is a text,
-        // and 43 to 45 are a button, a box and a circle.
+        // 1 to 3 are the title bar, the menu and a scroll bar, which are Windows' own. 34 is a row of
+        // a list, 41 is a text, and 43 to 45 are a button, a box and a circle.
         int what = (int) of.get_accRole(self);
         if (what <= 3) {
             return;
         }
         string name = of.get_accName(self);
-        if ((what == 41 || what >= 43 && what <= 45) && !string.IsNullOrEmpty(name)) {
+        if ((what == 34 || what == 41 || what >= 43 && what <= 45) && !string.IsNullOrEmpty(name)) {
             words.Add(name);
         }
     } catch (Exception) {
@@ -550,7 +671,7 @@ Invoke-Part 'An ordinary account plays' {
     Write-Line "the reader so far: $([math]::Round($process.CPU, 2)) s of processor time, $([math]::Round($process.WorkingSet64 / 1MB, 1)) MB"
 }
 
-Invoke-Part 'Raw access' {
+Invoke-Part 'Other programs read the game' {
     $asked = Invoke-Player $one @('-Do', 'ask', '-Pipe', 'ccomem-raw', '-Requests', 'procs')
     Test-That 'there is no raw pipe' ($asked.Said -eq 'no such pipe') "$($asked.Status) $($asked.Said)"
     Invoke-Setup $Installed @('raw', 'on')
@@ -642,7 +763,7 @@ Invoke-Part 'Repaired and removed from its own folder' {
     Test-That 'the service is gone' (-not (Get-Reader))
     Test-That 'the data folder is gone' (-not (Test-Path $Data))
     Test-That 'Windows does not list it any more' (-not (Test-Path $Entry))
-    Test-That 'nor the switch for raw access' (-not (Test-Path $Switch))
+    Test-That 'nor the switch for other programs' (-not (Test-Path $Switch))
     Test-SearchPath $false
     Test-StartMenu $false
     $list = @(Get-ChildItem -LiteralPath $Programs -Force | ForEach-Object { $_.Name })
@@ -713,31 +834,114 @@ Invoke-Part 'A person installs it through the windows' {
         ($shown.Said -match 'Its numbers, for a report: [0-9a-f]{8} [0-9a-f]{8}\.' -and $shown.Said -notmatch 'Alpha') $shown.Said
     $game.StandardInput.Close()
     Test-That 'that stand-in game ends' ($game.WaitForExit(20000))
+}
 
+Invoke-Part 'Installed again over its open window' {
+    $app = Open-App $person
+    Test-Background 'the entry in the Start menu opens the window of the app that runs already' @('run')
     $running = Open-Setup 'install'
     $said = Push-Button $running 'I agree'
     Test-That 'setup begins with the notice again' ($said -match 'cco\.ccoverwatch\.com') $said
     [void] (Push-Button $running 'Install')
     $said = Push-Button $running 'Open CCOmem' 120
-    Test-That 'the app can have itself installed again, while it runs in the background' `
-        ($said -match 'CCOmem is installed\.') $said
+    Test-That 'setup ends the app whose window is open, and installs' `
+        ($app.Program.HasExited -and $said -match 'CCOmem is installed\.') $said
     Test-Ended $running 0
     Test-Files
     Test-Registered 'Auto' 'Running' 'service'
     Test-StartMenu
     Test-Background 'Open CCOmem starts one that opens its window, and no second one' @('show')
+}
 
-    $running = Start-Program $Installed @('raw', 'on') $person
-    $said = Push-Button $running 'Allow it'
-    Test-That 'raw access is asked about first' ($said -match 'Let other programs read the game through CCOmem\?') $said
+Invoke-Part 'The window of CCOmem' {
+    $app = Wait-App
+    Test-That 'the window is called CCOmem' ($app.Title -ceq 'CCOmem') $app.Title
+    $names = [Trial.Window]::Words($app.List)
+    Test-That 'it lists five pages' ($names -ceq 'Status | Characters | Home Assistant | Log | Settings') $names
+    # The notice was agreed to in setup, so the link is what comes next.
+    Test-Page $app 'the page Status asks to link this PC' `
+        'This PC is not linked to your account yet \| Link this PC \|'
+    Open-Page $app 1
+    Test-Page $app 'the page Characters opens' '^Which characters may be sent\? \| This PC is not linked'
+    Open-Page $app 2
+    Test-Page $app 'the page Home Assistant opens' '^Home Assistant \| Only for people who have Home Assistant'
+    Open-Page $app 3
+    Test-Page $app 'the page Log opens' '^What happened \| The newest stands at the top\.'
+    Open-Page $app 4
+    Test-Page $app 'the page Settings opens, and says that other programs cannot read the game' `
+        '^Settings \| .*Other programs cannot read the game itself through CCOmem\. \| Let other programs read it \|'
+    $said = Push-Once $app.Program 'Let other programs read it' 'CCOmem asks you now in a window of its own' 20
+    Test-That 'the page says that a question comes' ($said -ne '')
+    $running = Wait-Setup
+    $said = Push-Button $running 'Cancel'
+    Test-That 'setup asks whether other programs may read the game' `
+        ($said -match 'Let other programs read the game through CCOmem\?') $said
+    Test-Ended $running 1
+    Test-Page $app 'after Cancel the page says that nothing was changed' `
+        'Nothing was changed\. .*Other programs cannot read the game itself through CCOmem\.'
+    Test-That 'and the switch is not there' (-not (Test-Path $Switch))
+
+    Close-App $app
+    $said = Push-Button $app.Program 'OK' 20
+    Test-That 'the first X tells how to end it' ($said -match 'CCOmem goes on without its window\. .*To end it, ') $said
+    $again = Open-App $person
+    Test-That 'the entry in the Start menu brings the same window back' ($again.Window -eq $app.Window)
+    Test-Background 'and the second app that it started has ended' @('show')
+    Test-Stop $app.Program $person 'while its window is open'
+
+    $app = Open-App $person
+    Close-App $app
+    Start-Sleep -Seconds 2
+    $said = Get-Said $app.Program
+    Test-That 'the second X tells nothing, also in a new app' (-not $said) $said
+    $app = Open-App $person
+    Open-Page $app 4
+    [void] (Push-Button $app.Program 'Quit CCOmem' 20)
+    Test-That 'Quit CCOmem under Settings ends it' ($app.Program.WaitForExit(15000))
+}
+
+Invoke-Part 'The window where nobody agreed' {
+    $app = Open-App $two
+    Test-Page $app 'the page Status asks to read the notice first' `
+        'First read what happens with your data \| Read the notice \| CCOmem reads and sends nothing before'
+    Close-App $app
+    $said = Wait-Said $app.Program 'CCOmem goes on without its window\.' 20
+    Test-That 'every account is told at its own first X' ($said -ne '') $said
+    Test-Stop $app.Program $two 'while that stands open'
+    $app = Open-App $two
+    $said = Push-Once $app.Program 'Read the notice' 'I agree \| Cancel' 20
+    Test-That 'the notice opens' ($said -match 'what happens with your data \| .*cco\.ccoverwatch\.com') $said
+    Test-Stop $app.Program $two 'while the notice stands open'
+    $kept = Invoke-Player $two @('-Do', 'kept')
+    Test-That 'a notice that is closed in this way is no yes' `
+        ($kept.Said -match '^settings: ' -and $kept.Said -notmatch '"agreed":true') $kept.Said
+}
+
+Invoke-Part 'Removed through its window' {
+    $app = Open-App $person
+    Open-Page $app 4
+    [void] (Push-Once $app.Program 'Let other programs read it' 'CCOmem asks you now in a window of its own' 20)
+    $running = Wait-Setup
+    [void] (Push-Button $running 'Allow it')
     $said = Push-Button $running 'Close' 120
-    Test-That 'then it is on' ($said -match 'Other programs can now read the game through CCOmem\.' -and (Test-Path $Switch)) $said
+    Test-That 'after Allow it other programs can read the game' `
+        ($said -match 'Other programs can now read the game through CCOmem\.' -and (Test-Path $Switch)) $said
     Test-Ended $running 0
+    Test-Page $app 'and the page Settings says so' `
+        'can read the game itself through CCOmem, received chat included\. \| Do not allow it any more'
 
     $running = Open-Setup 'uninstall'
-    $said = Push-Button $running 'Remove'
-    Test-That 'a removal is asked about first' `
+    $said = Push-Button $running 'Cancel'
+    Test-That 'setup asks before it removes' `
         ($said -match 'Remove CCOmem from this PC\?' -and $said -match 'Also unlink this PC') $said
+    Test-Ended $running 1
+    Test-Background 'after Cancel the app is still there' @('show')
+
+    $said = Push-Once $app.Program 'Remove CCOmem from this PC' 'CCOmem was not removed' 20
+    $running = Wait-Setup
+    Test-That 'the button under Settings opens setup, and the app ends' ($app.Program.WaitForExit(20000)) $said
+    $said = Push-Button $running 'Remove'
+    Test-That 'setup asks there too' ($said -match 'Remove CCOmem from this PC\?') $said
     $said = Push-Button $running 'Close' 120
     Test-That 'then it is removed' ($said -match 'CCOmem is removed from this PC\.') $said
     Test-Ended $running 0
@@ -762,6 +966,8 @@ Invoke-Part 'What Windows noted' {
         ($notes.Count -eq 1 -and $notes[0].Id -eq 7024) (($notes | ForEach-Object { "$($_.Id) $($_.Message)" }) -join ' ')
 }
 
+$minutes = [math]::Round(((Get-Date) - $Began).TotalMinutes, 1)
+Write-Line "looked at $Looked things in $minutes minutes, not so: $($Bad.Count)"
 Write-Seen -All
 if ($Bad.Count -gt 0) {
     Write-Note 'error' 'The trial of setup found this' $Bad

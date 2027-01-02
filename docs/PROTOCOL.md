@@ -156,7 +156,10 @@ reading a game client after its own start (which may hold no section at all).
 
 **Which characters.** A character is in a batch only if the person has allowed it on this PC. The program asks
 once for each character it meets ("Send <name> to the account <account>? Yes / Never") and sends nothing of it
-before a yes. A character on the skip list (section 6) is never sent, allowed or not.
+before a yes. The person can also say that yes beforehand, in the program, for every character it meets from
+then on ("Send new characters without asking me"; off until the person switches it on). It covers no character
+that the program has met before, that was refused, or that the person deleted. A character on the skip list
+(section 6) is never sent, allowed or not.
 
     {"format": 1,
      "made": <time>,
