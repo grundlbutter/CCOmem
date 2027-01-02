@@ -1,0 +1,91 @@
+//! The page "Settings".
+
+use super::ids::*;
+use super::parts::{bold, button, dim, plain, title};
+use super::status::account;
+use crate::shown::Shown;
+use ccomem_win_ui::{Id, Part};
+use ccomem_win_user::SignIn;
+
+fn tick(control: u16, words: &str, ticked: bool, on: bool) -> Part {
+    Part::Tick {
+        id: Id::new(control),
+        words: words.to_owned(),
+        ticked,
+        on,
+    }
+}
+
+pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
+    let mut parts = vec![title("Settings")];
+    parts.extend(note);
+    // Where it was switched off in Windows' own list, only the person can switch it on there.
+    parts.extend([
+        tick(
+            SIGN_IN,
+            "Start CCOmem when I sign in to Windows",
+            shown.sign_in == Some(SignIn::On),
+            matches!(shown.sign_in, Some(SignIn::On | SignIn::Off)),
+        ),
+        dim(match shown.sign_in {
+            Some(SignIn::OffInTaskManager) => {
+                "This was switched off in Windows' Task Manager. Switch it on there, under \
+                 Startup apps."
+            }
+            Some(SignIn::On | SignIn::Off) => "Only for you, not for others who use this PC.",
+            None => "Windows did not say whether this is on.",
+        }),
+        tick(
+            TELL_OF_NEW,
+            "Tell me when a new character is found",
+            shown.tell_of_new,
+            true,
+        ),
+        bold("Contribute to Known Players"),
+        tick(
+            SHARE,
+            "Share what my characters see of other players (name, level, guild, legendary gear) \
+             with the site's Known Players list. Never about your own characters.",
+            shown.agreed && shown.share,
+            shown.agreed,
+        ),
+        dim(match shown.agreed {
+            true => "This version keeps your choice and sends nothing of this yet.",
+            false => "You choose this in the notice, which you have not agreed to yet.",
+        }),
+        bold("This PC and your account"),
+    ]);
+    let notice = button(READ_NOTICE, "Read the notice");
+    match &shown.link {
+        Some(link) => parts.extend([
+            plain(format!("Linked to {}.", account(link))),
+            Part::Buttons(vec![button(UNLINK, "Unlink this PC"), notice]),
+        ]),
+        None => {
+            let mut buttons = vec![notice];
+            if shown.agreed {
+                buttons.insert(0, button(LINK, "Link this PC"));
+            }
+            parts.extend([
+                plain(format!(
+                    "This PC is not linked to an account at {}.",
+                    shown.site
+                )),
+                Part::Buttons(buttons),
+            ]);
+        }
+    }
+    parts.push(bold(format!("CCOmem {}", crate::version())));
+    parts.extend(crate::DEVELOPMENT.map(plain));
+    parts.extend([
+        dim(
+            "Quit ends it until you open it again, or until you sign in, if it starts with \
+             Windows. Within a minute the game is not read any more.",
+        ),
+        Part::Buttons(vec![
+            button(QUIT, "Quit CCOmem"),
+            button(REMOVE, "Remove CCOmem from this PC"),
+        ]),
+    ]);
+    parts
+}
