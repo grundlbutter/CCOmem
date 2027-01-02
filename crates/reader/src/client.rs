@@ -168,6 +168,12 @@ impl ClientLooks {
         }
     }
 
+    /// The time stamp and the size in the header of the client's program image, once they were
+    /// read. They say which build it is, also when that one is not known.
+    pub fn header(&self) -> Option<(u32, u32)> {
+        self.header
+    }
+
     /// Whether the character of the last look is still in the game world, by a new read of the
     /// record. What came before this read, and after that look, was this character's then.
     ///

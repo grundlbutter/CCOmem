@@ -128,8 +128,9 @@ fn the_book_shows_a_running_client() {
         let mut caller = Client::open(data);
         wait_for(&mut caller, &["\"Alpha\"", "7100001", "7200001"]);
         let clients = caller.ask_json("clients");
+        // The header of a stand-in is not the game's, so it is not read.
         let known = format!(
-            "\"build\": \"1108\", \"known\": true, \"character\": {}}}",
+            "\"build\": \"1108\", \"known\": true, \"image\": null, \"character\": {}}}",
             world.uid
         );
         assert!(clients.contains(&known), "{clients}");

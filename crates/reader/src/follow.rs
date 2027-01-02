@@ -21,6 +21,8 @@ pub struct Shown {
     pub state: State,
     /// The name of its build, if that is known.
     pub build: Option<&'static str>,
+    /// The two numbers in the header of its program image that a build is told by.
+    pub image: Option<(u32, u32)>,
     /// The id of the character in it, while one is read.
     pub character: Option<u64>,
     /// Where the own character's record lies, if the last look found it.
@@ -61,6 +63,7 @@ impl Follower {
         Shown {
             state: self.looks.state(),
             build: self.looks.build(),
+            image: self.looks.header(),
             character: self.uid,
             hero: self.looks.record(),
             ring: self.ring.place(),

@@ -125,10 +125,11 @@ fn the_whole_reader() {
     let numbers = ["enchant", "legendary", "effect"].map(|name| worn(hand, name));
     assert_eq!(numbers, [77, 0, 200]);
 
-    // The one client is known, and so is who plays in it.
+    // The one client is known, and so is who plays in it. The header of a stand-in is not the
+    // game's, so it is not read.
     let clients = format!(
         "{{\"ok\": true, \"clients\": [{{\"pid\": {pid}, \"build\": \"1108\", \
-         \"known\": true, \"character\": {uid}}}]}}"
+         \"known\": true, \"image\": null, \"character\": {uid}}}]}}"
     );
     assert_eq!(caller.ask_json("clients"), clients);
     let told = counts(caller);
@@ -252,7 +253,7 @@ fn an_unknown_record_is_not_read() {
         shape::book(&caller.ask_json("book")).is_empty() && counts(caller).at("read").number() == 0
     });
     let clients = caller.ask_json("clients");
-    let unknown = "\"build\": null, \"known\": false, \"character\": null}";
+    let unknown = "\"build\": null, \"known\": false, \"image\": null, \"character\": null}";
     assert!(clients.contains(unknown), "{clients}");
     let places = Client::open(&raw).ask_json(&format!("where {}", game.pid()));
     assert!(places.contains("\"hero\": null, \"ring\": null"));

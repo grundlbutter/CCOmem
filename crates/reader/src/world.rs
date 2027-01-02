@@ -174,6 +174,8 @@ pub struct Counts {
     pub refused: u32,
     /// Those of the opened ones that run with administrator rights.
     pub elevated: u32,
+    /// Those whose receive buffer was found, so that their messages are read.
+    pub listening: u32,
     /// The process ids of those that are read and got a message that only the own character
     /// is told, about the character they show.
     pub own_message: Vec<u32>,
@@ -589,6 +591,8 @@ impl World {
                 State::Stopped => &mut counts.stopped,
             };
             *count += 1;
+            // The buffer of a client without a character in the world stays known.
+            counts.listening += u32::from(shown.state == State::Reading && shown.ring.is_some());
             if shown.own_message {
                 counts.own_message.push(client.pid());
             }

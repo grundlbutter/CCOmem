@@ -46,7 +46,7 @@ fn both_pipes_are_served() {
     assert!(info.starts_with(&expected), "{info}");
     let clients = format!(
         "{{\"ok\": true, \"clients\": [{{\"pid\": {pid}, \"build\": null, \
-         \"known\": false, \"character\": null}}]}}"
+         \"known\": false, \"image\": null, \"character\": null}}]}}"
     );
     assert_eq!(on_data.ask_json("clients"), clients);
     let book = on_data.ask_json("book");

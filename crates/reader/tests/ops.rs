@@ -133,14 +133,14 @@ fn the_answers_are_these_texts() {
              \"builds\": {{\"serial\": 0}}, \"raw\": false, \"rev\": {rev}, \
              \"game_clients\": {{\"seen\": 1, \"read\": 0, \"no_character\": 0, \
              \"unknown_build\": 0, \"unreadable\": 0, \"stopped\": 0, \"refused\": 0, \
-             \"elevated\": {elevated}, \"own_message\": []}}}}"
+             \"elevated\": {elevated}, \"listening\": 0, \"own_message\": []}}}}"
         )
     );
     assert_eq!(
         bench.data("clients"),
         format!(
             "{{\"ok\": true, \"clients\": [{{\"pid\": {pid}, \"build\": null, \
-             \"known\": false, \"character\": null}}]}}"
+             \"known\": false, \"image\": null, \"character\": null}}]}}"
         )
     );
     assert_eq!(
@@ -262,6 +262,7 @@ fn where_gives_what_the_last_look_found() {
     let mut shown = Shown {
         state: State::NoCharacter,
         build: Some("1108"),
+        image: Some((0x1111_2222, 0x33_4444)),
         character: None,
         hero: Some(0x7FF6_A000_1000),
         ring: None,
@@ -273,12 +274,49 @@ fn where_gives_what_the_last_look_found() {
         ask(),
         format!("{hero}\"ring\": null, \"ring_size\": null}}")
     );
+    let count = || bench.data("info").contains("\"listening\": 1, ");
+    assert!(!count());
     shown.ring = Some((0x1A_0040, 65536));
     bench.reader.world.show(&client, shown);
     assert_eq!(
         ask(),
         format!("{hero}\"ring\": \"1a0040\", \"ring_size\": 65536}}")
     );
+    // Its messages count as heard once there is a character to hear them for.
+    assert!(!count());
+    shown.state = State::Reading;
+    bench.reader.world.show(&client, shown);
+    assert!(count());
+}
+
+/// The two numbers of a build that is not known are said, so that somebody can report it.
+#[test]
+fn an_unknown_build_is_said_by_its_numbers() {
+    let bench = bench();
+    let pid = bench.game.pid();
+    let client = bench.reader.world.client(&bench.me, pid).unwrap();
+    bench.reader.world.show(
+        &client,
+        Shown {
+            state: State::UnknownBuild,
+            build: None,
+            image: Some((1_798_000_000, 42_000_384)),
+            character: None,
+            hero: None,
+            ring: None,
+            own_message: false,
+        },
+    );
+    assert_eq!(
+        bench.data("clients"),
+        format!(
+            "{{\"ok\": true, \"clients\": [{{\"pid\": {pid}, \"build\": null, \
+             \"known\": false, \"image\": [1798000000, 42000384], \"character\": null}}]}}"
+        )
+    );
+    let info = bench.data("info");
+    assert!(info.contains("\"seen\": 1, \"read\": 0, "), "{info}");
+    assert!(info.contains("\"unknown_build\": 1, "), "{info}");
 }
 
 #[test]

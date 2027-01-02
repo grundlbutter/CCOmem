@@ -132,16 +132,20 @@ impl Reader {
             ("stopped", Json::from(counts.stopped)),
             ("refused", Json::from(counts.refused)),
             ("elevated", Json::from(counts.elevated)),
+            ("listening", Json::from(counts.listening)),
             ("own_message", Json::Array(own_message)),
         ])
     }
 
     fn clients(&self, caller: &Caller) -> Answer {
         let one = |client: Arc<Client>| {
+            let image = client.shown().and_then(|shown| shown.image);
+            let image = image.map(|(stamp, size)| Json::Array(vec![stamp.into(), size.into()]));
             Json::object([
                 ("pid", Json::from(client.pid())),
                 ("build", Json::from(client.build())),
                 ("known", Json::from(client.known())),
+                ("image", image.unwrap_or(Json::Null)),
                 ("character", Json::from(client.character())),
             ])
         };

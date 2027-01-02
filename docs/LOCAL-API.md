@@ -62,16 +62,18 @@ An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words
       -> {"ok": true, "api": 1, "program": "0.1.0", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>,
           "game_clients": {"seen": <n>, "read": <n>, "no_character": <n>, "unknown_build": <n>,
                            "unreadable": <n>, "stopped": <n>, "refused": <n>, "elevated": <n>,
-                           "own_message": [<pid>, ...]}}
+                           "listening": <n>, "own_message": [<pid>, ...]}}
          raw: whether raw access is switched on.
          rev rises whenever the caller's book or list of game clients changed. Ask for `book` again only then.
          game_clients: counts of the caller's own game clients, explained below.
 
     clients
       -> {"ok": true, "clients": [{"pid": <n>, "build": "<name>" | null, "known": <bool>,
-                                    "character": <uid> | null}]}
+                                    "image": [<stamp>, <size>] | null, "character": <uid> | null}]}
          known false: a game build the program has no numbers for; nothing is read from its records. A client
          that was opened and not looked at yet is shown the same way for a moment.
+         image: the time stamp and the size in the header of the client's program image, by which a build is
+         told. null: not read yet. A reader for tests (section 6) never reads it.
 
     book
       -> {"ok": true, "rev": <n>, "builds": {"serial": <n>}, "online": [<uid>, ...],
@@ -97,6 +99,7 @@ The members of `game_clients`:
 | `stopped` | those that showed one character and got the messages of another. Nothing more is taken from such a client until its character changes |
 | `refused` | those that Windows did not let the reader open |
 | `elevated` | those of the opened ones that run with administrator rights. They are counted above as well |
+| `listening` | those of the `read` ones whose receive buffer was found, so that their messages are read too |
 | `own_message` | not a count: the process ids of the clients that got a message which the game sends only about a client's own character, for the character that the client shows |
 
 ## 4. The raw pipe
