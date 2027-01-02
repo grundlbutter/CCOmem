@@ -1,6 +1,5 @@
 //! What came of a job, in a sentence: what happened, whether that is bad, and what to do now.
 
-use super::at_home::USUAL_ADDRESS;
 use super::parts::{good, needs_you, problem, row, waits};
 use crate::ensure::NoReader;
 use crate::link::Unlinked;
@@ -8,7 +7,7 @@ use crate::programs::Setup;
 use crate::proto;
 use crate::show::NoPreview;
 use crate::state::{StateError, Trouble};
-use ccomem_ha::{BadAddress, OffOutcome, SetupOutcome, TestOutcome, Verdict};
+use ccomem_ha::{BadAddress, OffOutcome, SetupOutcome, TestOutcome, Verdict, USUAL_ADDRESS};
 use ccomem_ports::WebFailure;
 use ccomem_win_ui::Part;
 use ccomem_win_user::Error;
@@ -33,6 +32,26 @@ pub fn other_link() -> Part {
     to_do(
         "That belonged to a link that is not there any more. Nothing was changed. Look at the \
          page Status.",
+    )
+}
+
+pub fn other_site() -> Part {
+    to_do("The site in use is another one now, so nothing was kept. Read the notice once more.")
+}
+
+pub fn not_agreed() -> Part {
+    to_do("Nothing was done: you have not agreed to the notice yet. It is on the page Status.")
+}
+
+pub fn no_page() -> Part {
+    to_do("There is no page for that yet. Ask the person who gave you CCOmem.")
+}
+
+/// The person said yes to a character that the reader keeps away, and it could not be told.
+pub fn stays_away() -> Part {
+    to_do(
+        "Your yes was not kept: the game reader could not be told to read this character again. \
+         Look at the page Status, then tick it here once more.",
     )
 }
 
@@ -182,6 +201,7 @@ pub fn connected(came: &SetupOutcome, address: &str) -> Part {
             "That is not the key. It has at least 16 letters and digits. Copy it again. It is not \
              your password.",
         ),
+        SetupOutcome::FromOutside => to_do(FROM_OUTSIDE),
         SetupOutcome::NotTaken(verdict) => answered(verdict, address),
         SetupOutcome::NoAnswer(failure) => no_answer(*failure, address),
         SetupOutcome::NotSaved(_) => to_do(

@@ -123,7 +123,7 @@ impl MainWindow {
             at_home: AtHome {
                 changing: false,
                 trying: false,
-                address: at_home::USUAL_ADDRESS.to_owned(),
+                address: ccomem_ha::USUAL_ADDRESS.to_owned(),
             },
             questions: Questions::default(),
             told_of_closing: false,
@@ -135,7 +135,7 @@ impl MainWindow {
     /// The link that is being made, as long as it stands in the place of "Status".
     fn linking(&self) -> Linking {
         match self.behind.linking() {
-            Linking::Ended(_) if self.link.seen => Linking::No,
+            Linking::Ended { .. } if self.link.seen => Linking::No,
             linking => linking,
         }
     }
@@ -215,7 +215,7 @@ impl MainWindow {
     fn look_at_linking(&mut self, ui: &dyn Ui) {
         let linking = self.behind.linking();
         match &linking {
-            Linking::No | Linking::Ended(_) => {}
+            Linking::No | Linking::Ended { .. } => {}
             // A new try: what came of it is not seen yet.
             _ => (self.link.before, self.link.seen) = (false, false),
         }
@@ -263,6 +263,10 @@ impl MainWindow {
         let (page, part) = match done {
             Done::Kept => return,
             Done::OtherLink => self.failed(outcome::other_link()),
+            Done::OtherSite => self.failed(outcome::other_site()),
+            Done::NotAgreed => self.failed(outcome::not_agreed()),
+            Done::NoPage => self.failed(outcome::no_page()),
+            Done::StaysAway { .. } => (CHARACTERS, outcome::stays_away()),
             Done::File(error) => self.failed(outcome::file(error)),
             Done::Windows(error) => self.failed(outcome::windows(error)),
             Done::Unlinked(came) => (SETTINGS, outcome::unlinked(came)),
@@ -343,7 +347,7 @@ impl MainWindow {
         (self.note, self.long) = (None, None);
         self.at_home.changing = false;
         self.link.before = false;
-        if self.which == STATUS && matches!(self.behind.linking(), Linking::Ended(_)) {
+        if self.which == STATUS && matches!(self.behind.linking(), Linking::Ended { .. }) {
             self.link.seen = true;
         }
     }
@@ -370,7 +374,6 @@ impl MainWindow {
             OPTIONS => self.open_place(Place::Options),
             WHERE_TO_GET => self.open_place(Place::HowToLink),
             TIME_SETTINGS => self.open_place(Place::TimeSettings),
-            HOW_TO_ADD => self.open_place(Place::HomeAssistantHelp),
             COPY_REPORT => {
                 self.report_on = self.which;
                 self.ask(Job::Report);
@@ -428,7 +431,7 @@ impl MainWindow {
             }
             OPEN_AGAIN => _ = self.ask(Job::OpenAgain),
             CANCEL => {
-                if !matches!(self.behind.linking(), Linking::No | Linking::Ended(_)) {
+                if !matches!(self.behind.linking(), Linking::No | Linking::Ended { .. }) {
                     self.ask(Job::CancelLink);
                 }
             }
@@ -438,7 +441,7 @@ impl MainWindow {
                     ..
                 } = self.behind.linking()
                 {
-                    let part = outcome::address_copied(ui.copy(&address));
+                    let part = outcome::address_copied(ui.copy(address.expose()));
                     self.note = Some((STATUS, part));
                 }
             }
@@ -481,9 +484,10 @@ impl MainWindow {
             self.note = Some((self.which, outcome::no_notice()));
             return;
         };
-        // A cancel changes nothing. And what was agreed to is the site that stood there.
-        if answer.agreed && self.behind.shown().site == shown.site {
-            self.ask(Job::Agree(answer));
+        // A cancel changes nothing. And what is agreed to is the site that stood there.
+        if answer.agreed {
+            let site = shown.site;
+            self.ask(Job::Agree { site, answer });
         }
     }
 

@@ -5,7 +5,7 @@
 mod made_up;
 
 use ccomem_app::address::AddressError;
-use ccomem_app::jobs::{Done, Job, Linking, Place};
+use ccomem_app::jobs::{Done, Job, Linking, Place, Secret};
 use ccomem_app::link::{NotLinked, Unlinked};
 use ccomem_app::programs::Setup;
 use ccomem_app::proto::Refusal;
@@ -321,7 +321,7 @@ fn all_linking() -> Vec<Linking> {
         code: code.clone(),
         left,
         goes_to: goes_to.clone(),
-        address: address.map(str::to_owned),
+        address: address.map(|text| Secret::new(text.to_owned())),
         may_type: true,
         wrong,
     };
@@ -338,9 +338,9 @@ fn all_linking() -> Vec<Linking> {
             waits_for_browser: true,
         },
         Linking::Cancelling,
-        Linking::Ended(Ok(())),
+        ended(Ok(())),
     ];
-    all.extend(failures().into_iter().map(|why| Linking::Ended(Err(why))));
+    all.extend(failures().into_iter().map(|why| ended(Err(why))));
     all
 }
 
@@ -930,7 +930,13 @@ fn before_the_notice_one_thing_can_be_done() {
         agreed: true,
         share: true,
     };
-    assert_eq!(person.jobs(), [Job::Agree(agree)]);
+    assert_eq!(
+        person.jobs(),
+        [Job::Agree {
+            site: SITE.to_owned(),
+            answer: agree
+        }]
+    );
     // The box for the other players makes no answer where there is none.
     person.go(SETTINGS);
     let page = person.page();
@@ -1161,6 +1167,36 @@ fn the_rows_of_the_status() {
     assert_eq!(person.which, CHARACTERS);
 }
 
+/// A job that could not be done says so on the page on which it was asked for.
+#[test]
+fn what_was_not_done_is_told() {
+    for (done, which, says) in [
+        (Done::OtherLink, LOG, "a link that is not there any more"),
+        (Done::OtherSite, STATUS, "Read the notice once more."),
+        (
+            Done::NotAgreed,
+            SETTINGS,
+            "you have not agreed to the notice yet",
+        ),
+        (Done::NoPage, AT_HOME, "There is no page for that yet."),
+        (
+            Done::StaysAway {
+                uid: 1,
+                why: ccomem_app::ensure::NoReader::NotRunning,
+            },
+            CHARACTERS,
+            "Your yes was not kept",
+        ),
+    ] {
+        let mut person = Person::at(which, good());
+        person.done(done);
+        assert!(person.read().contains(says), "{}", person.read());
+        // It is gone when the person comes back.
+        person.go(which);
+        assert!(!person.read().contains(says));
+    }
+}
+
 #[test]
 fn what_a_headline_offers_is_done() {
     let reader = |reader| {
@@ -1243,7 +1279,7 @@ fn linking_from_the_first_click_on() {
         waits_for_browser: true,
     });
     assert!(!person.button("Cancel").on);
-    person.link(Linking::Ended(Ok(())));
+    person.link(ended(Ok(())));
     person.change(|shown| {
         *shown = linked(Vec::new());
         shown.facts.game = Some(counts(0));
@@ -1316,7 +1352,7 @@ fn the_long_code_can_be_typed() {
             code,
             left,
             goes_to,
-            address: address.map(str::to_owned),
+            address: address.map(|text| Secret::new(text.to_owned())),
             may_type: true,
             wrong,
         }
@@ -1348,7 +1384,7 @@ fn each_failure_of_linking_has_a_sentence() {
     let mut said = BTreeSet::new();
     for why in failures() {
         let mut person = Person::at(STATUS, agreed());
-        person.link(Linking::Ended(Err(why)));
+        person.link(ended(Err(why)));
         said.insert(person.read());
         if why == NotLinked::Already {
             person.press("Close");
@@ -1364,7 +1400,14 @@ fn each_failure_of_linking_has_a_sentence() {
     }
     assert!(said.len() >= 14, "{}", said.len());
     let mut person = Person::at(STATUS, agreed());
-    person.link(Linking::Ended(Err(NotLinked::NotSeen)));
+    person.link(Linking::Ended {
+        came: Err(NotLinked::NoAnswer),
+        site_knows: false,
+    });
+    let unlink_there = "If My data lists this PC, unlink it there.";
+    assert!(person.read().contains(unlink_there));
+    person.link(ended(Err(NotLinked::NotSeen)));
+    assert!(!person.read().contains(unlink_there));
     assert!(person.read().contains(
         "Nothing was linked: the browser is signed in to another account than the one that \
          clicked Link."
@@ -1373,7 +1416,7 @@ fn each_failure_of_linking_has_a_sentence() {
     person.press("Try again");
     person.press("Link this PC");
     person.link(Linking::Opening);
-    person.link(Linking::Ended(Err(NotLinked::NoCode)));
+    person.link(ended(Err(NotLinked::NoCode)));
     assert!(person.read().contains("the 5 minutes ran out"));
     // Who goes to another page has seen it.
     person.go(LOG);
@@ -1477,6 +1520,11 @@ fn setting_up_home_assistant() {
         (
             "https://example.com",
             wrong_key,
+            "Use the address that you use at home, not the one for outside.",
+        ),
+        (
+            "https://example.com",
+            SetupOutcome::FromOutside,
             "Use the address that you use at home, not the one for outside.",
         ),
         (

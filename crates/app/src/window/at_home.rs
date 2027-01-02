@@ -3,13 +3,10 @@
 
 use super::ids::*;
 use super::parts::waits;
-use super::parts::{button, dim, good, link, main_button, needs_you, plain, problem, row, title};
+use super::parts::{button, dim, good, main_button, needs_you, plain, problem, row, title};
 use super::words::ago;
 use crate::shown::{HomeAssistant, Shown};
 use ccomem_win_ui::{Button, Field, FieldKind, Id, Part};
-
-/// The address that Home Assistant has in most homes.
-pub const USUAL_ADDRESS: &str = "http://homeassistant.local:8123";
 
 /// What comes before the key in a whole address as Home Assistant shows it. Looked for in small
 /// letters.
@@ -110,19 +107,13 @@ fn form(view: &View, kept: bool) -> Vec<Part> {
     let for_whom = (!kept).then(|| {
         plain(
             "Only for people who have Home Assistant, a program for a smart home. If you do not \
-             know it, skip this page. It shows your characters there, and needs the Classic \
-             Conquer integration.",
+             know it, skip this page. It shows your characters there. It needs the Classic Conquer \
+             integration: ask the person who gave you CCOmem how to add it.",
         )
     });
     let mut parts: Vec<Part> = for_whom.into_iter().collect();
-    parts.extend([
-        link(Id::new(HOW_TO_ADD), "How to add it"),
-        field(
-            ADDRESS,
-            "Address you use at home",
-            FieldKind::Plain { text },
-        ),
-    ]);
+    let address = FieldKind::Plain { text };
+    parts.push(field(ADDRESS, "Address you use at home", address));
     parts.extend(is_open(view.address).then(not_encrypted));
     parts.extend([
         field(KEY, "Key from the integration", FieldKind::Secret),

@@ -5,7 +5,7 @@
 #[path = "../tests/window/made_up.rs"]
 mod made_up;
 
-use ccomem_app::jobs::{Done, Linking};
+use ccomem_app::jobs::{Done, Linking, Secret};
 use ccomem_app::link::NotLinked;
 use ccomem_app::proto::Refusal;
 use ccomem_app::shown::{Came, GameReader, HomeAssistant, LinkEnd, Shown};
@@ -243,12 +243,12 @@ fn linking() -> Vec<(&'static str, Linking)> {
         } = &mut linking
         {
             (*left, *may_type, *wrong) = (Duration::from_secs(222), true, is_wrong);
-            *its = address.map(str::to_owned);
+            *its = address.map(|text| Secret::new(text.to_owned()));
         }
         linking
     };
     let address = "https://cco.ccoverwatch.com/link#made-up";
-    let failed = |why| Linking::Ended(Err(why));
+    let failed = |why| ended(Err(why));
     vec![
         ("opening", Linking::Opening),
         ("waiting", waiting()),
@@ -269,7 +269,7 @@ fn linking() -> Vec<(&'static str, Linking)> {
             },
         ),
         ("cancelling", Linking::Cancelling),
-        ("done", Linking::Ended(Ok(()))),
+        ("done", ended(Ok(()))),
         ("failed-time-ran-out", failed(NotLinked::NoCode)),
         ("failed-not-answered", failed(NotLinked::NoAnswer)),
         ("failed-other-account", failed(NotLinked::NotSeen)),

@@ -5,6 +5,7 @@
 
 use ccomem_app::home_assistant::Tried;
 use ccomem_app::jobs::{Done, Job, Linking};
+use ccomem_app::link::NotLinked;
 use ccomem_app::overview::Starts;
 use ccomem_app::reader::Counts;
 use ccomem_app::shown::{
@@ -219,6 +220,14 @@ pub fn last_question() -> Linking {
         attempt: 3,
         account: "delta".to_owned(),
         site: SITE.to_owned(),
+    }
+}
+
+/// It is over, and nothing of it is left at the site.
+pub fn ended(came: Result<(), NotLinked>) -> Linking {
+    Linking::Ended {
+        came,
+        site_knows: true,
     }
 }
 

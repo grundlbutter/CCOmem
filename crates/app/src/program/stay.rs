@@ -236,7 +236,7 @@ fn live(start: &Start, way: Way, held: &Arc<Held>, ending: &Ending) {
 
 /// Whether a job is not over yet: one that takes back a link that was given up, say.
 fn at_work(jobs: &Jobs) -> bool {
-    jobs.busy() || !matches!(jobs.linking(), Linking::No | Linking::Ended(_))
+    jobs.busy() || !matches!(jobs.linking(), Linking::No | Linking::Ended { .. })
 }
 
 /// Looks on a thread of its own whether another command wants the end, and sees to it. `false`

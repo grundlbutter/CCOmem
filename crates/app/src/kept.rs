@@ -231,6 +231,12 @@ impl Home {
         }
     }
 
+    /// What the log holds, or nothing where it cannot be read.
+    pub(crate) fn log(&self) -> String {
+        let log = fs::read(self.place(LOG)).unwrap_or_default();
+        String::from_utf8_lossy(&log).into_owned()
+    }
+
     /// Writes one line into the log: the time, what happened, and a number.
     /// That both words are the program's own is held by their type. A log
     /// that cannot be written stops nothing.

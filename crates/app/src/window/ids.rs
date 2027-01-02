@@ -51,7 +51,6 @@ pub const SEND_NEW: u16 = 54;
 pub const OPTIONS: u16 = 55;
 
 // Home Assistant.
-pub const HOW_TO_ADD: u16 = 60;
 pub const ADDRESS: u16 = 61;
 pub const KEY: u16 = 62;
 pub const CONNECT: u16 = 63;

@@ -86,6 +86,22 @@ impl HaAddress {
         Ok(HaAddress { text })
     }
 
+    /// Reads what a person typed or copied into a field: see [`HaAddress::parse`]. An `http://`
+    /// that is missing is put in front, and a path that came along is cut off.
+    pub(crate) fn from_a_field(text: &str) -> Result<HaAddress, BadAddress> {
+        let text = text.trim();
+        let (scheme, rest) = text.split_once("://").unwrap_or(("http", text));
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        HaAddress::exact(&format!("{scheme}://{authority}"))
+    }
+
+    /// Whether the host is one of the person's own network by its form. A message to any other
+    /// one may reach Home Assistant from outside.
+    pub fn is_at_home(&self) -> bool {
+        let authority = self.text.split_once("://").map_or("", |(_, rest)| rest);
+        host_and_port(authority).is_ok_and(|(host, _)| host.is_local())
+    }
+
     /// The address as text, for example `http://homeassistant.local:8123`.
     pub fn as_str(&self) -> &str {
         &self.text
@@ -326,6 +342,12 @@ pub fn pasted(text: &str) -> Option<(HaAddress, HaKey)> {
     }
     let key = key.strip_suffix('/').unwrap_or(key);
     Some((HaAddress::exact(address).ok()?, HaKey::exact(key).ok()?))
+}
+
+/// The two parts of a whole webhook address as they stand, before anybody looked at them.
+pub(crate) fn parts(text: &str) -> Option<(&str, &str)> {
+    let (address, key) = text.trim().split_once(WEBHOOK_PATH)?;
+    Some((address, key.strip_suffix('/').unwrap_or(key)))
 }
 
 /// Why the address in a whole webhook address cannot be used. `None` when the text is no

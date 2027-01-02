@@ -6,7 +6,7 @@ use super::ids::*;
 use super::parts::{bold, button, dim, good, hint, main_button, plain, question, row, title};
 use super::parts::{needs_you, not_yet, waits};
 use super::words::left;
-use crate::jobs::Linking;
+use crate::jobs::{Linking, Secret};
 use crate::link::NotLinked;
 use crate::proto::Refusal;
 use crate::shown::Shown;
@@ -75,7 +75,7 @@ pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<
             code,
             seconds: time.as_secs(),
             goes_to,
-            address: address.as_deref(),
+            address: address.as_ref().map(Secret::expose),
             may_type: *may_type,
             wrong: *wrong,
             note,
@@ -124,7 +124,7 @@ pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<
                 None,
             ),
         ],
-        Linking::Ended(Ok(())) => vec![
+        Linking::Ended { came: Ok(()), .. } => vec![
             Part::Row {
                 mark: good(),
                 look: Look::Large,
@@ -138,7 +138,10 @@ pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<
             ),
             Part::Buttons(vec![main_button(LINKED, "Go on")]),
         ],
-        Linking::Ended(Err(why)) => failed(*why),
+        Linking::Ended {
+            came: Err(why),
+            site_knows,
+        } => failed(*why, *site_knows),
     })
 }
 
@@ -266,6 +269,9 @@ pub fn why_not(why: NotLinked) -> &'static str {
             "Nothing was linked: CCOmem cannot use one of its own files. Restart the PC, then \
              try again."
         }
+        NotLinked::NotAgreed => {
+            "Nothing was linked: you have not agreed to the notice yet. Read it on the page Status."
+        }
         NotLinked::Already => {
             "Nothing was changed. To link it to another account, unlink it first: page Settings."
         }
@@ -274,7 +280,7 @@ pub fn why_not(why: NotLinked) -> &'static str {
     }
 }
 
-fn failed(why: NotLinked) -> Vec<Part> {
+fn failed(why: NotLinked, site_knows: bool) -> Vec<Part> {
     // What the person wanted themselves is no failure.
     let wanted = matches!(why, NotLinked::No | NotLinked::Cancelled);
     let (mark, head) = match why {
@@ -287,7 +293,7 @@ fn failed(why: NotLinked) -> Vec<Part> {
         let words = if wanted { "Link this PC" } else { "Try again" };
         buttons.insert(0, main_button(TRY_AGAIN, words));
     }
-    vec![
+    let mut parts = vec![
         Part::Row {
             mark,
             look: Look::Large,
@@ -295,6 +301,12 @@ fn failed(why: NotLinked) -> Vec<Part> {
             button: None,
         },
         plain(why_not(why)),
-        Part::Buttons(buttons),
-    ]
+    ];
+    if !site_knows {
+        parts.push(plain(
+            "The site could not be told of that. If My data lists this PC, unlink it there.",
+        ));
+    }
+    parts.push(Part::Buttons(buttons));
+    parts
 }

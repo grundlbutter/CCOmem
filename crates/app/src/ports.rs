@@ -4,9 +4,10 @@
 //! settings file is [`Home::store`], and the web is [`crate::web::HaWeb`].
 
 use crate::outside::{Clock, Console, Heard};
-use crate::state::{gone, Home};
-use ccomem_ports::{KeyFile, StoreError};
+use crate::state::{broken, gone, Home, StateError, Trouble, SETTINGS};
+use ccomem_ports::{KeyFile, Store, StoreError};
 use ccomem_win_user::{protect, unprotect};
+use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
@@ -59,6 +60,23 @@ pub struct Seconds<'a>(pub &'a dyn Clock);
 impl ccomem_ports::Clock for Seconds<'_> {
     fn now(&self) -> u64 {
         self.0.unix_ms() / 1000
+    }
+}
+
+/// Keeps one thing in the settings file, where the others stay as they are.
+pub(crate) fn keep_setting(home: &Home, key: &str, value: Value) -> Result<(), StateError> {
+    home.store()?.set(key, Some(value)).map_err(settings_failed)
+}
+
+/// What went wrong with that file, as the files of this program say it.
+pub(crate) fn settings_failed(error: StoreError) -> StateError {
+    match error {
+        StoreError::CouldNotRead => broken(SETTINGS),
+        StoreError::CouldNotWrite => StateError {
+            name: SETTINGS,
+            trouble: Trouble::Write,
+            code: 0,
+        },
     }
 }
 

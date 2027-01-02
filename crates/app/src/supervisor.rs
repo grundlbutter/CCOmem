@@ -116,6 +116,11 @@ impl Supervisor {
         shown
     }
 
+    /// Shows that this program is the one app, for a job that goes on beside the loop.
+    pub fn held(&self) -> &Held {
+        &self.inside.held
+    }
+
     /// Ends the loop, does this short work while none runs, and starts it again after that. It
     /// waits for both, so it is never called on the window's thread. Two such pieces of work
     /// follow one another.

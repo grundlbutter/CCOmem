@@ -7,9 +7,10 @@
 //! reading what is typed, and hearing Ctrl+C.
 //!
 //! Nothing here needs administrator rights. No window opens but the browser
-//! that [`open_browser`] is asked for, and Windows' own question that
-//! [`start_reader_with_prompt`] leads to, in front of the window that it is
-//! given the number of. The app's own windows are made by another crate.
+//! that [`open_browser`] is asked for, Windows' own page for the time, and
+//! Windows' own question that [`start_reader_with_prompt`] leads to, in front
+//! of the window that it is given the number of. The app's own windows are
+//! made by another crate.
 //! The return value of every call is checked. A call that Windows refuses
 //! becomes an [`Error`] that names the call and carries the code Windows gave.
 //! No error holds any of the data that was passed in.
@@ -35,7 +36,7 @@ mod sign_in;
 mod stand_in;
 mod stop;
 
-pub use browser::open_browser;
+pub use browser::{open_browser, open_time_settings};
 pub use console::{
     input_is_console, read_hidden_line, read_line, show_typing, window_closes_with_program,
 };

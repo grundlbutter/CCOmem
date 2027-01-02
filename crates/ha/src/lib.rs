@@ -16,8 +16,7 @@
 //! - [`Sender`] sends at the right moments while the program runs.
 //! - [`ha_setup`], [`ha_test`] and [`ha_off`] are the three commands of a person, and
 //!   [`load`] reads what was set up.
-//! - [`connect`] sets it up from a window, and [`state`] says how it stands. Neither is there
-//!   yet.
+//! - [`connect`] sets it up from a window, and [`state`] says how it stands.
 //!
 //! The network, the settings, the file for the key and the console are reached through the
 //! traits of `ccomem-ports` only. This crate makes no Windows calls.
@@ -85,7 +84,9 @@ mod target;
 mod arbitrary;
 
 pub use answer::{verdict, Verdict};
-pub use commands::{ha_off, ha_setup, ha_test, load, OffOutcome, SetupOutcome, TestOutcome};
+pub use commands::{
+    ha_off, ha_setup, ha_test, load, OffOutcome, SetupOutcome, TestOutcome, USUAL_ADDRESS,
+};
 pub use connect::{connect, state, HaState};
 pub use message::{build, content_key, test_message, ContentKey};
 pub use sender::{Sender, State};
