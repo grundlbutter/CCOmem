@@ -429,10 +429,10 @@ impl MainWindow {
                     self.go(CHARACTERS, ui);
                 }
             }
-            OPEN_AGAIN => _ = self.ask(Job::OpenAgain),
+            OPEN_AGAIN => self.link_goes_on(Job::OpenAgain),
             CANCEL => {
                 if !matches!(self.behind.linking(), Linking::No | Linking::Ended { .. }) {
-                    self.ask(Job::CancelLink);
+                    self.link_goes_on(Job::CancelLink);
                 }
             }
             COPY_ADDRESS => {
@@ -447,14 +447,20 @@ impl MainWindow {
             }
             GO_ON => {
                 let typed = Secret::new(ui.typed(Id::new(CODE)));
-                self.ask(Job::TypedCode(typed));
+                self.link_goes_on(Job::TypedCode(typed));
             }
             YES | NO => {
                 let (attempt, yes) = (id.about, id.control == YES);
-                self.ask(Job::SaysYes { attempt, yes });
+                self.link_goes_on(Job::SaysYes { attempt, yes });
             }
             _ => {}
         }
+    }
+
+    /// Something for the link that is being made. When it came too late, the page shows already
+    /// what became of that link.
+    fn link_goes_on(&self, job: Job) {
+        let _too_late = !self.behind.ask(job);
     }
 
     fn open_place(&mut self, place: Place) {

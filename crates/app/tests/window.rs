@@ -1326,6 +1326,12 @@ fn a_yes_is_for_this_try_only() {
     });
     person.hear(Event::Pressed { id: yes, mark });
     assert_eq!(person.jobs(), []);
+    // One that came too late is not told of as if something else was at work.
+    let mut person = Person::at(STATUS, agreed());
+    person.link(last_question());
+    person.program.busy.set(true);
+    person.press("Yes");
+    assert!(!person.read().contains("busy"));
     // A cancel that was clicked while the question came is a cancel all the same.
     let mut person = Person::at(STATUS, agreed());
     person.link(waiting());
