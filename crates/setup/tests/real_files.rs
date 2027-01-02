@@ -5,8 +5,11 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use ccomem_setup::carried::Carried;
 use ccomem_setup::elevated::put_programs;
@@ -43,6 +46,7 @@ impl Pc {
         let machine = WindowsMachine::new(Places {
             install_folder: made_up.ccomem(),
             data_folder: made_up.reader(),
+            start_menu: made_up.clone(),
             own_file: setup,
             registry: Root::inside_this_account(&format!("Software\\{name}")),
             service: name,
@@ -175,8 +179,6 @@ fn one_wrong_file_leaves_the_old_ones() {
 /// replaced before it are the old ones again.
 #[test]
 fn old_files_are_put_back() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     let mut pc = Pc::new();
     for name in &NAMES[..2] {
         fs::write(pc.install.join(name), b"MZ old").expect("an old file");
@@ -277,6 +279,68 @@ fn the_other_steps_on_files_work() {
     machine.put_access_list(Place::Install).expect("set");
 }
 
+/// The entry in the Start menu, in a folder of the test's own. Entries of others are left alone.
+#[test]
+fn the_entry_of_the_start_menu() {
+    let mut pc = Pc::new();
+    let (file, new) = ["CCOmem.lnk", "CCOmem.lnk.new"]
+        .map(|name| pc.folder.0.join(name))
+        .into();
+    let other = pc.folder.0.join("Alpha.lnk");
+    fs::write(&other, b"another program").expect("a file");
+    assert_eq!(pc.machine.remove_start_entry(), Ok(()), "none is there");
+
+    // A first one, and one over an old one, with a new file that an earlier run left.
+    for bytes in [&b"first"[..], b"second"] {
+        assert_eq!(pc.machine.write_start_entry(bytes), Ok(()));
+        assert_eq!(fs::read(&file).expect("it is there"), bytes);
+        assert!(!new.exists());
+        fs::write(&new, b"half").expect("a file that was left");
+    }
+
+    // A file that cannot be replaced keeps its bytes, and nothing new stays beside it.
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .expect("it opens");
+    assert!(pc.machine.write_start_entry(b"third").is_err());
+    assert!(pc.machine.remove_start_entry().is_err());
+    drop(held);
+    assert_eq!(fs::read(&file).expect("it is there"), b"second");
+    assert!(!new.exists());
+
+    fs::write(&new, b"half").expect("a file that was left");
+    assert_eq!(pc.machine.remove_start_entry(), Ok(()));
+    assert!(!file.exists() && !new.exists());
+    assert_eq!(fs::read(&other).expect("it is there"), b"another program");
+}
+
+/// A program that was ended a moment ago still has its file. Setup gives it a while.
+#[test]
+fn a_program_that_just_ended_is_waited_for() {
+    let mut pc = Pc::new();
+    let file = pc.install.join("ccomemw.exe");
+    for remove in [false, true] {
+        fs::write(&file, b"MZ old").expect("an old file");
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&file)
+            .expect("it opens");
+        let program = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        match remove {
+            false => assert_eq!(pc.machine.in_use("ccomemw.exe"), Ok(false)),
+            true => assert_eq!(pc.machine.remove_file("ccomemw.exe"), Ok(())),
+        }
+        program.join().expect("it ended");
+        assert_eq!(file.exists(), !remove);
+    }
+}
+
 /// Only empty folders in the place of the data folder are removed before it is made.
 #[test]
 fn a_data_folder_that_is_not_empty_stays() {
@@ -307,6 +371,7 @@ fn setup_in_the_folder_knows_where_it_is() {
     let mut machine = WindowsMachine::new(Places {
         install_folder: folder.ccomem(),
         data_folder: folder.reader(),
+        start_menu: folder.clone(),
         own_file: pc.install.join("CCOMEM-SETUP.EXE"),
         registry: Root::inside_this_account("Software\\CCOmem-test-none"),
         service: "CCOmem-test-none".to_string(),

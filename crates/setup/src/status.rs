@@ -18,7 +18,7 @@ impl Left {
     pub const DATA: Left = Left(2);
     /// The reader's service.
     pub const SERVICE: Left = Left(4);
-    /// The entry among the installed programs, or the switch for raw access.
+    /// The entry among the installed programs or in the Start menu, or the switch for raw access.
     pub const ENTRY: Left = Left(8);
     /// The program folder, with something in it.
     pub const PROGRAM_FOLDER: Left = Left(16);
@@ -57,6 +57,8 @@ pub enum Status {
     NotToItsEnd,
     /// All is installed, and a console does not find the programs by their names.
     NotOnSearchPath,
+    /// All is installed, and the Start menu has no entry for it.
+    NoStartEntry,
     /// This build of setup carries no program files, so it cannot install any.
     NoFiles,
     /// The program folder is there already and cannot be trusted.
@@ -89,7 +91,7 @@ impl Status {
     const LEFT_FROM: u8 = 20;
 
     /// Every status but [`Status::Left`], in the order of its number.
-    pub const ALL: [Status; 19] = [
+    pub const ALL: [Status; 20] = [
         Status::Done,
         Status::Cancelled,
         Status::BadWords,
@@ -98,6 +100,7 @@ impl Status {
         Status::ReaderNotStarted,
         Status::NotToItsEnd,
         Status::NotOnSearchPath,
+        Status::NoStartEntry,
         Status::NoFiles,
         Status::ProgramFolder,
         Status::StillRunning,
@@ -131,6 +134,10 @@ impl Status {
                 7,
                 "CCOmem's folder could not be added to Windows' search path, so a console \
                  finds its programs only by their full path, but the rest is installed.",
+            ),
+            Status::NoStartEntry => (
+                8,
+                "CCOmem is installed, but its entry in the Start menu could not be made.",
             ),
             Status::NoFiles => (10, "This build of setup carries no program files."),
             Status::ProgramFolder => (
@@ -192,7 +199,11 @@ impl Status {
     pub const fn is_installed(self) -> bool {
         matches!(
             self,
-            Status::Done | Status::ReaderNotStarted | Status::NotOnSearchPath | Status::NoEntry
+            Status::Done
+                | Status::ReaderNotStarted
+                | Status::NotOnSearchPath
+                | Status::NoStartEntry
+                | Status::NoEntry
         )
     }
 }
@@ -276,7 +287,7 @@ mod tests {
     use super::{Ended, Left, Status};
 
     /// The whole table, written out: every number with its sentence.
-    const TABLE: [(u8, &str); 19] = [
+    const TABLE: [(u8, &str); 20] = [
         (0, "Done."),
         (1, "Cancelled: nothing was changed."),
         (2, "The words were not understood."),
@@ -294,6 +305,10 @@ mod tests {
             7,
             "CCOmem's folder could not be added to Windows' search path, so a console finds \
              its programs only by their full path, but the rest is installed.",
+        ),
+        (
+            8,
+            "CCOmem is installed, but its entry in the Start menu could not be made.",
         ),
         (10, "This build of setup carries no program files."),
         (
@@ -339,12 +354,12 @@ mod tests {
         assert_eq!(table, TABLE);
     }
 
-    /// The numbers are 0 to 7 and 10 to 20, each once: no gap in the two runs, and no number
+    /// The numbers are 0 to 8 and 10 to 20, each once: no gap in the two runs, and no number
     /// with two meanings.
     #[test]
     fn the_table_has_no_gap_and_no_double() {
         let codes: Vec<u8> = Status::ALL.iter().map(|status| status.code()).collect();
-        let expected: Vec<u8> = (0..=7).chain(10..=20).collect();
+        let expected: Vec<u8> = (0..=8).chain(10..=20).collect();
         assert_eq!(codes, expected);
 
         for (at, status) in Status::ALL.iter().enumerate() {
@@ -370,17 +385,18 @@ mod tests {
                 Status::ReaderNotStarted => 5,
                 Status::NotToItsEnd => 6,
                 Status::NotOnSearchPath => 7,
-                Status::NoFiles => 8,
-                Status::ProgramFolder => 9,
-                Status::StillRunning => 10,
-                Status::BadFile => 11,
-                Status::DataFolder => 12,
-                Status::ServiceNotRegistered => 13,
-                Status::ServiceNotStopped => 14,
-                Status::NoEntry => 15,
-                Status::NotAllRemoved => 16,
-                Status::RawNotSwitched => 17,
-                Status::NotStarted => 18,
+                Status::NoStartEntry => 8,
+                Status::NoFiles => 9,
+                Status::ProgramFolder => 10,
+                Status::StillRunning => 11,
+                Status::BadFile => 12,
+                Status::DataFolder => 13,
+                Status::ServiceNotRegistered => 14,
+                Status::ServiceNotStopped => 15,
+                Status::NoEntry => 16,
+                Status::NotAllRemoved => 17,
+                Status::RawNotSwitched => 18,
+                Status::NotStarted => 19,
                 Status::Left(_) => panic!("it has a test of its own"),
             };
             assert_eq!(Status::ALL[at], status);
@@ -414,7 +430,7 @@ mod tests {
         for status in Status::ALL {
             assert_eq!(Status::from_code(u32::from(status.code())), Some(status));
         }
-        for code in (8..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
+        for code in (9..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
             assert_eq!(Status::from_code(code), None, "{code}");
             assert_eq!(Ended::from_code(code), None, "{code}");
         }
@@ -479,7 +495,7 @@ mod tests {
             .into_iter()
             .filter(|status| status.is_installed());
         let codes: Vec<u8> = installed.map(Status::code).collect();
-        assert_eq!(codes, [0, 5, 7, 17]);
+        assert_eq!(codes, [0, 5, 7, 8, 17]);
     }
 
     /// 20 and 1 for a program in use, 2 for the data folder, 4 for the service, 8 for an

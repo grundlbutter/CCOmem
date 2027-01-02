@@ -56,6 +56,8 @@ enum Call {
     /// With a service, and the way to start that was chosen at first.
     Choices(bool, Start),
     Message(Shown),
+    AtWork(String),
+    WorkIsDone,
     AskWindows(Vec<String>),
     TakeHere(Step),
     Keep(String, Option<Value>),
@@ -84,6 +86,8 @@ struct Pc {
     start_fails: bool,
     own_folder_goes: bool,
     from_install_folder: bool,
+    /// A CCOmem of this account runs when setup begins.
+    app_runs: bool,
 }
 
 /// A PC on which everything works and the person says yes to everything and ticks no box.
@@ -110,6 +114,7 @@ fn pc() -> Pc {
         start_fails: false,
         own_folder_goes: true,
         from_install_folder: false,
+        app_runs: false,
     }
 }
 
@@ -183,6 +188,14 @@ impl Windows for FakeWindows {
             default: message.default,
         }));
         self.message
+    }
+
+    fn at_work(&mut self, text: &str) {
+        self.calls.borrow_mut().push(Call::AtWork(text.to_string()));
+    }
+
+    fn work_is_done(&mut self) {
+        self.calls.borrow_mut().push(Call::WorkIsDone);
     }
 }
 
@@ -272,12 +285,22 @@ impl Starter for FakeStarter {
     }
 }
 
-struct FakeOwnFolder(Calls, bool);
+struct FakeOwnFolder {
+    calls: Calls,
+    app_runs: bool,
+    goes: bool,
+}
 
 impl OwnFolder for FakeOwnFolder {
+    /// It counts only before the app is asked to end: a look after that says nothing.
+    fn has_running_app(&self) -> bool {
+        let asked = |call: &Call| matches!(call, Call::Run(_, word, ..) if word == "stop");
+        self.app_runs && !self.calls.borrow().iter().any(asked)
+    }
+
     fn remove(&mut self) -> bool {
-        self.0.borrow_mut().push(Call::RemoveOwnFolder);
-        self.1
+        self.calls.borrow_mut().push(Call::RemoveOwnFolder);
+        self.goes
     }
 }
 
@@ -320,7 +343,11 @@ impl Pc {
                     runs: self.runs.clone(),
                     start_fails: self.start_fails,
                 },
-                own_folder: &mut FakeOwnFolder(calls.clone(), self.own_folder_goes),
+                own_folder: &mut FakeOwnFolder {
+                    calls: calls.clone(),
+                    app_runs: self.app_runs,
+                    goes: self.own_folder_goes,
+                },
                 clock: &SharedClock(&now),
                 install_folder: &install_folder,
                 from_install_folder: self.from_install_folder,
@@ -358,45 +385,28 @@ fn told(main: &str, text: &str) -> Call {
     })
 }
 
-/// The last window of an install, with these sentences and the one about the command.
+/// The last window of an install where all was done, with these sentences and the one about the
+/// Start menu.
 fn installed(sentences: &[&str]) -> Call {
-    let text = [sentences, &[THE_COMMAND]].concat();
+    let text = [sentences, &[say::IN_THE_START_MENU]].concat();
     last_window("CCOmem is installed.", &text)
 }
-
-const THE_COMMAND: &str =
-    "To see how CCOmem stands, open a new Command Prompt window and type: ccomem status";
-
-/// The same where a console may not find the app by its name.
-const THE_WHOLE_COMMAND: &str =
-    "To see how CCOmem stands, open a new Command Prompt window and type: \
-     \"X:\\Program Files\\CCOmem\\ccomem.exe\" status";
-
-/// Said where a CCOmem that ran was ended, and setup does not start it again.
-const TO_START: &str = "CCOmem is not running now. To start it: ccomem start";
-
-/// The same after an install that came to nothing. An earlier one may have ended before the
-/// folder was in the search path.
-const TO_START_BY_ITS_PATH: &str =
-    "CCOmem is not running now. To start it, open a new Command Prompt window and type: \
-     \"X:\\Program Files\\CCOmem\\ccomem.exe\" start";
-
-/// Said where the step with rights found a program of CCOmem that setup had not ended.
-const TO_END_IT: &str =
-    "Close every CCOmem window, and sign out other Windows accounts that run CCOmem. To end a \
-     CCOmem without a window, open a new Command Prompt window and type: \
-     \"X:\\Program Files\\CCOmem\\ccomem.exe\" stop\n\nThen start setup again.";
 
 /// The last window of an install, with this line and these sentences.
 fn last_window(main: &str, sentences: &[&str]) -> Call {
     Call::Message(Shown {
         main: main.to_string(),
         text: sentences.join("\n\n"),
-        yes: "Link this PC now".to_string(),
+        yes: "Open CCOmem".to_string(),
         no: Some("Close".to_string()),
         box_text: None,
-        default: DefaultButton::No,
+        default: DefaultButton::Yes,
     })
+}
+
+/// The window that stands there while setup is at work.
+fn at_work() -> Call {
+    Call::AtWork("Installing CCOmem. This takes up to a minute.".to_string())
 }
 
 /// What the settings keep of the answer.
@@ -415,16 +425,16 @@ fn kept_start(word: &str) -> Call {
     Call::Keep("start".to_string(), Some(json!(word)))
 }
 
-/// The app, run in a console window of its own for as long as it takes.
-fn in_a_console(words: &str) -> Call {
-    let file = "ccomem.exe".to_string();
-    Call::Run(file, words.to_string(), Window::OwnConsole, None)
-}
-
-/// The app without a window, started for good.
+/// The app, started to go on in the background.
 fn app_started() -> Call {
     let file = "ccomemw.exe".to_string();
     Call::Start(file, "run".to_string(), Window::Detached)
+}
+
+/// The app, started to open its window.
+fn app_opened() -> Call {
+    let file = "ccomemw.exe".to_string();
+    Call::Start(file, "show".to_string(), Window::Detached)
 }
 
 /// The app, asked to have the one that runs for this Windows account end.
@@ -464,7 +474,7 @@ fn without_a_desktop_no_flow_does_anything() {
     }
 }
 
-/// Everything in its order, for "Start with Windows" with the link.
+/// Everything in its order, for "Start with Windows".
 #[test]
 fn an_install_that_starts_with_windows() {
     let mut pc = pc();
@@ -477,14 +487,15 @@ fn an_install_that_starts_with_windows() {
         [
             first_notice(SITE),
             Call::Choices(true, Start::Windows),
+            at_work(),
             stop(),
             ask("elevated install service=auto"),
+            Call::WorkIsDone,
             kept_answer(false, SITE),
             kept_start("windows"),
             sign_in(Some(SIGN_IN_COMMAND)),
             installed(&[say::SENT_WHILE_LINKED]),
-            in_a_console("link"),
-            app_started(),
+            app_opened(),
         ]
     );
     let kept = stored_decision(&pc.store).expect("a decision that reads back");
@@ -493,8 +504,7 @@ fn an_install_that_starts_with_windows() {
     assert!(!needs_notice(Some(&kept), SITE));
 }
 
-/// "Start when I ask" and no service at all: nothing starts at sign-in, and nothing is
-/// started at the end.
+/// "Start when I ask" and no service at all: nothing starts at sign-in.
 #[test]
 fn an_install_that_starts_when_asked() {
     for (with_service, start, service) in [
@@ -516,47 +526,60 @@ fn an_install_that_starts_when_asked() {
             [
                 first_notice(SITE),
                 Call::Choices(with_service, Start::Windows),
+                at_work(),
                 stop(),
                 ask(&format!("elevated install {service}")),
+                Call::WorkIsDone,
                 kept_answer(false, SITE),
                 kept_start("ask"),
                 sign_in(None),
-                last_window(
-                    "CCOmem is installed.",
-                    &[say::SENT_WHILE_LINKED, THE_COMMAND, TO_START]
-                ),
-                in_a_console("link"),
+                installed(&[say::SENT_WHILE_LINKED]),
+                app_opened(),
             ]
         );
     }
-    // On a PC that is new to CCOmem there was no app to end.
-    for stopped in [Ok(None), Err(failure())] {
-        let mut pc = Pc {
-            choices: Ok(Some(Choices { start: Start::Ask })),
-            runs: vec![("stop", stopped)],
-            ..pc()
-        };
-        let (_, calls) = pc.install();
-        assert_eq!(calls[7], installed(&[say::SENT_WHILE_LINKED]));
-    }
 }
 
-/// The person closes the last window: nothing is linked, and CCOmem starts all the same.
+/// "Close" opens nothing. It starts CCOmem where it starts with Windows, and where one ran before
+/// setup, and nowhere else. "Open CCOmem" opens it in every case, and starts no second one.
 #[test]
-fn closing_the_last_window_links_nothing() {
-    let closed = Ok(MessageAnswer {
-        yes: false,
-        box_ticked: false,
-    });
-    let no_window = Err(UiError::NoTaskDialog);
-    for message in [closed, no_window] {
-        let mut pc = Pc { message, ..pc() };
+fn the_last_window_starts_one_or_none() {
+    let button = |yes| {
+        Ok(MessageAnswer {
+            yes,
+            box_ticked: false,
+        })
+    };
+    for (start, app_runs, goes_on) in [
+        (Start::Windows, false, true),
+        (Start::Windows, true, true),
+        (Start::Ask, true, true),
+        (Start::Ask, false, false),
+    ] {
+        // A window that cannot be shown opens nothing either.
+        for (message, opens) in [
+            (button(true), true),
+            (button(false), false),
+            (Err(UiError::NoTaskDialog), false),
+        ] {
+            let mut pc = Pc {
+                choices: Ok(Some(Choices { start })),
+                message,
+                app_runs,
+                ..pc()
+            };
 
-        let (status, calls) = pc.install();
+            let (status, calls) = pc.install();
 
-        assert_eq!(status, Status::Done);
-        let last = [installed(&[say::SENT_WHILE_LINKED]), app_started()];
-        assert_eq!(calls[7..], last);
+            assert_eq!(status, Status::Done);
+            let expected = match (opens, goes_on) {
+                (true, _) => vec![app_opened()],
+                (false, true) => vec![app_started()],
+                (false, false) => vec![],
+            };
+            assert_eq!(calls[9], installed(&[say::SENT_WHILE_LINKED]));
+            assert_eq!(calls[10..], expected, "{start:?} {app_runs} {opens}");
+        }
     }
 }
 
@@ -589,13 +612,20 @@ fn the_way_chosen_before_comes_first() {
 }
 
 /// The box about other players starts empty, also for a person who ticked it before, and
-/// is kept as they leave it.
+/// is kept as they leave it. The window is told of the tick, to say so beside the box. An answer
+/// that was no agreement ticked nothing.
 #[test]
 fn the_box_about_other_players_is_theirs() {
-    for share in [false, true] {
+    for (share, agreed, before) in [
+        (false, true, true),
+        (true, true, true),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let told = agreed && before;
         let before = Decision {
-            agreed: true,
-            share: true,
+            agreed,
+            share: before,
             version: NOTICE_VERSION,
             at: 1,
             site: Some(SITE.to_string()),
@@ -613,8 +643,9 @@ fn the_box_about_other_players_is_theirs() {
 
         let (_, calls) = pc.install();
 
-        assert_eq!(calls[0], first_notice(SITE));
-        assert_eq!(calls[4], kept_answer(share, SITE));
+        let words = notice(SITE).expect("a good name");
+        assert_eq!(calls[0], Call::Notice(words, told, false));
+        assert_eq!(calls[6], kept_answer(share, SITE));
         let kept = stored_decision(&pc.store).expect("a decision");
         assert_eq!(kept.share, share);
     }
@@ -653,7 +684,7 @@ fn the_notice_names_the_site_in_use() {
         let (_, calls) = pc.install();
 
         assert_eq!(calls[0], first_notice(site), "{kept:?}");
-        assert_eq!(calls[4], kept_answer(false, site), "{kept:?}");
+        assert_eq!(calls[6], kept_answer(false, site), "{kept:?}");
         assert_eq!(pc.store.get("site"), kept, "the site itself stays");
     }
 }
@@ -669,7 +700,9 @@ fn a_cancel_at_the_notice_ends_it() {
             ..pc()
         };
 
-        assert_eq!(pc.install(), (Status::Cancelled, vec![first_notice(SITE)]));
+        let agree = "To install CCOmem, start setup again and click I agree.";
+        let expected = vec![first_notice(SITE), told("Nothing was installed.", agree)];
+        assert_eq!(pc.install(), (Status::Cancelled, expected));
         assert_eq!(pc.store, FakeStore::new());
     }
 }
@@ -706,9 +739,11 @@ fn a_cancel_at_the_choices_ends_it() {
             ..pc()
         };
 
+        let press = "To install CCOmem, start setup again and click Install.";
         let expected = vec![
             first_notice(SITE),
             Call::Choices(with_service, Start::Windows),
+            told("Nothing was installed.", press),
         ];
         assert_eq!(
             pc.go(Flow::Install { with_service }),
@@ -740,9 +775,11 @@ fn a_no_to_windows_installs_nothing() {
     assert_eq!(
         calls[2..],
         [
+            at_work(),
             stop(),
             ask("elevated install service=auto"),
-            told("Nothing was installed.", TO_START_BY_ITS_PATH),
+            Call::WorkIsDone,
+            told("Nothing was installed.", say::TO_INSTALL_ALLOW),
         ]
     );
     assert_eq!(pc.store, FakeStore::new());
@@ -760,7 +797,7 @@ fn a_step_windows_cannot_start_is_said() {
     assert_eq!(status, Status::NotStarted);
     let sentence = "Windows could not start the step with administrator rights. Windows gave \
                     the error number 1155.";
-    assert_eq!(calls[4..], [told(sentence, TO_START_BY_ITS_PATH)]);
+    assert_eq!(calls[5..], [Call::WorkIsDone, told(sentence, "")]);
 }
 
 /// Every way the part with administrator rights can end but those that go on: its sentence is
@@ -790,33 +827,22 @@ fn a_failed_step_ends_the_install() {
             };
             assert_eq!(status, ended.status);
             // With the rights no app is run, and so none is asked to end.
-            let window = if elevated { 3 } else { 4 };
-            let mut text = match ended.status {
-                Status::DataFolder | Status::ServiceNotRegistered => vec![say::PROGRAMS_ARE_THERE],
-                Status::NotToItsEnd => vec![say::NOT_KNOWN_HOW_FAR],
-                Status::StillRunning => vec![TO_END_IT],
-                _ => vec![],
+            let window = if elevated { 5 } else { 6 };
+            let text = match ended.status {
+                Status::DataFolder | Status::ServiceNotRegistered => say::PROGRAMS_ARE_THERE,
+                Status::NotToItsEnd => say::NOT_KNOWN_HOW_FAR,
+                Status::StillRunning if elevated => say::END_IT_WITHOUT_RIGHTS,
+                Status::StillRunning => say::END_IT_FIRST,
+                _ => "",
             };
-            // Of a CCOmem that still runs nobody says that it does not run. And how to start one
-            // is said only where the programs of before are in their places.
-            let not_running = match ended.status {
-                Status::StillRunning => None,
-                Status::NoFiles | Status::BadFile | Status::ServiceNotStopped => {
-                    Some(TO_START_BY_ITS_PATH)
-                }
-                _ => Some("CCOmem is not running now."),
-            };
-            text.extend(not_running.filter(|_| !elevated));
-            assert_eq!(
-                calls[window..],
-                [told(&ended.sentence(), &text.join("\n\n"))]
-            );
+            assert_eq!(calls[window - 1], Call::WorkIsDone);
+            assert_eq!(calls[window..], [told(&ended.sentence(), text)]);
             assert_eq!(pc.store, FakeStore::new());
         }
     }
 
     // A number that is none of setup's own is what Windows gives for a program that broke.
-    for number in [8, 255, 256, 0x2A00_0509, 0xC000_0005] {
+    for number in [9, 255, 256, 0x2A00_0509, 0xC000_0005] {
         let mut pc = Pc {
             windows_says: Ok(number),
             ..pc()
@@ -827,8 +853,7 @@ fn a_failed_step_ends_the_install() {
             "The step with administrator rights began, but it did not come to its end. \
              Windows gave the error number {number}."
         );
-        let text = format!("{}\n\nCCOmem is not running now.", say::NOT_KNOWN_HOW_FAR);
-        assert_eq!(calls[4..], [told(&sentence, &text)]);
+        assert_eq!(calls[6..], [told(&sentence, say::NOT_KNOWN_HOW_FAR)]);
     }
 }
 
@@ -839,29 +864,31 @@ fn the_last_window_says_what_is_missing() {
     let of_windows = "Windows gave the error number 1053.";
     let no_entry = format!("{} {of_windows}", Status::NoEntry.sentence());
     let no_path = format!("{} {of_windows}", Status::NotOnSearchPath.sentence());
+    let not_in_start = "CCOmem is installed, but its entry in the Start menu could not be made. \
+                        Windows gave the error number 1053.";
     let no_reader = "CCOmem is installed, but its reader could not be started. Windows gave the \
                      error number 1053.";
     for (status, main, mut sentences) in [
         (
             Status::NoEntry,
             say::INSTALLED,
-            vec![say::SENT_WHILE_LINKED, &no_entry, THE_WHOLE_COMMAND],
+            vec![say::SENT_WHILE_LINKED, &no_entry],
         ),
-        // The name alone would not be found.
         (
             Status::NotOnSearchPath,
             say::INSTALLED,
-            vec![say::SENT_WHILE_LINKED, &no_path, THE_WHOLE_COMMAND],
+            vec![say::SENT_WHILE_LINKED, &no_path],
+        ),
+        (
+            Status::NoStartEntry,
+            say::INSTALLED,
+            vec![say::SENT_WHILE_LINKED, not_in_start],
         ),
         // Without the reader nothing works, so that comes first.
         (
             Status::ReaderNotStarted,
             no_reader,
-            vec![
-                say::RESTART_FOR_THE_READER,
-                say::SENT_WHILE_LINKED,
-                THE_WHOLE_COMMAND,
-            ],
+            vec![say::RESTART_FOR_THE_READER, say::SENT_WHILE_LINKED],
         ),
     ] {
         let ended = Ended::after(status, 1053);
@@ -869,22 +896,20 @@ fn the_last_window_says_what_is_missing() {
             windows_says: Ok(ended.code()),
             ..pc()
         };
-        let before = Some(json!("windows"));
-        pc.store.set("start", before).expect("the store works");
 
         let (said, calls) = pc.install();
 
         assert_eq!(said, status);
-        // An app that was ended before is started once, at the end.
+        // Another thing can be missing that nobody tells of, so the Start menu is not named.
         assert_eq!(
-            calls[4..],
+            calls[5..],
             [
+                Call::WorkIsDone,
                 kept_answer(false, SITE),
                 kept_start("windows"),
                 sign_in(Some(SIGN_IN_COMMAND)),
                 last_window(main, &sentences),
-                in_a_console("link"),
-                app_started(),
+                app_opened(),
             ]
         );
 
@@ -895,11 +920,12 @@ fn the_last_window_says_what_is_missing() {
         };
         let (said, calls) = elevated.install();
         assert_eq!(said, status);
-        sentences.retain(|sentence| *sentence != THE_WHOLE_COMMAND);
-        let to_link = r#""X:\Program Files\CCOmem\ccomem.exe" link"#;
-        let to_link = say::app_not_started_with_rights(to_link);
         sentences.extend([
-            to_link.as_str(),
+            say::NOT_OPENED_WITH_RIGHTS,
+            match status {
+                Status::NoStartEntry => say::SETUP_CAN_OPEN_IT,
+                _ => say::OPEN_IT_YOURSELF,
+            },
             say::NOTHING_KEPT_WITH_RIGHTS,
             say::STARTS_AT_NEXT_SIGN_IN,
         ]);
@@ -907,42 +933,57 @@ fn the_last_window_says_what_is_missing() {
     }
 }
 
-/// An app of an earlier install is ended before its files are replaced. When nothing comes
-/// of the install, one that starts with Windows is started again.
+/// Who ended a CCOmem that ran starts it again, whatever came of the install, and however that
+/// one was started before. None is started where none ran: the app gives the same answer to the
+/// question to end in both cases.
 #[test]
 fn an_app_that_was_ended_is_started_again() {
-    for (kept, stopped, started_again) in [
-        (Some(json!("windows")), Ok(Some(0)), true),
-        (Some(json!("windows")), Ok(None), false),
-        (Some(json!("windows")), Err(failure()), false),
-        (Some(json!("ask")), Ok(Some(0)), false),
-        (None, Ok(Some(0)), false),
-    ] {
-        for (says, still_runs) in [
-            (Err(ElevateError::Declined), false),
-            (Ok(13), false),
-            (Ok(12), true),
+    for app_runs in [false, true] {
+        for says in [
+            Err(ElevateError::Declined),
+            Err(ElevateError::Failed(5)),
+            Ok(11),
+            Ok(12),
+            Ok(13),
+            Ok(14),
+            Ok(15),
+            Ok(0xC000_0005),
         ] {
-            let mut pc = Pc {
-                windows_says: says,
-                runs: vec![("stop", stopped)],
-                ..pc()
-            };
-            pc.store
-                .set("start", kept.clone())
-                .expect("the store works");
+            for (stopped, start_fails) in [
+                (Ok(Some(0)), false),
+                (Ok(Some(0)), true),
+                (Ok(None), false),
+                (Err(failure()), false),
+            ] {
+                let mut pc = Pc {
+                    windows_says: says,
+                    runs: vec![("stop", stopped)],
+                    start_fails,
+                    app_runs,
+                    ..pc()
+                };
+                // What is kept of the choice before does not matter.
+                let kept = json!(if start_fails { "ask" } else { "windows" });
+                pc.store.set("start", Some(kept)).expect("the store works");
 
-            let (_, calls) = pc.install();
+                let (status, calls) = pc.install();
 
-            assert_eq!(calls[2], stop());
-            assert_eq!(calls.contains(&app_started()), started_again, "{kept:?}");
-            // One that is not started again is told of.
-            let Some(Call::Message(last)) = calls.last() else {
-                panic!("{calls:?}");
-            };
-            let told_of = last.text.contains("CCOmem is not running now.");
-            let ended = pc.runs == [("stop", Ok(Some(0)))];
-            assert_eq!(told_of, ended && !started_again && !still_runs, "{kept:?}");
+                assert_eq!(calls[3], stop());
+                let starts = calls.iter().filter(|call| matches!(call, Call::Start(..)));
+                let starts: Vec<&Call> = starts.collect();
+                assert_eq!(starts, vec![&app_started(); usize::from(app_runs)]);
+                // It is told of only when it could not be started.
+                let Some(Call::Message(last)) = calls.last() else {
+                    panic!("{calls:?}");
+                };
+                let told_of = last.text.ends_with("CCOmem is not running now.");
+                let still_runs = status == Status::StillRunning;
+                assert_eq!(
+                    told_of,
+                    app_runs && start_fails && !still_runs,
+                    "{status:?}"
+                );
+            }
         }
     }
 }
@@ -952,13 +993,13 @@ fn an_app_that_was_ended_is_started_again() {
 /// folder any program of theirs can put a link that leads somewhere else.
 #[test]
 fn with_the_rights_no_program_is_started() {
-    let to_link = say::app_not_started_with_rights("ccomem link");
     for (start, own_sentence) in [
         (Start::Windows, Some(say::STARTS_AT_NEXT_SIGN_IN)),
         (Start::Ask, None),
     ] {
         let mut pc = Pc {
             elevated: true,
+            app_runs: true,
             choices: Ok(Some(Choices { start })),
             ..pc()
         };
@@ -968,7 +1009,9 @@ fn with_the_rights_no_program_is_started() {
         assert_eq!(status, Status::Done);
         let mut said = vec![
             say::SENT_WHILE_LINKED,
-            &to_link,
+            "Setup was started with administrator rights. CCOmem must not run with them, so \
+             setup does not open it.",
+            "Open CCOmem from the Start menu.",
             say::NOTHING_KEPT_WITH_RIGHTS,
         ];
         said.extend(own_sentence);
@@ -983,6 +1026,7 @@ fn with_the_rights_no_program_is_started() {
 
     let mut pc = Pc {
         elevated: true,
+        app_runs: true,
         ..removing(true)
     };
     let (status, calls) = pc.go(Flow::Uninstall);
@@ -1000,8 +1044,8 @@ fn with_the_rights_no_program_is_started() {
         calls,
         [
             question,
-            sign_in(None),
             Call::TakeHere(Step::Uninstall),
+            sign_in(None),
             told("CCOmem is removed from this PC.", &said),
         ]
     );
@@ -1048,8 +1092,7 @@ fn what_could_not_be_kept_is_said() {
     let (status, calls) = no_store.install();
     assert_eq!(status, Status::Done);
     let window = installed(&[say::SENT_WHILE_LINKED, say::CHOICES_NOT_KEPT]);
-    assert_eq!(calls[7], window);
-    assert_eq!(calls[8..], [in_a_console("link"), app_started()]);
+    assert_eq!(calls[9..], [window, app_opened()]);
 
     for (start, sentence) in [
         (Start::Windows, say::SIGN_IN_NOT_SET),
@@ -1062,39 +1105,28 @@ fn what_could_not_be_kept_is_said() {
         };
         let (status, calls) = no_entry.install();
         assert_eq!(status, Status::Done);
-        let mut text = vec![say::SENT_WHILE_LINKED, sentence, THE_COMMAND];
-        text.extend((start == Start::Ask).then_some(TO_START));
-        assert_eq!(calls[7], last_window("CCOmem is installed.", &text));
+        assert_eq!(calls[9], installed(&[say::SENT_WHILE_LINKED, sentence]));
     }
 }
 
-/// An app that cannot be started is said once, and the install stands.
+/// An app that cannot be started is said, and the install stands.
 #[test]
 fn an_app_that_does_not_start_is_said() {
-    for (runs, start_fails) in [(vec![("link", Err(failure()))], false), (vec![], true)] {
+    for (yes, tried) in [(true, app_opened()), (false, app_started())] {
         let mut pc = Pc {
-            runs,
-            start_fails,
+            message: Ok(MessageAnswer {
+                yes,
+                box_ticked: false,
+            }),
+            start_fails: true,
             ..pc()
         };
 
         let (status, calls) = pc.install();
 
         assert_eq!(status, Status::Done);
-        let last = [
-            in_a_console("link"),
-            app_started(),
-            told(say::APP_NOT_STARTED, ""),
-        ];
-        assert_eq!(calls[8..], last);
+        assert_eq!(calls[10..], [tried, told(say::APP_NOT_STARTED, "")]);
     }
-
-    // One that started and ended badly has said so itself, in its own window.
-    let mut pc = Pc {
-        runs: vec![("link", Ok(Some(1)))],
-        ..pc()
-    };
-    assert_eq!(pc.install().1[8..], [in_a_console("link"), app_started()]);
 }
 
 // ---- The removal.
@@ -1171,8 +1203,8 @@ fn a_removal_without_the_box() {
             [
                 remove_question(),
                 stop(),
-                sign_in(None),
                 ask("elevated uninstall"),
+                sign_in(None),
                 told("CCOmem is removed from this PC.", &said.join("\n\n")),
             ]
         );
@@ -1194,8 +1226,8 @@ fn a_removal_with_the_box() {
             remove_question(),
             stop(),
             unlink(),
-            sign_in(None),
             ask("elevated uninstall"),
+            sign_in(None),
             Call::RemoveOwnFolder,
             told("CCOmem is removed from this PC.", say::WHAT_STAYS),
         ]
@@ -1226,32 +1258,38 @@ fn an_unlinking_that_failed_is_said() {
 }
 
 /// A no to Windows after the PC was unlinked: the window says that nothing was removed, and
-/// what was done before. The person's own folder stays.
+/// what was done before. The person's own folder stays, CCOmem goes on starting with Windows, and
+/// one that ran before runs again.
 #[test]
 fn a_no_to_windows_removes_nothing() {
-    for (says, main, status) in [
+    let in_part = Some(say::REMOVED_IN_PART);
+    for (says, main, status, how_far) in [
         (
             Err(ElevateError::Declined),
             "CCOmem was not removed.",
             Status::NotAllRemoved,
+            None,
         ),
         (
             Err(ElevateError::Failed(2)),
             "Windows could not start the step with administrator rights. Windows gave the \
              error number 2.",
             Status::NotStarted,
+            None,
         ),
         (
             Ok(0xC000_0005),
             "The step with administrator rights began, but it did not come to its end. Windows \
              gave the error number 3221225477.",
             Status::NotToItsEnd,
+            in_part,
         ),
         // What an install ends with is no end of a removal.
         (
             Ok(13),
             "The step with administrator rights began, but it did not come to its end.",
             Status::NotToItsEnd,
+            in_part,
         ),
     ] {
         let mut pc = Pc {
@@ -1260,23 +1298,24 @@ fn a_no_to_windows_removes_nothing() {
         };
         let (ended, calls) = pc.go(Flow::Uninstall);
         assert_eq!(ended, status);
-        let said = [
-            say::ALREADY_UNLINKED,
-            say::NOT_RUNNING_NOW,
-            say::NO_LONGER_AT_SIGN_IN,
-        ]
-        .join("\n\n");
-        assert_eq!(calls[4..], [ask("elevated uninstall"), told(main, &said)]);
+        let said: Vec<&str> = how_far.into_iter().chain([say::ALREADY_UNLINKED]).collect();
+        let window = told(main, &said.join("\n\n"));
+        assert_eq!(calls[3..], [ask("elevated uninstall"), window]);
 
-        // Without the box, and with an entry that stayed, that is what is said.
-        let mut pc = Pc {
-            windows_says: says,
-            sign_in_fails: true,
-            runs: vec![("stop", Ok(Some(1)))],
-            ..removing(false)
-        };
-        let (_, calls) = pc.go(Flow::Uninstall);
-        assert_eq!(calls[4..], [told(main, say::SIGN_IN_NOT_REMOVED)]);
+        // Without the box, where one ran.
+        for start_fails in [false, true] {
+            let mut pc = Pc {
+                windows_says: says,
+                app_runs: true,
+                start_fails,
+                ..removing(false)
+            };
+            let (_, calls) = pc.go(Flow::Uninstall);
+            let mut said: Vec<&str> = how_far.into_iter().collect();
+            said.extend(start_fails.then_some(say::OPEN_IT_AGAIN));
+            let window = told(main, &said.join("\n\n"));
+            assert_eq!(calls[3..], [app_started(), window]);
+        }
     }
 }
 

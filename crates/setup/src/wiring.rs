@@ -13,7 +13,7 @@ use ccomem_notice::{Answer, Notice};
 use ccomem_ports::{Clock, Store, StoreError};
 use ccomem_settings::FileStore;
 use ccomem_win_setup as win;
-use ccomem_win_setup::{ElevateError, HeldFile, Limits, Root, Window};
+use ccomem_win_setup::{ElevateError, HeldFile, Limits, Root, Window, Working};
 use ccomem_win_ui as ui;
 use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer, UiError};
 use serde_json::Value;
@@ -22,7 +22,7 @@ use crate::carried::{carried, Carried};
 use crate::elevated::{self, Step};
 use crate::flows::{self, Flow, OwnFolder, Ports, Rights, SignIn, Starter, Windows};
 use crate::machine::{hold_own_file, taken, Outcome, Places, WindowsMachine};
-use crate::names::{FolderPath, ENTRY, SETTINGS_FILE, SETUP_FILE};
+use crate::names::{FolderPath, ENTRY, RUNNING_FILE, SETTINGS_FILE, SETUP_FILE};
 use crate::sentences::{CLOSE_BUTTON, WINDOW_TITLE};
 use crate::status::{Ended, Status};
 
@@ -76,7 +76,7 @@ pub fn go(flow: Flow) -> Status {
         .unwrap_or(true);
 
     let mut ports = Ports {
-        windows: &mut RealWindows,
+        windows: &mut RealWindows::default(),
         rights: &mut RealRights(own),
         store: &mut OwnSettings::in_folder(own_folder.as_ref()),
         sign_in: &mut SignInOf(Root::this_account()),
@@ -89,8 +89,9 @@ pub fn go(flow: Flow) -> Status {
     flows::go(&mut ports, flow)
 }
 
-/// The windows of `ccomem-win-ui`.
-struct RealWindows;
+/// The windows of `ccomem-win-ui`, and the one that stands there while setup is at work.
+#[derive(Default)]
+struct RealWindows(Option<Working>);
 
 impl Windows for RealWindows {
     fn can_show(&self) -> bool {
@@ -98,7 +99,10 @@ impl Windows for RealWindows {
     }
 
     fn notice(&mut self, notice: &Notice, share: bool, again: bool) -> Result<Answer, UiError> {
-        ui::show_notice(notice, share, again)
+        match again {
+            true => ui::show_notice(notice, share, true),
+            false => ui::show_new_notice(notice, share),
+        }
     }
 
     fn choices(
@@ -111,6 +115,14 @@ impl Windows for RealWindows {
 
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError> {
         ui::show_message(message)
+    }
+
+    fn at_work(&mut self, text: &str) {
+        self.0 = Some(Working::show(WINDOW_TITLE, text));
+    }
+
+    fn work_is_done(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -191,6 +203,12 @@ impl Starter for InstalledPrograms {
 struct FolderOf(Option<PathBuf>);
 
 impl OwnFolder for FolderOf {
+    fn has_running_app(&self) -> bool {
+        // Where Windows does not say, none is started again that may not have run.
+        let file = self.0.as_ref().map(|folder| folder.join(RUNNING_FILE));
+        file.is_some_and(|file| win::is_held(&file).unwrap_or(false))
+    }
+
     fn remove(&mut self) -> bool {
         self.0.as_ref().is_some_and(|folder| {
             win::remove_tree(folder, Limits::USUAL).is_ok_and(|removed| removed.left.is_empty())
@@ -213,6 +231,7 @@ impl Clock for PcClock {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -301,6 +320,32 @@ mod tests {
         // One that is not there is no failure, and one that nobody can name is.
         assert!(FolderOf(Some(folder)).remove());
         assert!(!FolderOf(None).remove());
+    }
+
+    /// A CCOmem that runs holds a file, as `crates/app/src/state.rs` has it: the one in the
+    /// background lets others read it, and the one in a console does not. A command that only
+    /// keeps CCOmem from starting for a moment lets others write, and is none.
+    #[test]
+    fn a_running_app_is_seen_by_its_file() {
+        let test = TestFolder::new();
+        let folder = FolderOf(Some(test.0.clone()));
+        assert!(!folder.has_running_app());
+        assert!(!FolderOf(None).has_running_app());
+
+        for (share, runs) in [(0, true), (1, true), (2, false)] {
+            let held = fs::File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(share)
+                .open(test.0.join("run.lock"))
+                .expect("a file");
+            assert_eq!(folder.has_running_app(), runs, "{share}");
+            drop(held);
+            assert!(!folder.has_running_app(), "a file that was left is no app");
+            fs::remove_file(test.0.join("run.lock")).expect("removed");
+        }
+        let app = include_str!("../../app/src/state.rs");
+        assert!(app.contains("\"run.lock\""));
     }
 
     #[test]

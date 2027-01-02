@@ -296,6 +296,7 @@ fn is_allowed(library: &str) -> bool {
         "msvcrt.dll",
         "advapi32.dll",
         "user32.dll",
+        // The letters and the picture in a window of CCOmem's own, such as the one of the notice.
         "gdi32.dll",
         "shell32.dll",
         "ole32.dll",

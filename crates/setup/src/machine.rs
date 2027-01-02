@@ -13,12 +13,13 @@ use std::time::Duration;
 use ccomem_win_setup as win;
 use ccomem_win_setup::{
     HeldFile, Inspected, Limits, NewOwner, Root, ServiceConfig, ServiceStart, ServiceState,
-    UninstallEntry, Who, WinError,
+    UninstallEntry, Who, WinError, NO_NUMBER,
 };
 
 use crate::carried::NAMES;
 use crate::names::{
     quoted_folder, reader_command, uninstall_command, FolderPath, ENTRY, SERVICE, SETUP_FILE,
+    START_MENU_FILE,
 };
 use crate::plan::{Facts, Seen, ServiceSeen, StartType};
 use crate::sentences::{
@@ -32,9 +33,15 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(15);
 /// its first word.
 const LONGEST_START: Duration = Duration::from_secs(35);
 
+/// The longest wait for a program that has just ended to let go of its file.
+const LONGEST_IN_USE: Duration = Duration::from_secs(3);
+
 /// The largest file that is read back or copied. Setup itself is the largest: three files of
 /// less than 32 MiB each, and its own code.
 const LARGEST_FILE: u64 = 128 * 1024 * 1024;
+
+/// The largest file of an entry in the Start menu that is read back.
+const LARGEST_START_ENTRY: u64 = 64 * 1024;
 
 /// What a step gives back. The error names the Windows call that failed and its number.
 pub type Outcome<T> = Result<T, WinError>;
@@ -75,7 +82,7 @@ pub trait Machine {
     /// Sets the access list of a folder that is there.
     fn put_access_list(&mut self, place: Place) -> Outcome<()>;
 
-    /// Whether a file in the install folder is in use.
+    /// Whether a file in the install folder is in use, and stays so for a few seconds.
     fn in_use(&mut self, file: &str) -> Outcome<bool>;
     /// Removes the new file beside a file, when there is one.
     fn remove_new(&mut self, file: &str) -> Outcome<()>;
@@ -107,14 +114,17 @@ pub trait Machine {
     fn has_entry(&mut self) -> Outcome<bool>;
     /// Removes that entry.
     fn remove_entry(&mut self) -> Outcome<()>;
-    /// Writes CCOmem's entry in the Start menu of all accounts, over the one that is there.
-    fn write_start_entry(&mut self, bytes: &[u8]) -> Outcome<()>;
-    /// Removes that entry, when there is one.
-    fn remove_start_entry(&mut self) -> Outcome<()>;
     /// Adds the install folder to the machine's search path, unless it is in it already.
     fn add_to_search_path(&mut self) -> Outcome<()>;
     /// Takes the install folder out of it.
     fn remove_from_search_path(&mut self) -> Outcome<()>;
+    /// The install folder, as Windows names it.
+    fn install_folder(&self) -> FolderPath;
+    /// Writes the file of CCOmem's entry in everybody's Start menu: beside its place first, and
+    /// into it when it reads back as it was written. An entry that is there already is replaced.
+    fn write_start_entry(&mut self, bytes: &[u8]) -> Outcome<()>;
+    /// Removes that entry, when there is one. The folder is Windows' own, and stays.
+    fn remove_start_entry(&mut self) -> Outcome<()>;
     /// Writes the value that switches raw access on, or removes it.
     fn set_raw(&mut self, on: bool) -> Outcome<()>;
     /// Removes CCOmem's own key of the machine.
@@ -184,6 +194,8 @@ pub struct Places {
     pub install_folder: FolderPath,
     /// CCOmem's folder in the machine's program-data folder.
     pub data_folder: FolderPath,
+    /// The folder of everybody's Start menu. It is Windows' own.
+    pub start_menu: FolderPath,
     /// The file of this program.
     pub own_file: PathBuf,
     /// The machine's half of the registry.
@@ -197,9 +209,11 @@ pub struct Places {
 impl Places {
     /// The places of this PC, as Windows names them.
     pub fn of_this_pc() -> Option<Places> {
+        let program_data = taken(win::program_data_folder())?;
         Some(Places {
             install_folder: taken(win::program_folder())?.ccomem(),
-            data_folder: taken(win::program_data_folder())?.ccomem(),
+            data_folder: program_data.ccomem(),
+            start_menu: program_data.start_menu(),
             own_file: win::own_file().ok()?,
             registry: Root::machine(),
             service: SERVICE.to_string(),
@@ -212,13 +226,6 @@ impl Places {
 pub(crate) fn taken(folder: Outcome<PathBuf>) -> Option<FolderPath> {
     FolderPath::new(folder.ok()?.to_str()?)
 }
-
-/// The answer of a step that is not there yet: the one of Windows for a call it does not have.
-/// No plan has such a step. Package E takes this away.
-const NOT_THERE_YET: Outcome<()> = Err(WinError {
-    call: "CreateFileW",
-    code: 120,
-});
 
 /// A real PC, seen through the calls of Windows.
 #[derive(Debug)]
@@ -258,6 +265,13 @@ impl WindowsMachine {
 
     fn aside(&self, name: &str) -> PathBuf {
         self.file(&aside_name(name))
+    }
+
+    /// The file of the entry in the Start menu, and the new one beside it.
+    fn start_entry(&self) -> (PathBuf, PathBuf) {
+        let file = Path::new(self.places.start_menu.as_str()).join(START_MENU_FILE);
+        let new = file.with_extension("lnk.new");
+        (file, new)
     }
 }
 
@@ -320,7 +334,7 @@ impl Machine for WindowsMachine {
     }
 
     fn in_use(&mut self, file: &str) -> Outcome<bool> {
-        win::in_use(&self.file(file))
+        win::stays_in_use(&self.file(file), LONGEST_IN_USE)
     }
 
     fn remove_new(&mut self, file: &str) -> Outcome<()> {
@@ -394,17 +408,39 @@ impl Machine for WindowsMachine {
         win::add_to_search_path(&self.places.registry, folder)
     }
 
-    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
-        NOT_THERE_YET
-    }
-
-    fn remove_start_entry(&mut self) -> Outcome<()> {
-        NOT_THERE_YET
-    }
-
     fn remove_from_search_path(&mut self) -> Outcome<()> {
         let folder = self.places.install_folder.as_str();
         win::remove_from_search_path(&self.places.registry, folder)
+    }
+
+    fn install_folder(&self) -> FolderPath {
+        self.places.install_folder.clone()
+    }
+
+    fn write_start_entry(&mut self, bytes: &[u8]) -> Outcome<()> {
+        let (file, new) = self.start_entry();
+        // One that was left when the PC went off in between.
+        win::remove_file(&new)?;
+        let placed = win::write_new(&new, bytes)
+            .and_then(|()| win::read_whole(&new, LARGEST_START_ENTRY))
+            .and_then(|read| match read == bytes {
+                true => win::replace(&new, &file),
+                false => Err(WinError {
+                    call: "an entry that is not as it was written",
+                    code: NO_NUMBER,
+                }),
+            });
+        if placed.is_err() {
+            // The first failure is the one to tell of.
+            let _ = win::remove_file(&new);
+        }
+        placed
+    }
+
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        let (file, new) = self.start_entry();
+        let removed = win::remove_file(&new);
+        win::remove_file(&file).and(removed)
     }
 
     fn set_raw(&mut self, on: bool) -> Outcome<()> {
@@ -426,7 +462,12 @@ impl Machine for WindowsMachine {
     }
 
     fn remove_file(&mut self, file: &str) -> Outcome<()> {
-        win::remove_file(&self.file(file))
+        let file = self.file(file);
+        // A program that was ended a moment ago may still have it.
+        win::remove_file(&file).or_else(|error| match win::stays_in_use(&file, LONGEST_IN_USE) {
+            Ok(false) => win::remove_file(&file),
+            _ => Err(error),
+        })
     }
 
     fn only_setup_is_left(&mut self) -> Outcome<bool> {

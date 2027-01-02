@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use ccomem_notice::{notice, Answer, Decision, Notice, CONSENT_KEY, NOTICE_VERSION};
+use ccomem_notice::{
+    notice, stored_decision, Answer, Decision, Notice, CONSENT_KEY, NOTICE_VERSION,
+};
 use ccomem_ports::{Clock, Store};
 use ccomem_win_setup::{ElevateError, Window};
 use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer, Start, UiError};
@@ -18,8 +20,8 @@ use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer
 use crate::elevated::Step;
 use crate::machine::Outcome;
 use crate::names::{
-    sign_in_command, typed_command, FolderPath, APP_FILE, LINK_WORD, QUIET_APP_FILE, RUN_WORD,
-    START_KEY, START_WORD, STATUS_WORD, STOP_WORD, UNLINK_WORD,
+    sign_in_command, FolderPath, APP_FILE, QUIET_APP_FILE, RUN_WORD, SHOW_WORD, START_KEY,
+    STOP_WORD, UNLINK_WORD,
 };
 use crate::sentences as say;
 use crate::status::{Ended, Left, Status};
@@ -64,7 +66,9 @@ pub fn go(ports: &mut Ports<'_>, flow: Flow) -> Status {
 pub trait Windows {
     /// Whether there is a desktop that a person can see a window on.
     fn can_show(&self) -> bool;
-    /// Shows the notice about the person's data and waits for the answer.
+    /// Shows the notice about the person's data and waits for the answer. `share` is what they
+    /// chose about other players before. With `again` false the box is empty all the same, and the
+    /// notice says beside it when it was ticked before.
     fn notice(&mut self, notice: &Notice, share: bool, again: bool) -> Result<Answer, UiError>;
     /// Shows the page with the choices. `None` is a cancel.
     fn choices(
@@ -74,6 +78,11 @@ pub trait Windows {
     ) -> Result<Option<Choices>, UiError>;
     /// Shows a message or a question.
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError>;
+    /// Shows that setup is at work, in a window that nobody can press away, and comes back at
+    /// once. It asks nothing, so nobody is told when it cannot be shown: the work goes on.
+    fn at_work(&mut self, text: &str);
+    /// Takes that window away, when there is one.
+    fn work_is_done(&mut self);
 }
 
 /// Administrator rights, and the steps that need them.
@@ -110,6 +119,9 @@ pub trait Starter {
 
 /// The folder with the person's own files of CCOmem.
 pub trait OwnFolder {
+    /// Whether a CCOmem of this Windows account runs. It holds a file in this folder for as long
+    /// as it does. Looking changes nothing.
+    fn has_running_app(&self) -> bool;
     /// Removes it with all that is in it. Gives whether nothing is left.
     fn remove(&mut self) -> bool;
 }
@@ -167,18 +179,32 @@ impl Ports<'_> {
         })
     }
 
-    /// Ends the app that runs for this Windows account, so that its files are not in use.
-    /// Gives whether the app says that none is running now. When this process has
-    /// administrator rights nothing is done: the app must not run with them.
+    /// Ends the app that runs for this Windows account, so that its files are not in use, and
+    /// gives whether one ran. The app itself gives the same answer whether one ran or not, so
+    /// setup looks before it asks. When this process has administrator rights nothing is done:
+    /// the app must not run with them.
     fn stop_app(&mut self) -> bool {
-        !self.rights.is_elevated() && ends_well(self.starter, STOP_WORD, LONGEST_STOP)
+        if self.rights.is_elevated() {
+            return false;
+        }
+        let ran = self.own_folder.has_running_app();
+        // Whether it ended in time shows in the next step, which looks at the files.
+        ends_well(self.starter, STOP_WORD, LONGEST_STOP);
+        ran
     }
 
-    /// Starts the app without a window, and does not wait for it. Gives whether it started.
-    fn start_app(&mut self) -> bool {
+    /// Starts the app without a console window, and does not wait for it. Gives whether it
+    /// started. Another one that runs already is no failure: the new one then ends by itself.
+    fn start_app(&mut self, word: &str) -> bool {
         self.starter
-            .start(QUIET_APP_FILE, &[RUN_WORD], Window::Detached)
+            .start(QUIET_APP_FILE, &[word], Window::Detached)
             .is_ok()
+    }
+
+    /// Who ended a CCOmem that ran starts it again, whatever came of the work. Gives whether
+    /// nothing is missing then: none ran before, or it was started.
+    fn start_again(&mut self, ran: bool) -> bool {
+        !ran || self.start_app(RUN_WORD)
     }
 }
 
@@ -216,10 +242,12 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         return Status::NoDesktop;
     }
 
-    // The notice. The box about other players is empty, whatever was chosen before.
+    // The notice. The box about other players is empty, whatever was chosen before. What was
+    // chosen is said beside it.
     let site = site_of(ports.store);
+    let shared = stored_decision(ports.store).is_some_and(|before| before.agreed && before.share);
     let answered = match notice(&site) {
-        Ok(notice) => ports.windows.notice(&notice, false, false).ok(),
+        Ok(notice) => ports.windows.notice(&notice, shared, false).ok(),
         Err(_) => None,
     };
     let Some(answered) = answered else {
@@ -227,6 +255,7 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         return Status::NoDesktop;
     };
     if !answered.agreed {
+        ports.tell(say::NOTHING_INSTALLED, say::TO_INSTALL_AGREE);
         return Status::Cancelled;
     }
     let decision = Decision {
@@ -253,7 +282,10 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     let words = choices_words(with_service, before, &explains);
     let chosen = match ports.windows.choices(&words, with_service) {
         Ok(Some(chosen)) => chosen,
-        Ok(None) => return Status::Cancelled,
+        Ok(None) => {
+            ports.tell(say::NOTHING_INSTALLED, say::TO_INSTALL_PRESS);
+            return Status::Cancelled;
+        }
         Err(_) => {
             ports.tell(say::NOTHING_INSTALLED, "");
             return Status::NoDesktop;
@@ -265,73 +297,21 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         (true, Start::Ask) => Choice::StartWhenAsked,
     };
 
-    // An app of an earlier install that starts with Windows is ended, and started again when
-    // nothing comes of this install.
-    let started_with_windows =
-        ports.store.get(START_KEY) == Some(Choice::StartWithWindows.start().into());
-    let stopped = ports.stop_app();
-    let start_again = stopped && started_with_windows;
-
-    // The part with administrator rights.
+    // An app of an earlier install that runs is ended. Then the part with administrator rights.
+    ports.windows.at_work(say::INSTALLING);
+    let ran = ports.stop_app();
     let answer = ports.with_rights(Step::Install(choice.service()));
-    let installed = answer.is_ok_and(|ended| ended.status.is_installed());
-    if start_again && !installed {
-        // It was not asked for, so a failure is not worth a window.
-        ports.start_app();
-    }
-    // Said where nothing came of this install. Nobody knows whether an earlier one could put the
-    // folder into the search path, so the command names the whole path.
-    let to_start = (stopped && !start_again).then(|| {
-        let command = typed_command(ports.install_folder, false, &[START_WORD]);
-        say::start_it_yourself(&command)
-    });
-    let to_start = to_start.as_deref();
+    ports.windows.work_is_done();
+
     let ended = match answer {
-        Ok(ended) => ended,
-        Err(ElevateError::Declined) => {
-            ports.tell(say::NOTHING_INSTALLED, to_start.unwrap_or_default());
-            return Status::Cancelled;
-        }
-        Err(ElevateError::Failed(number)) => {
-            ports.tell(
-                &say::with_windows_error(Status::NotStarted.sentence(), number),
-                to_start.unwrap_or_default(),
-            );
-            return Status::NotStarted;
+        Ok(ended) if ended.status.is_installed() => ended,
+        other => {
+            let runs_again = ports.start_again(ran);
+            return nothing_came_of_it(ports, other, runs_again);
         }
     };
     let status = ended.status;
     let sentence = ended.sentence();
-    if !installed {
-        let to_end = typed_command(ports.install_folder, false, &[STOP_WORD]);
-        let to_end = say::end_it_first(&to_end);
-        let not_running = to_start.map(|_| say::NOT_RUNNING_NOW);
-        let mut said = Vec::new();
-        match status {
-            // That none runs now would contradict the sentence.
-            Status::StillRunning => said.extend([&*to_end, say::THEN_SETUP_AGAIN]),
-            // The earlier install stands as it was.
-            Status::NoFiles | Status::BadFile | Status::ServiceNotStopped => said.extend(to_start),
-            Status::DataFolder | Status::ServiceNotRegistered => {
-                said.push(say::PROGRAMS_ARE_THERE);
-                said.extend(not_running);
-            }
-            Status::NotToItsEnd => {
-                said.push(say::NOT_KNOWN_HOW_FAR);
-                said.extend(not_running);
-            }
-            _ => said.extend(not_running),
-        }
-        ports.tell(&sentence, &said.join("\n\n"));
-        return status;
-    }
-
-    // Setup tells of one thing that is missing, and the folder may be another. So a console is
-    // sure to find the app by its name only when all was done.
-    let typed = |words: &[&str]| typed_command(ports.install_folder, status == Status::Done, words);
-    let the_command = say::the_command(&typed(&[STATUS_WORD]));
-    let to_start = say::not_running_to_start(&typed(&[START_WORD]));
-    let to_link = say::app_not_started_with_rights(&typed(&[LINK_WORD]));
 
     // As the person. A failure here is said, and the install stands.
     let mut main = say::INSTALLED;
@@ -342,7 +322,10 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         said.push(say::RESTART_FOR_THE_READER);
     }
     said.push(say::SENT_WHILE_LINKED);
-    if matches!(status, Status::NoEntry | Status::NotOnSearchPath) {
+    if matches!(
+        status,
+        Status::NoEntry | Status::NotOnSearchPath | Status::NoStartEntry
+    ) {
         said.push(&sentence);
     }
     // In the person's own folder any program of theirs can put a link that leads somewhere
@@ -366,7 +349,11 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     // The app talks to a site, and nothing that does may have administrator rights. A
     // program that this process starts would have them too.
     if elevated {
-        said.push(&to_link);
+        said.push(say::NOT_OPENED_WITH_RIGHTS);
+        said.push(match status {
+            Status::NoStartEntry => say::SETUP_CAN_OPEN_IT,
+            _ => say::OPEN_IT_YOURSELF,
+        });
         said.push(say::NOTHING_KEPT_WITH_RIGHTS);
         if with_windows && sign_in_set {
             said.push(say::STARTS_AT_NEXT_SIGN_IN);
@@ -375,30 +362,70 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         return status;
     }
 
-    said.push(&the_command);
-    if stopped && !with_windows {
-        said.push(&to_start);
+    // Setup tells of one thing that is missing, and the entry in the Start menu may be another.
+    // So it is named only when all was done.
+    if status == Status::Done {
+        said.push(say::IN_THE_START_MENU);
     }
-    let link = ports.windows.message(&Message {
+    let open = ports.windows.message(&Message {
         title: say::WINDOW_TITLE,
         main,
         text: &said.join("\n\n"),
-        yes: say::LINK_NOW_BUTTON,
+        yes: say::OPEN_BUTTON,
         no: Some(say::CLOSE_BUTTON),
         box_text: None,
-        default: DefaultButton::No,
+        default: DefaultButton::Yes,
     });
 
-    let mut all_started = true;
-    if link.is_ok_and(|answer| answer.yes) {
-        all_started = run_in_a_console(ports.starter, &[LINK_WORD]);
-    }
-    if with_windows {
-        all_started &= ports.start_app();
-    }
-    if !all_started {
+    // One program is started or none, never two. The one that opens its window goes on by itself
+    // when that window is closed.
+    let started = if open.is_ok_and(|answer| answer.yes) {
+        ports.start_app(SHOW_WORD)
+    } else {
+        ports.start_again(ran || with_windows)
+    };
+    if !started {
         ports.tell(say::APP_NOT_STARTED, "");
     }
+    status
+}
+
+/// Says why nothing came of an install, or not all of it. `runs_again` is false when a CCOmem was
+/// ended before it and could not be started again.
+fn nothing_came_of_it(
+    ports: &mut Ports<'_>,
+    answer: Result<Ended, ElevateError>,
+    runs_again: bool,
+) -> Status {
+    let mut said = Vec::new();
+    let (main, status) = match answer {
+        Ok(ended) => {
+            said.extend(match ended.status {
+                Status::StillRunning if ports.rights.is_elevated() => {
+                    Some(say::END_IT_WITHOUT_RIGHTS)
+                }
+                Status::StillRunning => Some(say::END_IT_FIRST),
+                Status::DataFolder | Status::ServiceNotRegistered => Some(say::PROGRAMS_ARE_THERE),
+                Status::NotToItsEnd => Some(say::NOT_KNOWN_HOW_FAR),
+                // The earlier install, when there is one, stands as it was.
+                _ => None,
+            });
+            (ended.sentence(), ended.status)
+        }
+        Err(ElevateError::Declined) => {
+            said.push(say::TO_INSTALL_ALLOW);
+            (say::NOTHING_INSTALLED.to_string(), Status::Cancelled)
+        }
+        Err(ElevateError::Failed(number)) => (
+            say::with_windows_error(Status::NotStarted.sentence(), number),
+            Status::NotStarted,
+        ),
+    };
+    // Where a program of CCOmem runs, this would contradict the sentence.
+    if !runs_again && status != Status::StillRunning {
+        said.push(say::NOT_RUNNING_NOW);
+    }
+    ports.tell(&main, &said.join("\n\n"));
     status
 }
 
@@ -440,14 +467,6 @@ fn keep(store: &mut dyn Store, decision: &Decision, choice: Choice) -> bool {
     answer.is_ok() && start.is_ok()
 }
 
-/// Runs the app in a console window of its own until the person is done with it. Gives
-/// whether it was started. How it ended, it has said in its window itself.
-fn run_in_a_console(starter: &mut dyn Starter, words: &[&str]) -> bool {
-    starter
-        .run(APP_FILE, words, Window::OwnConsole, None)
-        .is_ok()
-}
-
 /// The removal.
 pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     if !ports.windows.can_show() {
@@ -477,15 +496,11 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     };
 
     // As the person, while the programs are still there.
-    let stopped = ports.stop_app();
+    let ran = ports.stop_app();
     let unlinked = own_files_too && ends_well(ports.starter, UNLINK_WORD, LONGEST_UNLINK);
-    let no_entry = ports.sign_in.set(None).is_ok();
     let mut said = Vec::new();
     if own_files_too && !unlinked {
         said.push(say::NOT_UNLINKED);
-    }
-    if !no_entry {
-        said.push(say::SIGN_IN_NOT_REMOVED);
     }
 
     let (main, status) = match ports.with_rights(Step::Uninstall) {
@@ -493,6 +508,10 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
             status: status @ (Status::Done | Status::NotAllRemoved | Status::Left(_)),
             ..
         }) => {
+            // Not before: CCOmem goes on starting with Windows when nothing is removed.
+            if ports.sign_in.set(None).is_err() {
+                said.push(say::SIGN_IN_NOT_REMOVED);
+            }
             let own_files = match (own_files_too, unlinked) {
                 (false, _) => OwnFiles::NotAskedFor,
                 (true, false) => OwnFiles::StillLinked,
@@ -500,8 +519,11 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
             };
             return after_the_removal(ports, status, own_files, said);
         }
-        Ok(ended) => (ended.sentence(), ended.status),
-        // "Nothing was changed" would not be true any more.
+        Ok(ended) => {
+            said.push(say::REMOVED_IN_PART);
+            (ended.sentence(), ended.status)
+        }
+        // "Nothing was changed" may not be true any more.
         Err(ElevateError::Declined) => (say::NOT_REMOVED.to_string(), Status::NotAllRemoved),
         Err(ElevateError::Failed(number)) => (
             say::with_windows_error(Status::NotStarted.sentence(), number),
@@ -513,11 +535,8 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     if unlinked {
         said.push(say::ALREADY_UNLINKED);
     }
-    if stopped {
-        said.push(say::NOT_RUNNING_NOW);
-    }
-    if no_entry {
-        said.push(say::NO_LONGER_AT_SIGN_IN);
+    if !ports.start_again(ran) {
+        said.push(say::OPEN_IT_AGAIN);
     }
     ports.tell(&main, &said.join("\n\n"));
     status
