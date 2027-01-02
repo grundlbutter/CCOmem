@@ -266,6 +266,11 @@ impl Site {
         Page(proto::link_address(&site, key_id, state, port, path, label))
     }
 
+    /// The person's own page, at this place of it: nothing, or a `#` and the name of a part.
+    pub fn own_page(&self, part: &'static str) -> Page {
+        Page(format!("{self}/my{part}"))
+    }
+
     /// The page of the way back (PROTOCOL 3.8).
     pub fn back_page(&self, key_id: &str, back: &str) -> Page {
         Page(proto::back_address(&self.to_string(), key_id, back))

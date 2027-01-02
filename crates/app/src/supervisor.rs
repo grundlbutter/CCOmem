@@ -28,6 +28,11 @@ impl Supervisor {
         Shown::default()
     }
 
+    /// Shows that this program is the one app, for a job that goes on beside the loop.
+    pub fn held(&self) -> &Held {
+        &self.held
+    }
+
     /// Ends the loop, does this short work while none runs, and starts it again after that. It
     /// waits for both, so it is never called on the window's thread.
     pub fn without_loop<T>(&self, work: impl FnOnce(&Held) -> T) -> T {
