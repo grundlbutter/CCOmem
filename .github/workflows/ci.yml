@@ -35,5 +35,16 @@ jobs:
             Write-Host "::error title=These tests failed::$note"
           }
           exit $status
-      # The checks are done. This shows that what a release holds can still be built.
+
+  # Builds what a release holds and installs it for real. The machine is thrown away afterwards.
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:TOOLCHAIN --profile minimal
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-release.ps1 -SkipChecks
+      - run: cargo "+$env:TOOLCHAIN" build --package ccomem-reader --bins --example standin --locked
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\try-setup\try-setup.ps1 -Setup target\release-out\ccomem-setup.exe -StandIn target\debug

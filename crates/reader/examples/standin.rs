@@ -12,6 +12,10 @@
 //! item of the bag becomes another one and the warehouse is listed again, so that something
 //! moves. It ends, and the stand-in with it, when its input closes: press Ctrl+Z and Enter.
 //!
+//! With the word `--known-build` the stand-in's header says what the header of the newest build
+//! in the table says. Then a reader that was installed takes it for the game as well: that is how
+//! `tools/try-setup/try-setup.ps1` tries one.
+//!
 //! The real game is not needed, and this never touches it.
 
 // These files are shared with the tests, and each user takes a part of them.
@@ -25,6 +29,7 @@ mod lay;
 mod ring;
 
 use alpha::{alpha, item, Playing};
+use ccomem_core::builds::all;
 use driver::StandIn;
 use std::io::{stdin, Read};
 use std::path::{Path, PathBuf};
@@ -40,6 +45,9 @@ const EVERY: Duration = Duration::from_secs(5);
 
 /// After how many of those something changes: 30 seconds.
 const CHANGE: u64 = 6;
+
+/// The word that asks for the header of the newest build.
+const KNOWN_BUILD: &str = "--known-build";
 
 /// What lies in the warehouse.
 const STORED: [u64; 3] = [7_300_001, 7_300_002, 7_300_003];
@@ -57,6 +65,10 @@ impl Drop for Folder {
 fn main() -> std::io::Result<()> {
     let program = std::env::current_exe()?;
     let mut game = StandIn::start(&built(&program, "reader-fakegame.exe"), GAME);
+    if std::env::args().skip(1).any(|word| word == KNOWN_BUILD) {
+        let (stamp, size) = all()[0].image.expect("the newest build was measured");
+        game.header(stamp, size);
+    }
     let mut playing = Playing::start(&mut game, alpha());
     playing.hear(&mut game, ring::list(&STORED));
 

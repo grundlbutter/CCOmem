@@ -2,7 +2,7 @@
 
 mod common;
 
-use ccomem_win_read::clients;
+use ccomem_win_read::{clients, GameProcess};
 use common::{game, named, Protect};
 use std::time::Duration;
 
@@ -68,6 +68,27 @@ fn a_block_lies_where_it_was_placed() {
     game.write(block + 0x1_FFFE, &[1, 2]);
     // That place is taken now.
     assert_eq!(game.ask("place c90000 1"), "err windows");
+}
+
+#[test]
+fn its_header_says_what_it_is_told() {
+    let mut game = game();
+    let image = game.image();
+    game.header(0x1234_5678, 0x28C_C000);
+    let process = GameProcess::open(game.pid()).unwrap();
+    let number = |at: u64| {
+        let bytes = process.read(image + at, 4).unwrap();
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    };
+    let start = u64::from(number(0x3C));
+    assert_eq!(
+        (number(start + 0x08), number(start + 0x50)),
+        (0x1234_5678, 0x28C_C000)
+    );
+    // It goes on as before, and can be told another time.
+    assert_eq!(game.image(), image);
+    game.header(1, 2);
+    assert_eq!((number(start + 0x08), number(start + 0x50)), (1, 2));
 }
 
 #[test]

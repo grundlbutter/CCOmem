@@ -13,14 +13,17 @@
 //! protect <address> none|read   makes the block at that address unreadable, or read-only
 //! refuse <rights>               makes Windows refuse these rights to whoever opens it from now on
 //! image                         answers the address of its own program image
+//! header <stamp> <size>         makes that image's header say this time stamp and size of image
 //! quit                          ends it
 //! ```
 //!
 //! `place` is for what a game keeps inside its program image: a test finds it by its distance
-//! from the image's start. The offset is a multiple of 10000.
+//! from the image's start. The offset is a multiple of 10000. `header` is for the reader that is
+//! installed: it knows a build of the game by these two numbers. Only the copy in memory changes.
 //!
-//! An address, an offset, the rights and the bytes to write are hexadecimal without a prefix. A count
-//! of bytes is decimal. An answer is the address asked for, or `ok`, or `err` and one word.
+//! An address, an offset, the rights, the bytes to write and the numbers of the header are
+//! hexadecimal without a prefix. A count of bytes is decimal. An answer is the address asked for,
+//! or `ok`, or `err` and one word.
 //!
 //! It does nothing else. It opens no file and has no network code. It ends when its
 //! standard input closes, so it cannot outlive the test that started it.
@@ -75,6 +78,7 @@ enum Command {
     Protect(usize, Protect),
     Refuse(u32),
     Image,
+    Header(u32, u32),
     Quit,
 }
 
@@ -109,10 +113,9 @@ impl Command {
             ("protect", Some(address), Some("read")) => {
                 Command::Protect(hex(address)?, Protect::Read)
             }
-            ("refuse", Some(rights), None) => {
-                Command::Refuse(u32::from_str_radix(rights, 16).ok()?)
-            }
+            ("refuse", Some(rights), None) => Command::Refuse(hex32(rights)?),
             ("image", None, None) => Command::Image,
+            ("header", Some(stamp), Some(size)) => Command::Header(hex32(stamp)?, hex32(size)?),
             ("quit", None, None) => Command::Quit,
             _ => return None,
         };
@@ -123,6 +126,11 @@ impl Command {
 /// A hexadecimal number without a prefix.
 fn hex(word: &str) -> Option<usize> {
     usize::from_str_radix(word, 16).ok()
+}
+
+/// The same, for a number of 32 bits.
+fn hex32(word: &str) -> Option<u32> {
+    u32::from_str_radix(word, 16).ok()
 }
 
 /// Bytes written as two hexadecimal digits each.
@@ -161,6 +169,7 @@ impl Blocks {
             Command::Protect(address, protect) => self.protect(*address, *protect),
             Command::Refuse(rights) => os::refuse(*rights).map(|()| Answer::Done),
             Command::Image => Ok(Answer::Address(os::image())),
+            Command::Header(stamp, size) => os::header(*stamp, *size).map(|()| Answer::Done),
             Command::Quit => Ok(Answer::Done),
         }
     }
@@ -315,6 +324,40 @@ mod os {
         unsafe { GetModuleHandleW(null()) as usize }
     }
 
+    /// Writes the time stamp and the size of image into the header of this program's own image.
+    /// Nothing in this program reads them again, and its file stays as it is.
+    pub fn header(stamp: u32, size: u32) -> Result<(), &'static str> {
+        /// The header lies in the first page of an image.
+        const FIRST_PAGE: usize = 0x1000;
+        let image = image() as *mut u8;
+        // SAFETY: every image starts with a page that can be read, and the number at 0x3C says
+        // where in it the header proper starts.
+        let start = unsafe { image.add(0x3C).cast::<u32>().read_unaligned() } as usize;
+        if start >= FIRST_PAGE - 0x54 {
+            return Err("windows");
+        }
+        let mut before = 0;
+        // SAFETY: the range is the first page of this program's own image, and `before` is a
+        // place for the old setting. No Rust value refers to that page.
+        let opened =
+            unsafe { VirtualProtect(image.cast(), FIRST_PAGE, PAGE_READWRITE, &mut before) };
+        if opened == 0 {
+            return Err("windows");
+        }
+        // SAFETY: both places lie in that page, which can be written now.
+        unsafe {
+            image.add(start + 0x08).cast::<u32>().write_unaligned(stamp);
+            image.add(start + 0x50).cast::<u32>().write_unaligned(size);
+        }
+        let mut writable = 0;
+        // SAFETY: the same range, and it gets back what it had.
+        let closed = unsafe { VirtualProtect(image.cast(), FIRST_PAGE, before, &mut writable) };
+        if closed == 0 {
+            return Err("windows");
+        }
+        Ok(())
+    }
+
     /// Adds to this program's own access list: nobody is given these rights on it from now
     /// on. A handle that is already open keeps what it has, and Windows still lets in a
     /// program that has the right to debug programs switched on.
@@ -443,6 +486,10 @@ mod tests {
         );
         assert_eq!(Command::parse("refuse 400"), Some(Command::Refuse(0x400)));
         assert_eq!(Command::parse("image"), Some(Command::Image));
+        assert_eq!(
+            Command::parse("header 6b28bc6d 28cc000"),
+            Some(Command::Header(0x6b28_bc6d, 0x28c_c000))
+        );
         assert_eq!(Command::parse("quit"), Some(Command::Quit));
     }
 
@@ -467,6 +514,10 @@ mod tests {
             "refuse",
             "refuse 100000000",
             "image 1",
+            "header",
+            "header 1",
+            "header 1 100000000",
+            "header 1 2 3",
             "quit now",
             " quit",
             "free 1f000",

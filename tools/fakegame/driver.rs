@@ -138,6 +138,11 @@ impl StandIn {
         self.address("image")
     }
 
+    /// Makes the header of that image, in memory, say this time stamp and this size of image.
+    pub fn header(&mut self, stamp: u32, size: u32) {
+        self.done(&format!("header {stamp:x} {size:x}"));
+    }
+
     /// Sends one line and gives back the answer, without looking at it.
     pub fn ask(&mut self, line: &str) -> String {
         let stdin = self.stdin.as_mut().expect("the stand-in's input is open");
