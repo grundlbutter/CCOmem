@@ -45,6 +45,36 @@ fn at_most_one_batch_a_minute_goes() {
     assert!(!pc.folder.join("link.lock").exists());
 }
 
+/// Only a batch that the site took counts, and only for the characters in it.
+#[test]
+fn the_time_is_kept_for_each_character() {
+    let pc = Pc::new();
+    let bravo = character(BRAVO, "Bravo", 1);
+    pc.has.borrow_mut().book.characters.push(bravo);
+    pc.change(|link| link.choose(BRAVO, true));
+    let times = |pc: &Pc| pc.home().last(&pc.link().key_id).unwrap().sent_at;
+    let refusal = json!({"ok": false, "error": "bad-request", "field": "bag"});
+    pc.instead(400, refusal);
+    assert!(pc.run(30));
+    assert!(times(&pc).is_empty());
+    pc.set_silver(6);
+    assert!(pc.run(90));
+    assert_eq!(times(&pc), [(ALPHA, NOW + 60)].into());
+    pc.at(130, |pc| {
+        pc.has.borrow_mut().book.characters[1] = character(BRAVO, "Bravo", 2);
+        pc.has.borrow_mut().book.rev += 1;
+    });
+    assert!(pc.run(200));
+    // The batch of the new start at 120 had nobody in it.
+    assert_eq!(pc.times(), [0, 60, 120, 180]);
+    assert_eq!(times(&pc), [(ALPHA, NOW + 60), (BRAVO, NOW + 180)].into());
+    // What the site keeps away is not there any more.
+    pc.door().standing["skip"] = json!([ALPHA]);
+    pc.set_silver(7);
+    assert!(pc.run(300));
+    assert_eq!(times(&pc), [(BRAVO, NOW + 180)].into());
+}
+
 #[test]
 fn a_start_sends_once_even_without_news() {
     let pc = Pc::new();

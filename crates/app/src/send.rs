@@ -418,8 +418,11 @@ impl<'a> Sender<'a> {
         self.wait(last, 0);
         last.result = String::from("accepted");
         merge(&mut last.accepted, &batch.sections);
+        let sent = batch.sections.keys().map(|&uid| (uid, last.time));
+        last.sent_at.extend(sent);
         for uid in &standing.skip {
             last.accepted.remove(uid);
+            last.sent_at.remove(uid);
         }
         let key_id = self.signed.key_id().to_owned();
         let fresh = match self.home.link() {

@@ -12,7 +12,7 @@ use crate::kept::Last;
 use crate::listener::{Answer, Limits, Listener};
 use crate::outside::{forget_typed, Heard, Outside, PcKey};
 use crate::proto::{self, Refusal, Standing};
-use crate::send::End;
+use crate::send::{seconds, End};
 use crate::state::{Home, Link, StateError, KEY_NAME_START};
 use crate::web::WebError;
 use ccomem_win_user::{sha256, Error};
@@ -359,6 +359,9 @@ impl Attempt<'_> {
             allowed: Vec::new(),
             refused: Vec::new(),
             sightings: gate::shares(self.home, self.site),
+            linked_at: Some(seconds(self.outside)),
+            // Each link starts with the question for every character.
+            send_new: false,
             other: Default::default(),
         };
         if let Err(error) = self.home.save_link(&link) {

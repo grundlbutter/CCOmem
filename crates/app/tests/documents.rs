@@ -145,6 +145,8 @@ fn the_example_batch_is_one_it_sends() {
         allowed: characters.iter().map(|one| one.uid).collect(),
         refused: vec![],
         sightings: false,
+        linked_at: None,
+        send_new: false,
         other: Default::default(),
     };
     let book = Book {
