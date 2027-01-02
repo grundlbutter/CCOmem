@@ -115,7 +115,9 @@
 pub mod choices;
 mod dialog;
 mod layout;
+mod main_window;
 pub mod message;
+pub mod pages;
 mod window;
 
 use std::fmt;
@@ -125,7 +127,12 @@ use ccomem_notice::{Answer, Notice, NoticeUi};
 use crate::layout::{answer, layout, Layout, Pressed};
 
 pub use crate::choices::{show_choices, Choices, ChoicesWords, Start};
+pub use crate::main_window::{bring_to_front, run_pages, Front, Wake};
 pub use crate::message::{show_message, DefaultButton, Message, MessageAnswer};
+pub use crate::pages::{
+    Button, ButtonKind, Event, Field, FieldKind, IconState, Id, ListRow, LogRow, Look, Mark,
+    MenuRow, Page, Pages, Part, Sign, Ui,
+};
 pub use crate::window::can_show_window;
 
 /// Why the window was not shown. None of these is an answer: nobody was asked.
@@ -144,6 +151,8 @@ pub enum UiError {
         /// The result code that Windows gave.
         code: u32,
     },
+    /// This build has no such window yet. Package A takes this away with [`run_pages`].
+    NotThereYet,
 }
 
 impl fmt::Display for UiError {
@@ -159,6 +168,7 @@ impl fmt::Display for UiError {
             UiError::Windows { code } => {
                 write!(f, "Windows could not show the window (code 0x{code:08X})")
             }
+            UiError::NotThereYet => f.write_str("this program has no such window yet"),
         }
     }
 }
