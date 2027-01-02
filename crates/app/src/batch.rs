@@ -414,6 +414,8 @@ mod tests {
             allowed: allowed.to_vec(),
             refused: vec![],
             sightings: false,
+            linked_at: None,
+            send_new: false,
             other: Map::new(),
         }
     }

@@ -54,7 +54,8 @@ pub const HOW_TO_START: &str = "How should CCOmem start?";
 /// choose about the start then.
 pub const INSTALL_QUESTION: &str = "Install CCOmem on this PC?";
 
-/// The first choice of start. It is the one that is chosen at first.
+/// The first choice of start. It is the one that is chosen at first for a person who chose
+/// none before.
 pub const START_WITH_WINDOWS: &str = "Start with Windows";
 
 /// The second choice of start.
@@ -66,8 +67,15 @@ pub const NO_SERVICE_NOTE: &str =
     "The reader is not installed as a service, so Windows asks for permission each time the \
      reader is started.";
 
-/// The box about Home Assistant. It is not ticked at first.
-pub const HOME_ASSISTANT_BOX: &str = "Set up Home Assistant afterwards";
+/// What the two choices of start mean. It stands below them.
+pub const WHAT_THE_CHOICES_MEAN: &str =
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
+     while you have opened it from the Start menu.";
+
+/// Stands below that, and alone where there is nothing to choose.
+pub const AT_YOUR_OWN_RISK: &str =
+    "CCOmem is not made by the makers of the game, and the rules of the game may not allow tools \
+     like it. You use it at your own risk.";
 
 /// The button that goes on with the install.
 pub const INSTALL_BUTTON: &str = "Install";
@@ -666,7 +674,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 66] = [
+    const OF_THE_WINDOWS: [(&str, &str); 67] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -681,7 +689,16 @@ mod tests {
             "The reader is not installed as a service, so Windows asks for permission each \
              time the reader is started.",
         ),
-        (HOME_ASSISTANT_BOX, "Set up Home Assistant afterwards"),
+        (
+            WHAT_THE_CHOICES_MEAN,
+            "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends \
+             only while you have opened it from the Start menu.",
+        ),
+        (
+            AT_YOUR_OWN_RISK,
+            "CCOmem is not made by the makers of the game, and the rules of the game may not \
+             allow tools like it. You use it at your own risk.",
+        ),
         (INSTALL_BUTTON, "Install"),
         (CANCEL_BUTTON, "Cancel"),
         (

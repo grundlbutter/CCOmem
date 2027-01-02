@@ -25,6 +25,9 @@ const LOG_MOST: u64 = 1024 * 1024;
 /// For each character and section, the hash of the section's text.
 pub type Hashes = BTreeMap<u64, BTreeMap<String, String>>;
 
+/// For each character, a moment in Unix seconds.
+pub type Times = BTreeMap<u64, u64>;
+
 /// What is kept about the batches of one key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Last {
@@ -40,6 +43,9 @@ pub struct Last {
     /// The sections of batches that the door could not take. They are not
     /// sent again as they are.
     pub refused: Hashes,
+    /// For each character, when it was last in a batch that the door took, in
+    /// Unix seconds. It is only shown to the person.
+    pub sent_at: Times,
     /// Characters that the door said to skip and that are not in `link.json`
     /// yet, because that file could not be written.
     pub skip: Vec<u64>,
@@ -69,6 +75,8 @@ impl Last {
             wait: number("wait")?,
             accepted: hashes(keys.get("accepted")?)?,
             refused,
+            // Version 0.1 did not write them, and nothing is decided by them.
+            sent_at: keys.get("sent_at").and_then(times).unwrap_or_default(),
             skip: keys.get("skip").map_or(Some(Vec::new()), |ids| {
                 let ids = ids.as_array()?.iter();
                 ids.map(|id| proto::whole(id).ok()).collect()
@@ -101,6 +109,9 @@ impl Last {
         keys.insert(String::from("wait"), json!(self.wait));
         keys.insert(String::from("accepted"), hashes(&self.accepted));
         keys.insert(String::from("refused"), hashes(&self.refused));
+        let times = self.sent_at.iter();
+        let times = times.map(|(uid, time)| (uid.to_string(), json!(time)));
+        keys.insert(String::from("sent_at"), Value::Object(times.collect()));
         keys.insert(String::from("skip"), json!(self.skip));
         keys.insert(String::from("interval"), json!(self.interval));
         keys.insert(String::from("program_min"), json!(self.program_min));
@@ -116,6 +127,11 @@ fn hashes(value: &Value) -> Option<Hashes> {
         of.as_object()?.iter().map(pair).collect()
     };
     let pair = |(uid, of): (&String, &Value)| Some((uid.parse().ok()?, of_one(of)?));
+    value.as_object()?.iter().map(pair).collect()
+}
+
+fn times(value: &Value) -> Option<Times> {
+    let pair = |(uid, time): (&String, &Value)| Some((uid.parse().ok()?, proto::whole(time).ok()?));
     value.as_object()?.iter().map(pair).collect()
 }
 
@@ -261,6 +277,7 @@ mod tests {
             wait: 60,
             accepted: some_hashes(1),
             refused: some_hashes(2),
+            sent_at: Times::from([(1, 5)]),
             skip: vec![3],
             interval: 60,
             program_min: String::from("0.1"),
@@ -296,6 +313,34 @@ mod tests {
         fs::write(&file, "{").unwrap();
         home.remove_sent().unwrap();
         assert!(!file.exists());
+    }
+
+    /// The file of version 0.1 has no times, and one that cannot be read stops
+    /// no sending.
+    #[test]
+    fn a_file_without_times_is_read() {
+        let (_folder, home) = Folder::new();
+        let last = Last {
+            key_id: String::from("one"),
+            accepted: some_hashes(1),
+            sent_at: Times::from([(1, 5)]),
+            ..Last::default()
+        };
+        let none = Last {
+            sent_at: Times::new(),
+            ..last.clone()
+        };
+        let mut keys = last.write();
+        home.write(LAST, &keys).unwrap();
+        assert_eq!(home.last("one"), Ok(last));
+        for odd in [json!([1]), json!({"1": "x"}), json!({"x": 1}), json!(null)] {
+            keys.insert(String::from("sent_at"), odd);
+            home.write(LAST, &keys).unwrap();
+            assert_eq!(home.last("one"), Ok(none.clone()));
+        }
+        keys.remove("sent_at").unwrap();
+        home.write(LAST, &keys).unwrap();
+        assert_eq!(home.last("one"), Ok(none));
     }
 
     #[test]

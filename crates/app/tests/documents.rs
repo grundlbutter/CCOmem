@@ -145,6 +145,8 @@ fn the_example_batch_is_one_it_sends() {
         allowed: characters.iter().map(|one| one.uid).collect(),
         refused: vec![],
         sightings: false,
+        linked_at: None,
+        send_new: false,
         other: Default::default(),
     };
     let book = Book {
@@ -206,7 +208,7 @@ fn the_example_message_is_one_it_sends() {
     // The book of the example batch, with its Alpha in the game.
     let book = json!({"online": [1_000_001], "characters": example()["characters"]});
     let (_, example) = message_for_home_assistant();
-    let sent = ccomem_ha::build(&book, "0.1.0", 1_900_000_060, true);
+    let sent = ccomem_ha::build(&book, ccomem_app::version(), 1_900_000_060, true);
     assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), example);
 }
 

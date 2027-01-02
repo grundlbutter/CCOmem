@@ -29,6 +29,12 @@ use serde_json::{json, Value};
 /// A made-up time at which the person answers. Windows' question takes a minute.
 const NOW: u64 = 1_767_225_600;
 
+/// What stands below the two choices of start.
+const EXPLAINS: &str =
+    "Start with Windows: CCOmem is there whenever you play. Start when I ask: it sends only \
+     while you have opened it from the Start menu.\n\nCCOmem is not made by the makers of the \
+     game, and the rules of the game may not allow tools like it. You use it at your own risk.";
+
 const SIGN_IN_COMMAND: &str = r#""X:\Program Files\CCOmem\ccomemw.exe" run"#;
 
 /// A window that only tells something, or asks: all of it but the title, which is always
@@ -47,7 +53,8 @@ struct Shown {
 #[derive(Debug, Clone, PartialEq)]
 enum Call {
     Notice(Notice, bool, bool),
-    Choices(bool),
+    /// With a service, and the way to start that was chosen at first.
+    Choices(bool, Start),
     Message(Shown),
     AtWork(String),
     WorkIsDone,
@@ -93,7 +100,6 @@ fn pc() -> Pc {
         }),
         choices: Ok(Some(Choices {
             start: Start::Windows,
-            home_assistant: false,
         })),
         message: Ok(MessageAnswer {
             yes: true,
@@ -143,10 +149,14 @@ impl Windows for FakeWindows {
         words: &ChoicesWords<'_>,
         with_service: bool,
     ) -> Result<Option<Choices>, UiError> {
-        let (main, text) = if with_service {
-            (say::HOW_TO_START, "")
+        let (main, text, explains) = if with_service {
+            (say::HOW_TO_START, "", EXPLAINS)
         } else {
-            (say::INSTALL_QUESTION, say::NO_SERVICE_NOTE)
+            (
+                say::INSTALL_QUESTION,
+                say::NO_SERVICE_NOTE,
+                say::AT_YOUR_OWN_RISK,
+            )
         };
         let expected = ChoicesWords {
             title: "CCOmem setup",
@@ -154,14 +164,16 @@ impl Windows for FakeWindows {
             text,
             start_with_windows: "Start with Windows",
             start_when_asked: "Start when I ask",
-            home_assistant: "Set up Home Assistant afterwards",
+            chosen: words.chosen,
+            explains,
             foot: "Next, Windows asks for permission to install. Nothing on this PC has changed \
                    yet.",
             install: "Install",
             cancel: "Cancel",
         };
         assert_eq!(*words, expected);
-        self.calls.borrow_mut().push(Call::Choices(with_service));
+        let call = Call::Choices(with_service, words.chosen);
+        self.calls.borrow_mut().push(call);
         self.choices
     }
 
@@ -474,7 +486,7 @@ fn an_install_that_starts_with_windows() {
         calls,
         [
             first_notice(SITE),
-            Call::Choices(true),
+            Call::Choices(true, Start::Windows),
             at_work(),
             stop(),
             ask("elevated install service=auto"),
@@ -502,10 +514,7 @@ fn an_install_that_starts_when_asked() {
         (false, Start::Windows, "service=none"),
     ] {
         let mut pc = Pc {
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start })),
             ..pc()
         };
 
@@ -516,7 +525,7 @@ fn an_install_that_starts_when_asked() {
             calls,
             [
                 first_notice(SITE),
-                Call::Choices(with_service),
+                Call::Choices(with_service, Start::Windows),
                 at_work(),
                 stop(),
                 ask(&format!("elevated install {service}")),
@@ -554,10 +563,7 @@ fn the_last_window_starts_one_or_none() {
             (Err(UiError::NoTaskDialog), false),
         ] {
             let mut pc = Pc {
-                choices: Ok(Some(Choices {
-                    start,
-                    home_assistant: false,
-                })),
+                choices: Ok(Some(Choices { start })),
                 message,
                 app_runs,
                 ..pc()
@@ -573,6 +579,34 @@ fn the_last_window_starts_one_or_none() {
             };
             assert_eq!(calls[9], installed(&[say::SENT_WHILE_LINKED]));
             assert_eq!(calls[10..], expected, "{start:?} {app_runs} {opens}");
+        }
+    }
+}
+
+/// The way to start that was chosen before is chosen at first. Setup with administrator rights
+/// does not go by what is kept in the person's own folder.
+#[test]
+fn the_way_chosen_before_comes_first() {
+    for (kept, elevated, first) in [
+        (None, false, Start::Windows),
+        (Some(json!("windows")), false, Start::Windows),
+        (Some(json!("ask")), false, Start::Ask),
+        (Some(json!("something else")), false, Start::Windows),
+        (Some(json!(7)), false, Start::Windows),
+        (Some(json!("ask")), true, Start::Windows),
+    ] {
+        let mut pc = Pc { elevated, ..pc() };
+        pc.store
+            .set("start", kept.clone())
+            .expect("the store works");
+
+        let (status, calls) = pc.install();
+
+        assert_eq!(status, Status::Done);
+        assert_eq!(calls[1], Call::Choices(true, first), "{kept:?}");
+        // What counts is what the page gives back, and not what was chosen at first.
+        if !elevated {
+            assert!(calls.contains(&kept_start("windows")), "{calls:?}");
         }
     }
 }
@@ -708,7 +742,7 @@ fn a_cancel_at_the_choices_ends_it() {
         let press = "To install CCOmem, start setup again and click Install.";
         let expected = vec![
             first_notice(SITE),
-            Call::Choices(with_service),
+            Call::Choices(with_service, Start::Windows),
             told("Nothing was installed.", press),
         ];
         assert_eq!(
@@ -966,10 +1000,7 @@ fn with_the_rights_no_program_is_started() {
         let mut pc = Pc {
             elevated: true,
             app_runs: true,
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start })),
             ..pc()
         };
 
@@ -1068,10 +1099,7 @@ fn what_could_not_be_kept_is_said() {
         (Start::Ask, say::SIGN_IN_NOT_REMOVED),
     ] {
         let mut no_entry = Pc {
-            choices: Ok(Some(Choices {
-                start,
-                home_assistant: false,
-            })),
+            choices: Ok(Some(Choices { start })),
             sign_in_fails: true,
             ..pc()
         };

@@ -266,11 +266,21 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         site: Some(site),
     };
 
-    // The choices.
-    let chosen = match ports
-        .windows
-        .choices(&choices_words(with_service), with_service)
-    {
+    // The choices. The way to start that was chosen before is chosen at first. With
+    // administrator rights nobody keeps the answer in the person's own folder, so none is asked
+    // from there either, and the usual way is the first.
+    let before = if ports.rights.is_elevated() {
+        Start::Windows
+    } else {
+        start_before(ports.store)
+    };
+    let explains = if with_service {
+        [say::WHAT_THE_CHOICES_MEAN, say::AT_YOUR_OWN_RISK].join("\n\n")
+    } else {
+        say::AT_YOUR_OWN_RISK.to_string()
+    };
+    let words = choices_words(with_service, before, &explains);
+    let chosen = match ports.windows.choices(&words, with_service) {
         Ok(Some(chosen)) => chosen,
         Ok(None) => {
             ports.tell(say::NOTHING_INSTALLED, say::TO_INSTALL_PRESS);
@@ -419,8 +429,18 @@ fn nothing_came_of_it(
     status
 }
 
+/// The way to start that the person chose before, as their settings keep it. Who chose none
+/// gets the usual one.
+fn start_before(store: &dyn Store) -> Start {
+    if store.get(START_KEY) == Some(Choice::StartWhenAsked.start().into()) {
+        Start::Ask
+    } else {
+        Start::Windows
+    }
+}
+
 /// The words of the page with the choices.
-fn choices_words(with_service: bool) -> ChoicesWords<'static> {
+fn choices_words(with_service: bool, chosen: Start, explains: &str) -> ChoicesWords<'_> {
     let (main, text) = if with_service {
         (say::HOW_TO_START, "")
     } else {
@@ -432,7 +452,8 @@ fn choices_words(with_service: bool) -> ChoicesWords<'static> {
         text,
         start_with_windows: say::START_WITH_WINDOWS,
         start_when_asked: say::START_WHEN_ASKED,
-        home_assistant: say::HOME_ASSISTANT_BOX,
+        chosen,
+        explains,
         foot: say::BEFORE_WINDOWS_ASKS,
         install: say::INSTALL_BUTTON,
         cancel: say::CANCEL_BUTTON,

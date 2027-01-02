@@ -374,6 +374,9 @@ fn a_pc_is_linked_and_unlinked() {
         (kept.account.as_str(), kept.site_name.as_str()),
         ("alpha", "Example")
     );
+    // The moment is kept, and each character is asked about.
+    assert_eq!(kept.linked_at.map(|time| time >= NOW), Some(true));
+    assert!(!kept.send_new);
     // The door's answer named a character to skip, but was sent none.
     assert_eq!(kept.resend, "r-1");
     assert_eq!(kept.skip, [0u64; 0]);

@@ -49,7 +49,6 @@ impl Windows for &Outside {
     fn choices(&mut self, _: &ChoicesWords<'_>, _: bool) -> Result<Option<Choices>, UiError> {
         Ok(Some(Choices {
             start: Start::Windows,
-            home_assistant: false,
         }))
     }
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError> {
