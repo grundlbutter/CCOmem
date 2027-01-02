@@ -31,7 +31,8 @@ There is no e-mail address for reports. Leave out keys, account names and charac
 | A site cannot have the reader delete a character that it was not sent. | "Skip" counts only for characters of the batch that the site is answering. A character that you refused, or were not asked about, is never in a batch. |
 | Batches go to one place. | The upload address is on the site's host or a name under it, is shown before linking, and is kept with the link. |
 | Setup is not led astray. | The part with administrator rights takes no path and no folder from an environment variable, starts no command shell, follows no link, and does not work in a temporary folder. A setup that was started with those rights writes nothing into a person's own folder, where a link could lead it elsewhere. |
-| Nobody can put files into the reader's data folder beforehand. | Setup makes that folder itself, closed to ordinary accounts from its first moment. It goes on with one that is there only when Windows lists CCOmem as installed. |
+| No ordinary program can use the search path that setup changes. | Setup adds only `%ProgramFiles%\CCOmem\`, at the end of the machine's path. Only administrators and the system can put a file there. The removal takes it out again. |
+| Nobody can put files into the reader's data folder beforehand. | Setup makes that folder itself, closed to ordinary accounts from its first moment. It goes on with one that is there only when Windows lists CCOmem as installed or has the reader's service already. Only an administrator can have made either. |
 | Nobody reads along in the reader's own files. | Each is made new, for administrators and the system only, whatever its folder allows. The reader never writes into a file that is there, and does not take one for its own that somebody else made, or a link. |
 
 **What linking needs, and what that stops.** The program makes a key, and you approve that key in your
@@ -89,9 +90,10 @@ put data in, until the member unlinks it.
 
 **What was never tried:**
 
-- a release build on a clean PC, or on anybody else's PC;
-- the part of setup with administrator rights, and the service, on a real PC;
-- the reader as a Windows service under LocalSystem, or started through Windows' question for permission;
+- an install on a PC that somebody uses. At every change a machine that is thrown away afterwards installs,
+  repairs and removes CCOmem for real (`BUILDING.md`, section 4.2), with a stand-in for the game;
+- the reader with the real game;
+- the reader started through Windows' question for permission;
 - linking with a browser that is not built on Chromium;
 - a build with any toolchain but `stable-x86_64-pc-windows-gnu`.
 

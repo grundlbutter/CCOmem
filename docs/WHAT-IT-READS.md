@@ -8,9 +8,10 @@ Exactly what the reader touches on your PC, so that anybody can hold the code to
 of the game. The game's operators may not allow tools like it. Nothing in it hides from the game or from the
 game's own protection, and nothing ever will. You use it at your own risk.
 
-Version 0.1 is not released. The reader has been run against made-up game clients (stand-ins) that the tests
-start. It has never run as a Windows service on a real PC, and how long its search (section 4) takes in a
-real game client was never measured.
+Version 0.1 is not released. The reader has been run only against made-up game clients (stand-ins): by the
+tests, and as an installed Windows service on a machine of GitHub's that is thrown away afterwards
+([BUILDING.md](BUILDING.md), section 4.2). It has never read the real game, and how long its search takes
+there (section 4) was never measured.
 
 ## 1. Which programs
 

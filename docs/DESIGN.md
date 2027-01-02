@@ -60,7 +60,8 @@ where a service cannot read the game.
 `ccomem run` (in the console) and `ccomem start` (in the background) make sure the reader runs: they start a
 stopped service, and where there is no service they have Windows ask. The program that Windows starts at
 sign-in never causes a Windows prompt: it starts a stopped service, else it waits. `ccomem status`, `preview`
-and `characters` start a stopped service too, and never cause a prompt.
+and `characters` start a stopped service too, and never cause a prompt. Before this Windows user has agreed to
+the notice (section 6), none of them asks the reader.
 
 There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence. So does the
 first one when another program has taken the name of a pipe before it (`SECURITY.md`, section 3).
@@ -132,8 +133,9 @@ built on.
    rights to ask about it and to read its memory (0x0410; where Windows refuses that, 0x1010). Never another
    right, and the reader never switches a privilege on (a privilege: a special right, such as the one to
    debug other programs, that counts only after a program switched it on). A client that Windows does not
-   let it open with these rights is left alone and tried again after 30 s; the status counts it as "not
-   read: refused". At most 16 clients of one Windows user and session are open at a time.
+   let it open with these rights is left alone and tried again after 30 s; the status counts it as refused
+   (`refused` in `info`, "refused by Windows" in `ccomem status`). At most 16 clients of one Windows user and
+   session are open at a time.
 2. **Which build.** The numbers per game build are a table compiled into `core`. A build is known only if all
    of these match the table: the time stamp and the size of image in the header of the client's program
    image, and the first 8 bytes of the own character's record. Where the table also names the first 8 bytes
@@ -256,8 +258,9 @@ built on.
    says so here. (If they deleted it on the site, the site takes it again only after "Take again" there.) The
    reader looks at the game only while a program is connected, so its first answer may hold
    nobody. `ccomem characters`, and `ccomem link` at its end, then ask again every half second for at most 8
-   seconds. If still no character is there, they say why, as far as the reader knows it. `status`, `preview`
-   and the overview do not wait.
+   seconds. If still no character is there, they say why, as far as the reader knows it. `ccomem status` waits
+   in the same way until the reader has looked at every game client that it sees. `preview` and the overview
+   do not wait.
 5. **Sending.** `ccomem run` (or `ccomemw`, at sign-in) asks the reader for the book, and at most once a
    minute sends the sections that changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6).
    `ccomem preview` prints the exact bytes the next batch would be, and sends nothing: one function builds a
@@ -283,9 +286,13 @@ built on.
    `ccomemw.exe run` from its own folder. A second `run` for the same Windows user says that one is running
    already and ends. `ccomem stop` asks this user's running app to end and waits for it; the reader then
    ends by itself ("Start when I ask", and the prompt way) or stays ready and reads nothing ("Start with
-   Windows"). `ccomem link` and `ccomem unlink` end a running app first and say so.
+   Windows"). `ccomem link` and `ccomem unlink` end a running app first and say so. After a link the app is
+   started in the background when it ran there before, or when none ran and the person chose "Start with
+   Windows". Else `ccomem link` says how to start it.
 9. **Home Assistant needs no link.** With Home Assistant set up (section 7) and no link, `run` reads the book
-   and sends to Home Assistant only. With neither, `run` says what to do first and ends.
+   and sends to Home Assistant only. With neither, `run` says what to do first and ends. So when `ccomem ha
+   setup` has connected it and no app runs, the app is started in the background if the person chose "Start
+   with Windows". Else the command says how to start it.
 10. **Without a window.** `ccomemw.exe` takes the one word `run`. It shows no window, also not the notice:
     before this Windows user has agreed to the notice it ends at once. What it would say goes to `app.log`
     as event words and numbers.
@@ -304,6 +311,17 @@ built on.
     ccomem install | uninstall | raw on | raw off      only start the installed setup program, or say where
                                                        to get it (section 9)
     ccomem help | version  the list of commands | the version of the program
+
+`ccomem install` and `ccomem uninstall` start setup and end at once, for setup replaces or removes the
+program's own file, and the file of a program that runs is in use. `ccomem raw on` and `ccomem raw off` wait
+for setup and end with its number. Setup says in its own window how the switch ended.
+
+Setup adds the install folder to the machine's search path (section 9), so a console window that is opened
+from the Start menu after the install finds `ccomem` by its name. (A console inside a program that ran before
+the install, such as an editor, finds it only after that program was started again.) When Windows opened a
+console window for `ccomem` alone, as it does for setup's "Link this PC now", the window stays open at the end
+until the person presses Enter, for ten minutes at most: so its last words can be read. It does not wait when
+setup goes on with a window of its own, when the app was ended by another command, or after Ctrl+C.
 
 ## 5. The built-in site
 
@@ -410,8 +428,9 @@ Then the message and the key travel over that network without encryption. Every 
 `ccomem-setup.exe` does all of it: installing, repairing, removing, and switching raw access.
 `ccomem install`, `ccomem uninstall`, `ccomem raw on` and `ccomem raw off` only start the installed setup
 program, or say where to get it. No release exists yet, so there is no setup program to download yet
-(section 10). The steps with administrator rights were tested against a stand-in for Windows; nobody has run
-them on a real PC yet.
+(section 10). The steps with administrator rights are tested against a stand-in for Windows, and at every
+change for real, on a machine that is thrown away afterwards (`BUILDING.md`, section 4.2). There a script also
+goes through the windows. Nobody has done that on a PC that somebody uses yet.
 
 **Looking first.** Some words only print, and change nothing on the PC. `ccomem-setup.exe plan start=windows`,
 `plan start=ask` and `plan --no-service` print every step of an install with that choice, with the folders.
@@ -433,7 +452,9 @@ them on a real PC yet.
    a temporary folder. (An environment variable: a named setting that a program is handed when it starts. A
    command shell: a program that runs typed commands. A link: a folder entry that points to another place.)
    What it does:
-   - it stops the service, if one runs;
+   - it looks first whether it can go on, and changes nothing when it cannot: the program folder cannot be
+     trusted (see the next point), or another program of CCOmem still runs. Then it stops the service if that
+     runs. If the programs cannot be replaced after that, it starts the service again;
    - it makes `%ProgramFiles%\CCOmem\` (administrators and the system may change it; everybody may read and
      run), and refuses to go on if the folder exists and is a link, or is not owned by administrators, the
      system or Windows' own installer;
@@ -447,25 +468,40 @@ them on a real PC yet.
      and setup refuses to go on with one that holds anything: any account can move a folder to that
      place before the first install, and what lies in it, or still holds it open, would come with it;
    - it registers the service as chosen (section 2), and lets people who are signed in start it and ask
-     about it, and nothing more. For "Start with Windows" it starts the service. With `--no-service` it
-     removes one that is there;
+     about it, and nothing more. With `--no-service` it removes one that is there;
    - it writes the entry that Windows shows under installed programs, also when the service could not be
      registered, so that the next install knows its data folder. If the entry cannot be written, setup says
-     so, and the next install knows the folder by the service.
+     so, and the next install knows the folder by the service;
+   - for "Start with Windows" it starts the service and waits, 35 seconds at most, until Windows says that it
+     runs. If it does not, the rest stands, and the last window says so first;
+   - it adds the install folder at the end of the machine's search path, unless it is in it already. (The
+     search path: the folders in which Windows looks for a program that is named without its folder.) All
+     else in the path stays as it was. Only administrators and the system can put a file into that folder, so
+     no ordinary program can put one there to be found. If the path cannot be changed, the rest stands, and
+     the last window says so. Setup leaves it as it is, and says so without a number of Windows, where it
+     would become longer than 4,096 characters (Windows' command shell takes 8,191, and the person's own part
+     comes on top), and where something in the setting stands behind its end, which would be lost.
+   When more than one of the last three fails (the start of the service, the entry, the search path), the last
+   window tells only of the first in this order.
 3. Back without administrator rights, as the person, it keeps the answers (the notice's version, the site
    that the notice named, the choice about other players) and the way to start in the person's
    `settings.json`. For "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs and
    starts it; for "Start when I ask" it takes that entry away. It offers "Link this PC now", which starts
-   `ccomem link`. If "Set up Home Assistant afterwards" was ticked, `ccomem ha setup` starts after that, and
-   also after "Close": it needs no link.
+   `ccomem link` in a console window of its own. If "Set up Home Assistant afterwards" was ticked, `ccomem ha
+   setup` starts after that, and also after "Close": it needs no link. The last window also names the command
+   that shows how CCOmem stands. Where something of the install is missing, it names it with the program's
+   whole path, for the name alone may not be found. If setup ended a running app and does not start it
+   again, a window says so, and how to start it where CCOmem is installed or stands as it did before. Where
+   the install ended because a program of CCOmem still runs, the window says how to end that one.
 
-A setup program that was itself started with administrator rights installs in one go. It does not start the
-app or the link then, and says how the person does that. It also writes nothing into the person's own folder:
-any program of theirs can put a link there that leads somewhere else, and what is written through it would be
-written with these rights. So the answers of step 3 are not kept. The last window says that, and the app shows
-the notice again, with the question about other players, before it does anything for the first time. An answer
-from an earlier install still counts. The entry among the person's sign-in programs is set all the same: it
-is in the registry, and holds a fixed command. Until the person agreed, that program ends at once.
+A setup program that was itself started with administrator rights installs in one go. It does not end a
+running app before, and does not start the app or the link after: it says how the person does that. It also
+writes nothing into the person's own folder: any program of theirs can put a link there that leads somewhere
+else, and what is written through it would be written with these rights. So the answers of step 3 are not
+kept. The last window says that, and the app shows the notice again, with the question about other players,
+before it does anything for the first time. An answer from an earlier install still counts. The entry among
+the person's sign-in programs is set all the same: it is in the registry, and holds a fixed command. Until
+the person agreed, that program ends at once.
 
 **Removing.** `ccomem-setup.exe uninstall`, from the install folder. It asks one question, with a box that
 is not ticked: "Also unlink this PC and remove my own CCOmem files and key (this Windows account only)".
@@ -473,14 +509,16 @@ Then, in this order:
 
 1. as the person: it ends the running app, unlinks if the box was ticked, and takes the app out of this
    person's sign-in programs;
-2. after the Windows prompt: it stops and removes the service, the switch for raw access, the entry under
-   installed programs, `%ProgramData%\CCOmem\` with the books of all Windows users, and the install folder.
+2. after the Windows prompt: it stops and removes the service, the switch for raw access, its folder in the
+   machine's search path, the entry under installed programs, `%ProgramData%\CCOmem\` with the books of all
+   Windows users, and the install folder.
    Its own file, and any program that still runs, is marked to be removed at the next restart. If something
    could not be removed, the last window says what: a program that goes at the next restart, the reader's
-   service, an entry, something in the program folder, or `%ProgramData%\CCOmem\`. For that folder it says
-   that the characters of every Windows account may still be in it, and that only administrators and the
-   system can open the reader's files there. The entry and the service are gone then, so a later install
-   refuses to go on until an administrator has removed that folder;
+   service, an entry or the folder in the search path, something in the program folder, or
+   `%ProgramData%\CCOmem\`. For that last folder it says that the characters of every Windows account may
+   still be in it, and that only administrators and the system can open the reader's files there. The entry
+   and the service are gone then, so a later install refuses to go on until an administrator has removed that
+   folder;
 3. as the person again: it removes their folder `%LOCALAPPDATA%\CCOmem\`, only if the box was ticked and the
    unlinking worked.
 
@@ -489,18 +527,29 @@ other Windows users, whose folders it never opens; and everything that was sent.
 account on the site until they delete it there (My data, then Options).
 
 **What setup ends with**, for a program that starts it. 0: all was done. 1: cancelled. 2: words that it does
-not know. 3: a step that only setup itself starts. 4: no desktop to show a window on. 10: no program files in
-this build. 11: the program folder cannot be trusted. 12: a CCOmem program still runs. 13: a file was not
-written as it should be. 14: the data folder cannot be trusted. 15: the service could not be registered.
-16: it could not be stopped. 17: no entry under installed programs. 18: not everything could be removed.
-19: raw access could not be switched. 20: Windows could not start the step with administrator rights. 21 to
-51: only from the removal step with those rights, which says so what is left: 20, and 1 for a program that
-goes at the next restart, 2 for the data folder, 4 for the service, 8 for an entry or the switch for raw
-access, 16 for the program folder. A removal that a person goes through ends with 18 then.
+not know. 3: a step that only setup itself starts. 4: no desktop to show a window on. 5: the programs and the
+service are installed, but the service did not start. 6: the step with administrator rights began and did not
+come to its end. 7: all is installed, but the install folder is not in the search path. 10: no program files
+in this build. 11: the program folder cannot be trusted. 12: a CCOmem program still runs. 13: a file was not
+written as it should be. 14: the data folder cannot be trusted. 15: the service could not be registered. 16:
+it could not be stopped. 17: no entry under installed programs. 18: not everything could be removed. 19: raw
+access could not be switched. 20: Windows could not start the step with administrator rights. 21 to 51: only
+from the removal step with those rights, which says so what is left: 20, and 1 for a program that goes at the
+next restart, 2 for the data folder, 4 for the service, 8 for an entry, the switch for raw access or the
+folder in the search path, 16 for the program folder. A removal that a person goes through ends with 18 then.
+
+When a call of Windows failed while setup installed or switched raw access with administrator rights, that
+step ends with a longer number, and the window of setup shows Windows' number after its sentence. In
+hexadecimal the longer number is `2A`, four digits with Windows' number, and two digits with a number from the
+list above. When the reader itself ended instead of running as a service, the four digits are `F000` and the
+reader's own number (`LOCAL-API.md`, section 6): 1 is `F001`. The window then names that one: "The reader
+itself gave the number 4." A removal goes on after a failure and gives no number of Windows: it says only what
+is left.
 
 **Raw access.** `ccomem-setup.exe raw on` asks first, in an ordinary window and in plain words. After a yes
 comes the Windows prompt, and then raw access is switched on. `ccomem-setup.exe raw off` has no question of
-its own: only the Windows prompt. A running service is started again, so that the change counts at once.
+its own: only the Windows prompt. A running service is started again, so that the change counts at once. When
+that fails, raw access is switched off, and the service is started once more.
 
 Either way (service or prompt, section 2) the reader only ever runs with its high rights from
 `%ProgramFiles%\CCOmem\`, where an ordinary program cannot change it: there is no "run the reader from a

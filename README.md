@@ -56,9 +56,12 @@ also after you remove the program. When you link at a site, you trust its operat
 
 **Nothing is released.** There is no download, no signature and no audit of the code. All parts of version
 0.1 are written, and their tests pass against stand-ins for the game, for a site and for Home Assistant.
-What nobody has tried yet: installing it on a real PC, the reader as a Windows service, and linking with a
+What nobody has tried yet: installing it on a PC that somebody uses, reading the real game, and linking with a
 browser that is not built on Chromium. CCOmem reads one build of the game, 1108. A new build needs a new
 version of CCOmem: from a build it does not know, it reads none of your data and says so.
+
+A machine of GitHub's that is thrown away afterwards installs CCOmem for real at every change: the reader as a
+Windows service that reads a stand-in for the game, raw access, a repair and the removal.
 
 When the first release exists, it will be one download: the setup program, `ccomem-setup.exe`. A release
 page will give its hash: a fingerprint of the file's bytes, which you work out again from the file you got
@@ -82,6 +85,10 @@ nothing on the PC), then asks Windows for administrator rights, once. You choose
 
 ## 6. The commands
 
+Open a new console window, such as Command Prompt or Windows PowerShell, and type them. Setup adds CCOmem's
+folder to Windows' search path, so a console window that you open from the Start menu after the install finds
+`ccomem`. If one does not, sign out of Windows and in again.
+
 | Command | What it does |
 |---|---|
 | `ccomem` | says where things stand and what to do next |
@@ -90,11 +97,11 @@ nothing on the PC), then asks Windows for administrator rights, once. You choose
 | `ccomem characters` | which characters are sent |
 | `ccomem run` | reads and sends until it is closed |
 | `ccomem start`, `ccomem stop` | does the same in the background; asks the running app to end |
-| `ccomem status` | one screen of facts |
+| `ccomem status` | one screen of facts; it waits a few seconds for the reader's first look at the game |
 | `ccomem preview` | prints the next batch (one upload), exactly, without sending it |
 | `ccomem sent`, `ccomem sent <number>` | lists the last ten batches that were sent; prints one of them (unlinking removes them) |
 | `ccomem ha setup`, `ccomem ha test`, `ccomem ha off` | connects your Home Assistant; tests it; switches it off |
-| `ccomem install`, `ccomem uninstall`, `ccomem raw on`, `ccomem raw off` | only start the installed setup program, or say where to get it |
+| `ccomem install`, `ccomem uninstall`, `ccomem raw on`, `ccomem raw off` | only start the installed setup program, which opens a window of its own, or say where to get it |
 | `ccomem help`, `ccomem version` | prints the list of commands; prints the version |
 
 Raw access is off unless an administrator switches it on. It lets other programs that you run on this PC read

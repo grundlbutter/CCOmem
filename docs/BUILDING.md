@@ -86,9 +86,9 @@ once more the way a release is built, so the first run takes some minutes longer
 What no test can prove: that the places in the game's memory, which are compiled in for each game build, are
 right. No test starts the game.
 
-The repository's CI file, `.github/workflows/ci.yml`, runs the same three checks with the same toolchain, and
-then builds what a release holds (section 4). (CI: checks that the service which hosts a repository runs by
-itself when the code changes.)
+The repository's CI file, `.github/workflows/ci.yml`, runs the same three checks with the same toolchain. A
+second job beside them builds what a release holds and installs it on a machine that is thrown away afterwards
+(section 4.2). (CI: checks that the service which hosts a repository runs by itself when the code changes.)
 
 ## 3. What the tests do not need
 
@@ -144,8 +144,8 @@ builds one that carries nothing, and such a setup program cannot install. To bui
 programs in it, use the script.
 
 Started without a word, `ccomem-setup.exe` opens its window and installs, after your yes and Windows'
-question for permission. Nobody has tried that part on a real PC yet: installing, and the reader as a
-Windows service.
+question for permission. What it does with administrator rights is tried at every change on a machine that is
+thrown away afterwards (section 4.2). Nobody has gone through its windows on a PC that somebody uses yet.
 
 ### 4.1 Everything that a release holds, with one command
 
@@ -190,6 +190,15 @@ run for one day, and there anybody who is signed in to GitHub may be able to fet
 of section 2 for every change. GitHub's machines run them with administrator rights, and some tests check less
 there: what they want to see happens only without such rights. So a good run on GitHub does not replace one on
 your own PC.
+
+Its second job builds what a release holds and installs it for real, with `tools\try-setup\try-setup.ps1`. An
+ordinary Windows account of that machine then plays the stand-in game, and the installed reader reads it as a
+Windows service. The job also switches raw access, installs again in the other ways, and removes everything.
+Then it installs, repairs and removes CCOmem once more as a person does, through setup's windows and with the
+commands `ccomem install` and `ccomem uninstall`. What it saw stands in the notes of the run. The script makes
+Windows accounts and leaves them there, so it refuses to start anywhere but on a machine of GitHub's that is
+thrown away afterwards. Two things it cannot try: Windows' question for permission, which those machines do
+not ask, and the real game.
 
 ### 4.3 Development builds, and what a hash says
 
