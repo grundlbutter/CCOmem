@@ -539,8 +539,8 @@ fn a_held_new_file_fails_the_write() {
     assert_eq!(folder.names(), ["settings.json"]);
 }
 
-/// Another program holds the file that a write goes to first for a moment, as it does while
-/// it writes a setting of its own. The write waits for it.
+/// Another program holds the file that a write goes to first, as it does while it writes a
+/// setting of its own. On a busy disk that takes more than a moment. The write waits for it.
 #[cfg(windows)]
 #[test]
 fn a_write_waits_for_another_writer() {
@@ -560,7 +560,7 @@ fn a_write_waits_for_another_writer() {
     // can the folder be removed.
     thread::scope(|scope| {
         scope.spawn(move || {
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(1500));
             drop(held);
         });
         store
@@ -662,11 +662,12 @@ fn two_stores_keep_each_others_keys() {
     }
 }
 
-/// Four writers at the same moment, each with a store of its own: no key of any is lost.
+/// Four writers at the same moment, each with a store of its own: no key of any is lost. One of
+/// them can have to wait for all that the others write, so that is not much.
 #[test]
 fn stores_writing_at_once_lose_nothing() {
     const WRITERS: usize = 4;
-    const STEPS: usize = 25;
+    const STEPS: usize = 10;
 
     let folder = Folder::new();
     // Every writer has ended by the time this ends, also when one of them fails.

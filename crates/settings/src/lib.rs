@@ -24,7 +24,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ccomem_ports::{Store, StoreError};
 use serde_json::{Map, Value};
@@ -33,9 +33,10 @@ use serde_json::{Map, Value};
 /// change that would make a larger file is refused.
 pub const LARGEST_FILE: u64 = 1024 * 1024;
 
-/// How often a change tries to take its turn while another program is writing, and how long
-/// it waits between two tries. Together they are one second.
-const TRIES: u32 = 100;
+/// How long a change waits for its turn while other programs write, and how long it waits
+/// between two tries. Nobody gives out the turns in order, and on a busy disk one write can
+/// take a good part of a second.
+const PATIENCE: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_millis(10);
 
 /// Why a settings file could not be opened. It says only that much: it never holds anything
@@ -97,7 +98,7 @@ impl FileStore {
 
     /// Opens the file that a change is written to first, empty. While it is open no other
     /// program can write to it, so the program that has it open has the turn to change the
-    /// settings. Another program's turn is waited for, up to a second.
+    /// settings. Another program's turn is waited for, for as long as [`PATIENCE`] says.
     fn take_turn(&self) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -111,11 +112,10 @@ impl FileStore {
             options.share_mode(SHARE_READ | SHARE_DELETE);
         }
 
-        let mut tries = 1;
+        let began = Instant::now();
         loop {
             match options.open(&self.new_path) {
-                Err(error) if another_has_the_turn(&error) && tries < TRIES => {
-                    tries += 1;
+                Err(error) if another_has_the_turn(&error) && began.elapsed() < PATIENCE => {
                     thread::sleep(WAIT);
                 }
                 opened => return opened,
