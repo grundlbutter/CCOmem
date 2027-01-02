@@ -429,6 +429,7 @@ impl Attempt<'_> {
             linked_at: Some(seconds(self.outside)),
             // Each link starts with the question for every character.
             send_new: false,
+            met: Vec::new(),
             other: Default::default(),
         };
         if let Err(error) = self.home.save_link(&link) {

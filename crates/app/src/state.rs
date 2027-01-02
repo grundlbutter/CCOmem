@@ -75,6 +75,10 @@ pub const KEY_NAME_START: &str = "ccomem-device-";
 /// The most ids of skipped characters that are kept.
 const SKIP_KEPT: usize = 1000;
 
+/// How many characters a link remembers having met. With more than that on one
+/// PC, each new one waits for its own answer.
+const MET_KEPT: usize = 1000;
+
 /// The most bytes that one of the two files may have.
 const FILE_MOST: u64 = 1024 * 1024;
 
@@ -211,6 +215,9 @@ pub struct Link {
     /// Whether a character that is seen for the first time may be sent without
     /// a question. Off in a new link, and where the file does not say.
     pub send_new: bool,
+    /// The characters that were met with this link, whatever was answered for
+    /// them. Only one that is not here can be new: see [`Link::meet`].
+    pub met: Vec<u64>,
     /// Keys of the file that this version does not know.
     pub other: Keys,
 }
@@ -267,12 +274,13 @@ impl Link {
             allowed: ids(take("allowed")?)?,
             refused: ids(take("refused")?)?,
             sightings: take("sightings")?.as_bool()?,
-            // Version 0.1 wrote neither of these two.
+            // Version 0.1 wrote none of these three.
             linked_at: match take("linked_at") {
                 Some(time) => Some(whole(&time)?),
                 None => None,
             },
             send_new: take("send_new").map_or(Some(false), |on| on.as_bool())?,
+            met: take("met").map_or(Some(Vec::new()), ids)?,
             other: keys,
         })
     }
@@ -293,6 +301,7 @@ impl Link {
             "refused": self.refused,
             "sightings": self.sightings,
             "send_new": self.send_new,
+            "met": self.met,
         });
         let mut keys = self.other.clone();
         if let Some(time) = self.linked_at {
@@ -320,6 +329,7 @@ impl Link {
     /// Keeps the person's yes or never for a character. Only a yes that is
     /// given here takes it off the list of the skipped ones.
     pub fn choose(&mut self, uid: u64, send: bool) {
+        self.note(uid);
         self.allowed.retain(|&kept| kept != uid);
         self.refused.retain(|&kept| kept != uid);
         if send {
@@ -335,8 +345,44 @@ impl Link {
     /// yes to such a character ends here, so one that drops off this list is
     /// not sent either before the person is asked again.
     pub fn remember_skip(&mut self, ids: &[u64]) {
+        ids.iter().for_each(|&uid| self.note(uid));
         self.allowed.retain(|kept| !ids.contains(kept));
         remember(&mut self.skip, ids);
+    }
+
+    fn note(&mut self, uid: u64) {
+        if self.met.len() < MET_KEPT && !self.met.contains(&uid) {
+            self.met.push(uid);
+        }
+    }
+
+    /// Whether a character was never met with this link, so that
+    /// [`Link::meet`] has something to do. Once the list is full nobody is
+    /// new any more, and each one waits for its own answer.
+    pub fn is_new(&self, uid: u64) -> bool {
+        self.met.len() < MET_KEPT
+            && !self.met.contains(&uid)
+            && self.choice(uid) == Choice::NotAsked
+    }
+
+    /// Notes the characters that are seen now, and gives those that are sent
+    /// from now on because of it. While [`Link::send_new`] is on, that is the
+    /// person's yes to each one that is new, and it is kept like a yes to a
+    /// question. It is none to one that waited before, that was refused, or
+    /// that a site kept away: `kept_away` are those of links that are gone.
+    pub fn meet(&mut self, seen: &[u64], kept_away: &[u64]) -> Vec<u64> {
+        let mut allowed = Vec::new();
+        for &uid in seen {
+            if !self.is_new(uid) {
+                continue;
+            }
+            self.note(uid);
+            if self.send_new && !kept_away.contains(&uid) {
+                self.choose(uid, true);
+                allowed.push(uid);
+            }
+        }
+        allowed
     }
 }
 
@@ -369,8 +415,9 @@ pub enum App {
     Background,
 }
 
-/// Shows that this program is the one running app of this Windows account, for as long as it
-/// lives. Who is given it need not ask, and must not end or start an app itself.
+/// Shows that no other app of this Windows account can run, for as long as it lives: this
+/// program is the app itself, or a command that keeps apps out. Who is given it need not ask,
+/// and must not end or start an app itself.
 pub struct Held {
     /// The file that is open for that.
     _file: File,
@@ -558,8 +605,9 @@ impl Home {
 
     /// Keeps every app of this Windows account from starting while a command
     /// works. The command is no running app itself.
-    pub fn keep_apps_out(&self) -> Result<Option<File>, StateError> {
-        self.hold_app(SHARE_WRITE)
+    pub fn keep_apps_out(&self) -> Result<Option<Held>, StateError> {
+        let file = self.hold_app(SHARE_WRITE)?;
+        Ok(file.map(|_file| Held { _file }))
     }
 
     fn hold_app(&self, share: u32) -> Result<Option<File>, StateError> {
@@ -807,6 +855,7 @@ mod tests {
             sightings: false,
             linked_at: Some(1_798_700_000),
             send_new: true,
+            met: vec![1, 2, 3, 4],
             other: Map::new(),
         }
     }
@@ -924,12 +973,15 @@ mod tests {
         let keys = old.as_object_mut().unwrap();
         assert_eq!(keys.remove("linked_at"), Some(json!(1_798_700_000)));
         assert_eq!(keys.remove("send_new"), Some(json!(true)));
+        assert_eq!(keys.remove("met"), Some(json!([1, 2, 3, 4])));
         folder.put(LINK, &old.to_string());
         let link = home.link().unwrap().unwrap();
         assert_eq!((link.linked_at, link.send_new), (None, false));
+        assert!(link.met.is_empty());
         // Nobody makes a moment up when the file is written again.
         home.save_link(&link).unwrap();
         old["send_new"] = json!(false);
+        old["met"] = json!([]);
         assert_eq!(folder.json(LINK), old);
         assert_eq!(home.link(), Ok(Some(link)));
     }
@@ -957,7 +1009,7 @@ mod tests {
             String::from("null"),
             " ".repeat(1 << 20) + "{}",
         ];
-        let newer = ["linked_at", "send_new"];
+        let newer = ["linked_at", "send_new", "met"];
         for key in a_link().write().keys() {
             if newer.contains(&key.as_str()) {
                 continue;
@@ -985,6 +1037,7 @@ mod tests {
             ("linked_at", json!("today")),
             ("linked_at", json!(null)),
             ("send_new", json!(1)),
+            ("met", json!([-1])),
         ] {
             let mut wrong = whole.clone();
             wrong[key] = value;
@@ -1043,6 +1096,66 @@ mod tests {
         link.choose(3, true);
         assert_eq!(link.choice(3), Choice::Send);
         assert_eq!((link.skip, link.refused), (vec![1, 2], vec![4]));
+    }
+
+    /// Nobody is sent for being met while the box is off, and nobody who was met then is sent
+    /// when it is ticked later.
+    #[test]
+    fn who_waited_goes_on_waiting() {
+        let mut link = a_link();
+        (link.send_new, link.met) = (false, Vec::new());
+        assert!(link.is_new(5) && !link.is_new(3));
+        assert!(link.meet(&[5, 6], &[]).is_empty());
+        assert!(!link.is_new(5));
+        link.send_new = true;
+        assert!(link.meet(&[5, 6], &[]).is_empty());
+        assert_eq!(
+            (link.choice(5), link.choice(6)),
+            (Choice::NotAsked, Choice::NotAsked)
+        );
+        assert_eq!(link.meet(&[6, 7], &[]), [7]);
+        assert_eq!(link.choice(7), Choice::Send);
+        // It is a yes like any other: a no takes it back for good.
+        link.choose(7, false);
+        assert!(link.meet(&[7], &[]).is_empty());
+        assert_eq!(link.choice(7), Choice::Never);
+    }
+
+    /// The box answers for nobody who has an answer, and for nobody whom a site kept away.
+    #[test]
+    fn the_box_lifts_no_no() {
+        let mut link = a_link();
+        link.met.clear();
+        assert_eq!(link.meet(&[1, 2, 3, 4, 8, 9], &[8]), [9]);
+        assert_eq!((&link.skip[..], &link.refused[..]), (&[1, 2][..], &[4][..]));
+        assert_eq!(
+            (link.choice(8), link.choice(9)),
+            (Choice::NotAsked, Choice::Send)
+        );
+        // The one that was kept away is known now, and waits also when that list is gone.
+        assert!(link.meet(&[8], &[]).is_empty());
+        // What the site has deleted does not come back by itself, not even when it drops off the
+        // list of the skipped ones.
+        // Number 3 was allowed by an older version, which noted nobody.
+        link.remember_skip(&[9, 3]);
+        let many: Vec<u64> = (5000..5990).collect();
+        link.remember_skip(&many);
+        link.remember_skip(&[6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009]);
+        for uid in [9, 3] {
+            assert_eq!(link.choice(uid), Choice::NotAsked);
+        }
+        assert!(link.meet(&[9, 3], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_full_list_lets_nobody_in() {
+        let mut link = a_link();
+        link.met.clear();
+        let many: Vec<u64> = (100..1100).collect();
+        assert!(link.meet(&many, &many).is_empty());
+        assert_eq!((link.met.len(), link.is_new(7)), (1000, false));
+        assert!(link.meet(&[7], &[]).is_empty());
+        assert_eq!(link.choice(7), Choice::NotAsked);
     }
 
     #[test]

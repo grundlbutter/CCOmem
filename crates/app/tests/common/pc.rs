@@ -290,6 +290,7 @@ impl Pc {
             sightings: false,
             linked_at: None,
             send_new: false,
+            met: Vec::new(),
             other: Default::default(),
         };
         pc.home().save_link(&link).unwrap();

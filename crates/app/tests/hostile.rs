@@ -343,6 +343,7 @@ mod built {
                 sightings: false,
                 linked_at: None,
                 send_new: false,
+                met: Vec::new(),
                 other: Default::default(),
             };
             home.save_link(&link).unwrap();

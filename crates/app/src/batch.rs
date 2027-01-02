@@ -416,6 +416,7 @@ mod tests {
             sightings: false,
             linked_at: None,
             send_new: false,
+            met: Vec::new(),
             other: Map::new(),
         }
     }

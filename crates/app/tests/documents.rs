@@ -147,6 +147,7 @@ fn the_example_batch_is_one_it_sends() {
         sightings: false,
         linked_at: None,
         send_new: false,
+        met: Vec::new(),
         other: Default::default(),
     };
     let book = Book {

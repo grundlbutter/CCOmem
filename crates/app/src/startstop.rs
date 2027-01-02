@@ -4,10 +4,9 @@
 use crate::ensure;
 use crate::home_assistant;
 use crate::outside::Outside;
-use crate::state::{App, Home, StateError};
+use crate::state::{App, Held, Home, StateError};
 use ccomem_ports::Store;
 use serde_json::Value;
-use std::fs::File;
 use std::time::Duration;
 
 /// What is said where there is nobody to send to.
@@ -43,7 +42,7 @@ const LOOK: Duration = Duration::from_millis(200);
 
 /// Asks the running app to end and waits for that. `None` when it did not in
 /// time. No other one can start while the file it gives back is open.
-fn end(outside: &Outside, home: &Home, most: Duration) -> Result<Option<File>, StateError> {
+fn end(outside: &Outside, home: &Home, most: Duration) -> Result<Option<Held>, StateError> {
     let mut asked = home.ask_end()?;
     let started = outside.clock.running();
     while outside.clock.running().saturating_sub(started) < most {
@@ -106,7 +105,7 @@ pub(crate) fn something_to_send(outside: &Outside, home: &Home) {
 /// An app that another command ended first.
 pub(crate) struct Ended {
     /// Keeps another one from starting for as long as it is there.
-    held: File,
+    held: Held,
     /// The app that ran, if one did.
     was: Option<App>,
 }
