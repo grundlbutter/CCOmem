@@ -231,8 +231,9 @@ impl Inside {
         self.start
             .outside(&LoopEnds(self), &Silent, |outside, home| {
                 let said = Cell::new(None);
+                let mut ended = None;
                 while let Some(files) = self.may_run() {
-                    let (pause, hurry) = self.stretch(outside, home, &said);
+                    let (pause, hurry) = self.stretch(outside, home, &said, &mut ended);
                     self.rest_for(pause, hurry.then_some(files));
                 }
             });
@@ -287,6 +288,7 @@ impl Inside {
         outside: &Outside,
         home: &Home,
         said: &Cell<Option<&'static str>>,
+        ended: &mut Option<(String, End)>,
     ) -> (Option<Duration>, bool) {
         // One line for each change, and none for the same again.
         let say = |word: &'static str| {
@@ -294,7 +296,7 @@ impl Inside {
                 home.note(seconds(outside), "loop", word, 0);
             }
         };
-        match to_do(home) {
+        match to_do(home, ended.as_ref()) {
             ToDo::Work => {}
             ToDo::Rest { word, facts } => {
                 say(word);
@@ -313,6 +315,7 @@ impl Inside {
                 now.told = true;
             }
         });
+        let own = home.link().ok().flatten().map(|link| link.key_id);
         // Once it tells something, it has begun.
         let tell = |facts: Facts| {
             say("started");
@@ -321,22 +324,16 @@ impl Inside {
         match run_held(outside, home, &self.held, &tell) {
             Over::Asked => (Some(Duration::ZERO), true),
             Over::Ended(end) => {
-                say(match end {
-                    End::NotAgreed => "not-agreed",
-                    End::LinkGone => "link-changed",
-                    End::NobodyLeft => "nothing-to-do",
-                    _ => "link-ended",
-                });
-                if let Some(ended) = LinkEnd::of(end) {
+                say(word_of(end));
+                if let Some(link_end) = LinkEnd::of(end) {
+                    *ended = own.map(|own| (own, end));
                     self.change(|now| {
-                        now.facts.link_ended = Some(ended);
+                        now.facts.link_ended = Some(link_end);
                         now.facts.reader = GameReader::NotAsked;
                         now.told = true;
                     });
                 }
-                // Not at once, whatever the files say: what ended it may not be kept there.
-                let kept = matches!(to_do(home), ToDo::Work) && LinkEnd::of(end).is_some();
-                (Some(if kept { AGAIN * 4 } else { FILES }), false)
+                (Some(FILES), false)
             }
             Over::CannotStart(why) => match why {
                 CannotStart::NothingToDo => (Some(FILES), false),
@@ -437,8 +434,9 @@ impl Inside {
 }
 
 /// What the files say that there is to do. Nothing else is asked for it: before the yes no pipe
-/// is opened, and without somebody to send to neither.
-fn to_do(home: &Home) -> ToDo {
+/// is opened, and without somebody to send to neither. `ended` is a link that came to its end
+/// since this start, and how: it may be that the file that should say so could not be written.
+fn to_do(home: &Home, ended: Option<&(String, End)>) -> ToDo {
     let look = || {
         let site = home.site_in_use()?;
         if !gate::agreed(&home.store()?, &site) {
@@ -457,13 +455,12 @@ fn to_do(home: &Home) -> ToDo {
             });
         };
         let last = home.last(&link.key_id)?;
-        Ok(match End::kept(&last) {
+        let heard = ended.filter(|(key_id, _)| *key_id == link.key_id);
+        let end = End::kept(&last).or(heard.map(|(_, end)| *end));
+        Ok(match end {
             None => ToDo::Work,
             Some(end) => ToDo::Rest {
-                word: match end {
-                    End::TooOld => "too-old",
-                    _ => "link-ended",
-                },
+                word: word_of(end),
                 facts: Box::new(Facts {
                     link_ended: LinkEnd::of(end),
                     ..kept_facts(home)
@@ -472,6 +469,17 @@ fn to_do(home: &Home) -> ToDo {
         })
     };
     look().unwrap_or_else(ToDo::Trouble)
+}
+
+/// The word for the log of why the loop ended.
+fn word_of(end: End) -> &'static str {
+    match end {
+        End::NotAgreed => "not-agreed",
+        End::LinkGone => "link-changed",
+        End::NobodyLeft => "nothing-to-do",
+        End::TooOld => "too-old",
+        End::Unlinked | End::NotConfirmed | End::OutOfStep => "link-ended",
+    }
 }
 
 /// What is kept of the sending with the link that is there.

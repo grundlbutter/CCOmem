@@ -20,7 +20,7 @@ use ccomem_app::shown::Facts;
 use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::WinHttp;
 use ccomem_ports::{KeyFile, WebFailure};
-use ccomem_win_user::{sha256, Error, PipeError, ServiceState, SetupStep};
+use ccomem_win_user::{sha256, Error, PipeError, ServiceState, SetupStep, SignIn};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -101,6 +101,9 @@ pub struct Plays {
     /// What becomes of a step of setup, and which steps it was asked for.
     pub setup: Setup,
     pub steps: Vec<SetupStep>,
+    /// What Windows has for the sign-in, and whether it lets a program change that.
+    pub sign_in: SignIn,
+    pub sign_in_kept: bool,
     /// The lock of the app that was started.
     pub app: Option<File>,
 }
@@ -273,6 +276,8 @@ impl Pc {
                 app_starts: 0,
                 setup: Setup::NotThere,
                 steps: vec![],
+                sign_in: SignIn::Off,
+                sign_in_kept: true,
                 app: None,
             }),
             attended: Cell::new(false),
@@ -563,6 +568,22 @@ impl Readers for Pc {
 
 /// The other programs of a PC, played by the test.
 impl Programs for Pc {
+    fn sign_in(&self) -> Option<SignIn> {
+        Some(self.plays.borrow().sign_in)
+    }
+
+    fn set_sign_in(&self, on: bool) -> Result<(), Error> {
+        let mut plays = self.plays.borrow_mut();
+        if !plays.sign_in_kept {
+            return Err(Error::Windows {
+                call: "RegSetKeyValueW",
+                code: 5,
+            });
+        }
+        plays.sign_in = if on { SignIn::On } else { SignIn::Off };
+        Ok(())
+    }
+
     fn reader_there(&self) -> bool {
         self.plays.borrow().file
     }

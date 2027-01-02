@@ -2,7 +2,9 @@
 //! notice there, unless a test says so.
 
 use super::*;
-use crate::state::App;
+use crate::address::upload_address;
+use crate::proto::b64u_encode;
+use crate::state::{App, Link};
 use ccomem_ports::Store;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -170,6 +172,42 @@ fn after_the_end_work_is_still_done() {
     test.supervisor.end();
     assert_eq!(test.supervisor.without_loop(|_| 7), 7);
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+/// The site is not asked again and again after it ended a link, also where the disk took no word
+/// of that. Another link, and Home Assistant, still give something to do.
+#[test]
+fn an_end_that_could_not_be_kept_still_counts() {
+    let folder = folder();
+    let home = Home::new(folder.clone());
+    let key_id = |byte| b64u_encode(&[byte; 32]);
+    let site = home.site_in_use().unwrap();
+    let link = Link {
+        upload: upload_address(&site.to_string(), &site).unwrap(),
+        site,
+        site_name: String::from("Example"),
+        key_name: String::from("ccomem-device-00000000"),
+        key_id: key_id(1),
+        account: String::from("alpha"),
+        number: 7,
+        resend: String::new(),
+        skip: vec![],
+        allowed: vec![],
+        refused: vec![],
+        sightings: false,
+        linked_at: None,
+        send_new: false,
+        met: vec![],
+        other: Default::default(),
+    };
+    home.save_link(&link).unwrap();
+    agree(&home);
+    let works = |ended| matches!(to_do(&home, ended), ToDo::Work);
+    let ended = (key_id(1), End::Unlinked);
+    let other = (key_id(2), End::Unlinked);
+    let (before, same, another) = (works(None), works(Some(&ended)), works(Some(&other)));
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!((before, same, another), (true, false, true));
 }
 
 /// The real loop with a stand-in for the reader, which reads on all the time.
