@@ -18,8 +18,8 @@ use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer
 use crate::elevated::Step;
 use crate::machine::Outcome;
 use crate::names::{
-    sign_in_command, typed_command, FolderPath, APP_FILE, HOME_ASSISTANT_WORDS, LINK_WORD,
-    QUIET_APP_FILE, RUN_WORD, START_KEY, START_WORD, STATUS_WORD, STOP_WORD, UNLINK_WORD,
+    sign_in_command, typed_command, FolderPath, APP_FILE, LINK_WORD, QUIET_APP_FILE, RUN_WORD,
+    START_KEY, START_WORD, STATUS_WORD, STOP_WORD, UNLINK_WORD,
 };
 use crate::sentences as say;
 use crate::status::{Ended, Left, Status};
@@ -237,11 +237,21 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         site: Some(site),
     };
 
-    // The choices.
-    let chosen = match ports
-        .windows
-        .choices(&choices_words(with_service), with_service)
-    {
+    // The choices. The way to start that was chosen before is chosen at first. With
+    // administrator rights nobody keeps the answer in the person's own folder, so none is asked
+    // from there either, and the usual way is the first.
+    let before = if ports.rights.is_elevated() {
+        Start::Windows
+    } else {
+        start_before(ports.store)
+    };
+    let explains = if with_service {
+        [say::WHAT_THE_CHOICES_MEAN, say::AT_YOUR_OWN_RISK].join("\n\n")
+    } else {
+        say::AT_YOUR_OWN_RISK.to_string()
+    };
+    let words = choices_words(with_service, before, &explains);
+    let chosen = match ports.windows.choices(&words, with_service) {
         Ok(Some(chosen)) => chosen,
         Ok(None) => return Status::Cancelled,
         Err(_) => {
@@ -322,7 +332,6 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     let the_command = say::the_command(&typed(&[STATUS_WORD]));
     let to_start = say::not_running_to_start(&typed(&[START_WORD]));
     let to_link = say::app_not_started_with_rights(&typed(&[LINK_WORD]));
-    let to_set_up = say::home_assistant_yourself(&typed(&HOME_ASSISTANT_WORDS));
 
     // As the person. A failure here is said, and the install stands.
     let mut main = say::INSTALLED;
@@ -333,9 +342,6 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
         said.push(say::RESTART_FOR_THE_READER);
     }
     said.push(say::SENT_WHILE_LINKED);
-    if chosen.home_assistant {
-        said.push(say::SENT_TO_HOME_ASSISTANT);
-    }
     if matches!(status, Status::NoEntry | Status::NotOnSearchPath) {
         said.push(&sentence);
     }
@@ -362,9 +368,6 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     if elevated {
         said.push(&to_link);
         said.push(say::NOTHING_KEPT_WITH_RIGHTS);
-        if chosen.home_assistant {
-            said.push(&to_set_up);
-        }
         if with_windows && sign_in_set {
             said.push(say::STARTS_AT_NEXT_SIGN_IN);
         }
@@ -390,10 +393,6 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     if link.is_ok_and(|answer| answer.yes) {
         all_started = run_in_a_console(ports.starter, &[LINK_WORD]);
     }
-    // It needs no link, so it does not hang on the answer about linking.
-    if all_started && chosen.home_assistant {
-        all_started = run_in_a_console(ports.starter, &HOME_ASSISTANT_WORDS);
-    }
     if with_windows {
         all_started &= ports.start_app();
     }
@@ -403,8 +402,18 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     status
 }
 
+/// The way to start that the person chose before, as their settings keep it. Who chose none
+/// gets the usual one.
+fn start_before(store: &dyn Store) -> Start {
+    if store.get(START_KEY) == Some(Choice::StartWhenAsked.start().into()) {
+        Start::Ask
+    } else {
+        Start::Windows
+    }
+}
+
 /// The words of the page with the choices.
-fn choices_words(with_service: bool) -> ChoicesWords<'static> {
+fn choices_words(with_service: bool, chosen: Start, explains: &str) -> ChoicesWords<'_> {
     let (main, text) = if with_service {
         (say::HOW_TO_START, "")
     } else {
@@ -416,7 +425,8 @@ fn choices_words(with_service: bool) -> ChoicesWords<'static> {
         text,
         start_with_windows: say::START_WITH_WINDOWS,
         start_when_asked: say::START_WHEN_ASKED,
-        home_assistant: say::HOME_ASSISTANT_BOX,
+        chosen,
+        explains,
         foot: say::BEFORE_WINDOWS_ASKS,
         install: say::INSTALL_BUTTON,
         cancel: say::CANCEL_BUTTON,

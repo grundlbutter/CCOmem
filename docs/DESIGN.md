@@ -443,8 +443,9 @@ goes through the windows. Nobody has done that on a PC that somebody uses yet.
    without administrator rights. It shows two windows, and Cancel in either changes nothing on the PC:
    - the notice of section 6, with the box about other players. The box is never ticked for the person, also
      not when they ticked it before;
-   - "How should CCOmem start?": "Start with Windows" or "Start when I ask", and the box "Set up Home
-     Assistant afterwards", not ticked.
+   - "How should CCOmem start?": "Start with Windows" or "Start when I ask". The way that the person chose
+     before is chosen at first. Below the choices stands what each of them means, and that the rules of the
+     game may not allow tools like this one.
 2. After "Install" it ends a running app of an earlier version. Then it asks Windows for administrator
    rights, once: the person sees the Windows prompt. For that, setup starts
    itself again and hands over the choices as a few fixed words; no path is ever passed. The elevated part
@@ -487,9 +488,8 @@ goes through the windows. Nobody has done that on a PC that somebody uses yet.
    that the notice named, the choice about other players) and the way to start in the person's
    `settings.json`. For "Start with Windows" it adds `ccomemw.exe run` to this person's sign-in programs and
    starts it; for "Start when I ask" it takes that entry away. It offers "Link this PC now", which starts
-   `ccomem link` in a console window of its own. If "Set up Home Assistant afterwards" was ticked, `ccomem ha
-   setup` starts after that, and also after "Close": it needs no link. The last window also names the command
-   that shows how CCOmem stands. Where something of the install is missing, it names it with the program's
+   `ccomem link` in a console window of its own. The last window also names the command that shows how CCOmem
+   stands. Where something of the install is missing, it names it with the program's
    whole path, for the name alone may not be found. If setup ended a running app and does not start it
    again, a window says so, and how to start it where CCOmem is installed or stands as it did before. Where
    the install ended because a program of CCOmem still runs, the window says how to end that one.

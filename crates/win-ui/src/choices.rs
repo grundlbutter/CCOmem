@@ -9,8 +9,9 @@ use crate::dialog::{show, show_through, Dialog, Ended, GO_ON};
 use crate::layout::CANCEL;
 use crate::{can_show_window, UiError};
 
-/// The words of the page. They are shown as they are. In the words of a button, of a choice
-/// and of the box Windows takes an `&` as the mark of a key, so they have none.
+/// The words of the page, and which choice is chosen at first. The words are shown as they
+/// are. In the words of a button and of a choice Windows takes an `&` as the mark of a key, so
+/// they have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChoicesWords<'a> {
     /// The words on the bar of the window.
@@ -19,12 +20,15 @@ pub struct ChoicesWords<'a> {
     pub main: &'a str,
     /// The text below it. It may be empty.
     pub text: &'a str,
-    /// The first choice, which is chosen at first.
+    /// The first choice.
     pub start_with_windows: &'a str,
     /// The second choice.
     pub start_when_asked: &'a str,
-    /// The words beside the box, which starts empty.
-    pub home_assistant: &'a str,
+    /// Which of the two is chosen at first.
+    pub chosen: Start,
+    /// What the choices mean, and what a person should know before they go on. It stands below
+    /// the choices, in paragraphs parted by an empty line. It may be empty.
+    pub explains: &'a str,
     /// The last line of the window.
     pub foot: &'a str,
     /// The button that goes on.
@@ -47,8 +51,6 @@ pub enum Start {
 pub struct Choices {
     /// When CCOmem starts. Always [`Start::Ask`] on a page without that choice.
     pub start: Start,
-    /// The box was ticked.
-    pub home_assistant: bool,
 }
 
 /// The ids that Windows gives back for the two choices.
@@ -57,8 +59,8 @@ const WHEN_ASKED: i32 = 202;
 
 /// Shows the page and waits for the person. `None` is a cancel.
 ///
-/// With `with_service` the page has the two choices of start, and the first one is chosen at
-/// first. Without it the page has only the box.
+/// With `with_service` the page has the two choices of start. Without it the page has only the
+/// words and the two buttons.
 ///
 /// An error means that no window was shown and nobody was asked.
 pub fn show_choices(
@@ -83,8 +85,16 @@ fn dialog(words: &ChoicesWords<'_>, with_service: bool) -> Dialog {
         main_line: words.main.to_string(),
         content: words.text.to_string(),
         choices,
-        box_words: Some(words.home_assistant.to_string()),
-        footer: words.foot.to_string(),
+        first_choice: match words.chosen {
+            Start::Windows => WITH_WINDOWS,
+            Start::Ask => WHEN_ASKED,
+        },
+        box_words: None,
+        // The foot is the one place of such a window that is below the choices.
+        footer: match words.explains {
+            "" => words.foot.to_string(),
+            explains => [explains, words.foot].join("\n\n"),
+        },
         buttons: vec![
             (GO_ON, words.install.to_string()),
             (CANCEL, words.cancel.to_string()),
@@ -102,7 +112,6 @@ fn choices(ended: Ended) -> Option<Choices> {
         } else {
             Start::Ask
         },
-        home_assistant: ended.box_ticked,
     })
 }
 
@@ -122,7 +131,8 @@ mod tests {
         text: "A text.",
         start_with_windows: "With Windows",
         start_when_asked: "When asked",
-        home_assistant: "A box",
+        chosen: Start::Windows,
+        explains: "What they mean.\n\nWhat to know.",
         foot: "A foot.",
         install: "Go on",
         cancel: "Cancel",
@@ -139,8 +149,9 @@ mod tests {
             main_line: "A question?".to_string(),
             content: "A text.".to_string(),
             choices: vec![row(201, "With Windows"), row(202, "When asked")],
-            box_words: Some("A box".to_string()),
-            footer: "A foot.".to_string(),
+            first_choice: 201,
+            box_words: None,
+            footer: "What they mean.\n\nWhat to know.\n\nA foot.".to_string(),
             buttons: vec![row(100, "Go on"), row(2, "Cancel")],
             default_button: 2,
         };
@@ -149,9 +160,21 @@ mod tests {
         // Without a service only the two choices are missing.
         let without = Dialog {
             choices: Vec::new(),
-            ..expected
+            ..expected.clone()
         };
         assert_eq!(dialog(&WORDS, false), without);
+        // The other choice can be the one that is chosen at first.
+        let words = ChoicesWords {
+            chosen: Start::Ask,
+            explains: "",
+            ..WORDS
+        };
+        let other = Dialog {
+            first_choice: 202,
+            footer: "A foot.".to_string(),
+            ..expected
+        };
+        assert_eq!(dialog(&words, true), other);
     }
 
     /// Cancel, the X, Escape and Alt+F4 all give the id 2. That and every other id but the
@@ -172,10 +195,7 @@ mod tests {
                     } else {
                         Start::Ask
                     };
-                    let expected = Choices {
-                        start,
-                        home_assistant: box_ticked,
-                    };
+                    let expected = Choices { start };
                     assert_eq!(given, (button == 100).then_some(expected), "{button}");
                 }
             }
@@ -203,7 +223,7 @@ mod tests {
             .expect("no result within 10 seconds: is a window left open?");
         let open_for = started.elapsed();
 
-        // The first choice was chosen and the box was empty, and it is a cancel.
+        // The first choice was chosen, and it is a cancel.
         let expected = Ended {
             button: 2,
             choice: 201,

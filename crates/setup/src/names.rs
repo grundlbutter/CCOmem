@@ -184,9 +184,6 @@ pub(crate) const STOP_WORD: &str = "stop";
 /// The word that the app is started with to end that link.
 pub(crate) const UNLINK_WORD: &str = "unlink";
 
-/// The words that the app is started with to set up Home Assistant.
-pub(crate) const HOME_ASSISTANT_WORDS: [&str; 2] = ["ha", "setup"];
-
 #[cfg(test)]
 mod tests {
     use super::{
