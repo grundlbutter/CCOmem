@@ -18,7 +18,7 @@ use ccomem_setup::machine::{Machine, Outcome, Place};
 use ccomem_setup::names::FolderPath;
 use ccomem_setup::sentences as say;
 use ccomem_setup::sha256::Sha256;
-use ccomem_setup::status::Status;
+use ccomem_setup::status::{Ended, Status};
 use ccomem_setup::words::Service;
 use ccomem_win_setup::{
     ElevateError, FolderOwner, Inspected, ServiceStart, ServiceState, WinError, Window,
@@ -68,8 +68,8 @@ impl Rights for &Outside {
     fn ask_windows(&mut self, _: &[&str]) -> Result<u32, ElevateError> {
         panic!("it has the rights already")
     }
-    fn take_here(&mut self, _: Step) -> Status {
-        Status::Done
+    fn take_here(&mut self, _: Step) -> Ended {
+        Status::Done.into()
     }
 }
 
@@ -194,6 +194,12 @@ impl Machine for Pc {
         Ok(true)
     }
     fn put_back(&mut self, _: &str, _: bool) -> Outcome<()> {
+        Ok(())
+    }
+    fn add_to_search_path(&mut self) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_from_search_path(&mut self) -> Outcome<()> {
         Ok(())
     }
     fn remove_old(&mut self, _: &str) -> Outcome<()> {

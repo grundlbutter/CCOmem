@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
     ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
-    ERROR_SERVICE_REQUEST_TIMEOUT, WAIT_OBJECT_0,
+    ERROR_SERVICE_REQUEST_TIMEOUT, ERROR_SERVICE_SPECIFIC_ERROR, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::Storage::FileSystem::{DELETE, READ_CONTROL, SYNCHRONIZE, WRITE_DAC};
@@ -29,6 +29,10 @@ use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use crate::access::Descriptor;
 use crate::text::wide;
 use crate::{last_error, Result, WinError};
+
+/// From here on the code of an error is one that a service itself ended with: this and the
+/// service's own number, which is 1 to 0xFFF. Windows' own numbers end far below.
+pub const SERVICE_NUMBERS: u32 = 0xF000;
 
 /// How long it takes until a state is asked for again.
 const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
@@ -315,10 +319,13 @@ fn finish(service: &Handle, config: &ServiceConfig) -> Result<()> {
     Ok(())
 }
 
-/// Starts a service. One that runs already is no error.
-pub fn start(name: &str) -> Result<()> {
+/// Starts a service and waits until it runs. One that runs already is no error. For one that
+/// ended instead, the error has the number that it ended with: see [`SERVICE_NUMBERS`].
+pub fn start_and_wait(name: &str, limit: Duration) -> Result<()> {
+    let until = Instant::now() + limit;
     let manager = manager(SC_MANAGER_CONNECT)?;
-    let service = open(&manager, name, SERVICE_START)?.ok_or(not_there())?;
+    let access = SERVICE_START | SERVICE_QUERY_STATUS;
+    let service = open(&manager, name, access)?.ok_or(not_there())?;
     // SAFETY: the service is open, and it is given no words besides those of its command.
     if unsafe { StartServiceW(service.0, 0, null()) } == 0 {
         let error = last_error("StartServiceW");
@@ -326,7 +333,29 @@ pub fn start(name: &str) -> Result<()> {
             return Err(error);
         }
     }
-    Ok(())
+    loop {
+        let now = status(&service)?;
+        match now.dwCurrentState {
+            SERVICE_RUNNING => return Ok(()),
+            SERVICE_STOPPED => {
+                return Err(ended(now.dwWin32ExitCode, now.dwServiceSpecificExitCode))
+            }
+            _ => wait_a_little("StartServiceW", until)?,
+        }
+    }
+}
+
+/// The error for a service that ended when it was to run: with a number of Windows, or with
+/// the one for a number of the service's `own`.
+fn ended(number: u32, own: u32) -> WinError {
+    WinError {
+        call: "StartServiceW",
+        code: match (number, own) {
+            (0, _) => ERROR_SERVICE_NOT_ACTIVE,
+            (ERROR_SERVICE_SPECIFIC_ERROR, 1..=0xFFF) => SERVICE_NUMBERS + own,
+            (number, _) => number,
+        },
+    }
 }
 
 /// Stops a service and waits until it has stopped and its process has ended, so that its
@@ -439,8 +468,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        create_or_change, remove, service_start, service_state, start, stop_and_wait,
-        ServiceConfig, ServiceStart, ServiceState,
+        create_or_change, ended, remove, service_start, service_state, start_and_wait,
+        stop_and_wait, ServiceConfig, ServiceStart, ServiceState,
     };
     use crate::is_elevated;
 
@@ -459,7 +488,27 @@ mod tests {
         // Where there is nothing, there is nothing to stop or to remove.
         assert_eq!(stop_and_wait(&name, limit), Ok(()));
         assert_eq!(remove(&name, limit), Ok(()));
-        assert_eq!(start(&name).map_err(|error| error.code), Err(1060));
+        let started = start_and_wait(&name, limit);
+        assert_eq!(started.map_err(|error| error.code), Err(1060));
+    }
+
+    /// 0 would say that all is well. 1066 says only that the service has a number of its own,
+    /// so that one is given where there is room for it.
+    #[test]
+    fn a_service_that_ended_is_an_error() {
+        for (number, own, code) in [
+            (0, 0, 1062),
+            (0, 4, 1062),
+            (5, 0, 5),
+            (5, 4, 5),
+            (1066, 1, 0xF001),
+            (1066, 4, 0xF004),
+            (1066, 0xFFF, 0xFFFF),
+            (1066, 0x1000, 1066),
+            (1066, 0, 1066),
+        ] {
+            assert_eq!(ended(number, own).code, code, "{number} {own}");
+        }
     }
 
     /// The service that starts all others is on every PC. It is only asked about.

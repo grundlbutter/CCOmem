@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+use crate::sentences::with_windows_error;
+
 /// What a removal left behind: one of these parts, or several of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Left(u8);
@@ -49,6 +51,12 @@ pub enum Status {
     NotByItself,
     /// There is no desktop to show a window on.
     NoDesktop,
+    /// All is installed, and the reader's service did not start.
+    ReaderNotStarted,
+    /// The step with administrator rights ended with a number that it never ends with.
+    NotToItsEnd,
+    /// All is installed, and a console does not find the programs by their names.
+    NotOnSearchPath,
     /// This build of setup carries no program files, so it cannot install any.
     NoFiles,
     /// The program folder is there already and cannot be trusted.
@@ -81,12 +89,15 @@ impl Status {
     const LEFT_FROM: u8 = 20;
 
     /// Every status but [`Status::Left`], in the order of its number.
-    pub const ALL: [Status; 16] = [
+    pub const ALL: [Status; 19] = [
         Status::Done,
         Status::Cancelled,
         Status::BadWords,
         Status::NotByItself,
         Status::NoDesktop,
+        Status::ReaderNotStarted,
+        Status::NotToItsEnd,
+        Status::NotOnSearchPath,
         Status::NoFiles,
         Status::ProgramFolder,
         Status::StillRunning,
@@ -108,6 +119,19 @@ impl Status {
             Status::BadWords => (2, "The words were not understood."),
             Status::NotByItself => (3, "This step is started by setup itself."),
             Status::NoDesktop => (4, "There is no desktop to show a window on."),
+            Status::ReaderNotStarted => (
+                5,
+                "CCOmem is installed, but its reader could not be started.",
+            ),
+            Status::NotToItsEnd => (
+                6,
+                "The step with administrator rights began, but it did not come to its end.",
+            ),
+            Status::NotOnSearchPath => (
+                7,
+                "CCOmem's folder could not be added to Windows' search path, so a console \
+                 finds its programs only by their full path, but the rest is installed.",
+            ),
             Status::NoFiles => (10, "This build of setup carries no program files."),
             Status::ProgramFolder => (
                 11,
@@ -162,19 +186,115 @@ impl Status {
             .chain(left)
             .find(|status| u32::from(status.code()) == code)
     }
+
+    /// Whether the programs and the service are installed after an install that ended so. What
+    /// is missing can be had later, and a person can go on.
+    pub const fn is_installed(self) -> bool {
+        matches!(
+            self,
+            Status::Done | Status::ReaderNotStarted | Status::NotOnSearchPath | Status::NoEntry
+        )
+    }
+}
+
+/// How a step with administrator rights ended: its status, and the number that Windows gave
+/// for the call that failed, or the reader for its own end. By that number somebody can help
+/// who does not see the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// The status.
+    pub status: Status,
+    /// Windows' number, when one of its calls failed.
+    pub windows: Option<u32>,
+}
+
+impl Ended {
+    /// The first byte of a number that holds Windows' number too. Windows itself ends no
+    /// program with such a number: its own begin with 4, 8 or C.
+    const WITH_NUMBER: u32 = 0x2A00_0000;
+
+    /// The end after a call of Windows that failed with this number. With 0 none failed: setup
+    /// itself did not go on.
+    pub const fn after(status: Status, number: u32) -> Ended {
+        let windows = match number {
+            0 => None,
+            number => Some(number),
+        };
+        Ended { status, windows }
+    }
+
+    /// The number that the program ends with: the status alone, or with Windows' number in
+    /// the two bytes before it. A longer number of Windows is left out.
+    pub fn code(self) -> u32 {
+        let status = u32::from(self.status.code());
+        match self.windows {
+            Some(number) if (1..=0xFFFF).contains(&number) => {
+                Ended::WITH_NUMBER | number << 8 | status
+            }
+            _ => status,
+        }
+    }
+
+    /// What such a number stands for, when it stands for something.
+    pub fn from_code(code: u32) -> Option<Ended> {
+        if code & 0xFF00_0000 != Ended::WITH_NUMBER {
+            return Status::from_code(code).map(Ended::from);
+        }
+        let number = code >> 8 & 0xFFFF;
+        let status = Status::from_code(code & 0xFF)?;
+        (number != 0).then_some(Ended::after(status, number))
+    }
+
+    /// The sentence of the status, and Windows' number when there is one.
+    pub fn sentence(self) -> String {
+        let sentence = self.status.sentence();
+        self.windows.map_or_else(
+            || sentence.to_string(),
+            |number| with_windows_error(sentence, number),
+        )
+    }
+}
+
+impl From<Status> for Ended {
+    fn from(status: Status) -> Ended {
+        Ended {
+            status,
+            windows: None,
+        }
+    }
+}
+
+/// Where only the status matters.
+impl PartialEq<Status> for Ended {
+    fn eq(&self, status: &Status) -> bool {
+        self.status == *status
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Left, Status};
+    use super::{Ended, Left, Status};
 
     /// The whole table, written out: every number with its sentence.
-    const TABLE: [(u8, &str); 16] = [
+    const TABLE: [(u8, &str); 19] = [
         (0, "Done."),
         (1, "Cancelled: nothing was changed."),
         (2, "The words were not understood."),
         (3, "This step is started by setup itself."),
         (4, "There is no desktop to show a window on."),
+        (
+            5,
+            "CCOmem is installed, but its reader could not be started.",
+        ),
+        (
+            6,
+            "The step with administrator rights began, but it did not come to its end.",
+        ),
+        (
+            7,
+            "CCOmem's folder could not be added to Windows' search path, so a console finds \
+             its programs only by their full path, but the rest is installed.",
+        ),
         (10, "This build of setup carries no program files."),
         (
             11,
@@ -219,12 +339,12 @@ mod tests {
         assert_eq!(table, TABLE);
     }
 
-    /// The numbers are 0 to 4 and 10 to 20, each once: no gap in the two runs, and no number
+    /// The numbers are 0 to 7 and 10 to 20, each once: no gap in the two runs, and no number
     /// with two meanings.
     #[test]
     fn the_table_has_no_gap_and_no_double() {
         let codes: Vec<u8> = Status::ALL.iter().map(|status| status.code()).collect();
-        let expected: Vec<u8> = (0..=4).chain(10..=20).collect();
+        let expected: Vec<u8> = (0..=7).chain(10..=20).collect();
         assert_eq!(codes, expected);
 
         for (at, status) in Status::ALL.iter().enumerate() {
@@ -247,17 +367,20 @@ mod tests {
                 Status::BadWords => 2,
                 Status::NotByItself => 3,
                 Status::NoDesktop => 4,
-                Status::NoFiles => 5,
-                Status::ProgramFolder => 6,
-                Status::StillRunning => 7,
-                Status::BadFile => 8,
-                Status::DataFolder => 9,
-                Status::ServiceNotRegistered => 10,
-                Status::ServiceNotStopped => 11,
-                Status::NoEntry => 12,
-                Status::NotAllRemoved => 13,
-                Status::RawNotSwitched => 14,
-                Status::NotStarted => 15,
+                Status::ReaderNotStarted => 5,
+                Status::NotToItsEnd => 6,
+                Status::NotOnSearchPath => 7,
+                Status::NoFiles => 8,
+                Status::ProgramFolder => 9,
+                Status::StillRunning => 10,
+                Status::BadFile => 11,
+                Status::DataFolder => 12,
+                Status::ServiceNotRegistered => 13,
+                Status::ServiceNotStopped => 14,
+                Status::NoEntry => 15,
+                Status::NotAllRemoved => 16,
+                Status::RawNotSwitched => 17,
+                Status::NotStarted => 18,
                 Status::Left(_) => panic!("it has a test of its own"),
             };
             assert_eq!(Status::ALL[at], status);
@@ -291,9 +414,72 @@ mod tests {
         for status in Status::ALL {
             assert_eq!(Status::from_code(u32::from(status.code())), Some(status));
         }
-        for code in (5..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
+        for code in (8..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
             assert_eq!(Status::from_code(code), None, "{code}");
+            assert_eq!(Ended::from_code(code), None, "{code}");
         }
+    }
+
+    /// 0x2A, Windows' number in two bytes, and the status.
+    #[test]
+    fn windows_number_travels_with_the_status() {
+        let ended = Ended::after(Status::ServiceNotRegistered, 1053);
+        assert_eq!(ended.code(), 0x2A04_1D0F);
+        assert_eq!(ended, Status::ServiceNotRegistered);
+        assert_eq!(
+            ended.sentence(),
+            "The service could not be registered. Windows gave the error number 1053."
+        );
+        // A reader that ends by itself says why with a number of its own.
+        let ended = Ended::after(Status::ReaderNotStarted, 0xF004);
+        assert_eq!(ended.code(), 0x2AF0_0405);
+        assert_eq!(
+            ended.sentence(),
+            "CCOmem is installed, but its reader could not be started. The reader itself gave \
+             the number 4."
+        );
+        for status in Status::ALL {
+            let alone = Ended::from(status);
+            assert_eq!(alone.code(), u32::from(status.code()));
+            assert_eq!(Ended::from_code(alone.code()), Some(alone));
+            assert_eq!(alone.sentence(), status.sentence());
+            for number in [1, 5, 1066, 0xFFFF] {
+                let ended = Ended::after(status, number);
+                assert_eq!(Ended::from_code(ended.code()), Some(ended));
+                // A program that only looks at the last byte still sees the status.
+                assert_eq!(ended.code() & 0xFF, u32::from(status.code()));
+            }
+            // What has no room, and the number for no failure, are left out.
+            for number in [0, 0x1_0000, 0x8007_0005] {
+                assert_eq!(Ended::after(status, number).code(), alone.code());
+            }
+            // Setup itself declined, and Windows gave no number.
+            assert_eq!(Ended::after(status, 0), alone);
+        }
+        // A status that is none, no number of Windows, and the numbers of a program that
+        // Windows ended, of which the last bytes could be a status.
+        for code in [
+            0x2A00_0509,
+            0x2A00_000F,
+            0x2A00_0000,
+            0x2B00_050F,
+            0xC000_0005,
+            0xC000_0142,
+            0x4001_0004,
+            0x8000_0003,
+        ] {
+            assert_eq!(Ended::from_code(code), None, "{code:x}");
+        }
+    }
+
+    /// After these a person goes on with what the last window of an install offers.
+    #[test]
+    fn what_is_installed_all_the_same() {
+        let installed = Status::ALL
+            .into_iter()
+            .filter(|status| status.is_installed());
+        let codes: Vec<u8> = installed.map(Status::code).collect();
+        assert_eq!(codes, [0, 5, 7, 17]);
     }
 
     /// 20 and 1 for a program in use, 2 for the data folder, 4 for the service, 8 for an

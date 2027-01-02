@@ -549,9 +549,9 @@ fn a_release_build_leaves_paths_out() {
     let _ = fs::remove_dir_all(&folder);
 }
 
-/// The manifest says that the program runs with the rights of the person who starts it, and
-/// that it is made for Windows 10 and 11. It says nothing else: it has no part but the ones
-/// that say these two things.
+/// The manifest says that the program runs with the rights of the person who starts it, that
+/// it is made for Windows 10 and 11, and that its windows come out at the scale of the screen
+/// themselves. It says nothing else: it has no part but the ones that say these three things.
 #[test]
 fn its_manifest_asks_for_nothing_more() {
     let manifest = release_file().manifest();
@@ -562,6 +562,10 @@ fn its_manifest_asks_for_nothing_more() {
     // The mark of Windows 10, which Windows 11 goes by as well.
     assert!(
         manifest.contains("{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains(">permonitorv2</dpiAwareness>"),
         "{manifest}"
     );
 
@@ -582,14 +586,18 @@ fn its_manifest_asks_for_nothing_more() {
     assert_eq!(
         parts,
         [
+            // One says for which Windows the program is made, and one how its windows come out.
+            "application",
             "application",
             "assembly",
             "compatibility",
+            "dpiAwareness",
             "requestedExecutionLevel",
             "requestedPrivileges",
             "security",
             "supportedOS",
             "trustInfo",
+            "windowsSettings",
         ],
         "{manifest}"
     );
@@ -597,7 +605,6 @@ fn its_manifest_asks_for_nothing_more() {
         "requireAdministrator",
         "highestAvailable",
         "Common-Controls",
-        "dpiAware",
         "longPathAware",
     ] {
         assert!(!manifest.contains(more), "{more} in {manifest}");

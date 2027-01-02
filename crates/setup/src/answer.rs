@@ -9,14 +9,14 @@ use crate::elevated::Step;
 use crate::flows::Flow;
 use crate::plan::{plan, Facts};
 use crate::sentences::{carried_line, version_line};
-use crate::status::Status;
+use crate::status::{Ended, Status};
 use crate::words::{BadWords, Command};
 
 /// What the program prints, and how it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
-    /// The status that the program ends with.
-    pub status: Status,
+    /// How the program ends: its status, and Windows' number for a call that failed.
+    pub ended: Ended,
     /// The lines that were asked for. There are none unless the status is [`Status::Done`].
     pub lines: Vec<String>,
 }
@@ -25,19 +25,20 @@ impl Answer {
     /// What goes to the standard output: the lines that were asked for, each with a line
     /// end. It is empty when the program does not end with [`Status::Done`].
     pub fn output(&self) -> String {
-        if self.status != Status::Done {
+        if self.ended != Status::Done {
             return String::new();
         }
         self.lines.iter().map(|line| format!("{line}\n")).collect()
     }
 
-    /// What goes to the error output: the one sentence of the status with a line end, when
-    /// the program does not end with [`Status::Done`]. It is empty when it does.
+    /// What goes to the error output: the one sentence of the status with a line end, and
+    /// Windows' number when there is one, when the program does not end with
+    /// [`Status::Done`]. It is empty when it does.
     pub fn error_output(&self) -> String {
-        if self.status == Status::Done {
+        if self.ended == Status::Done {
             return String::new();
         }
-        format!("{}\n", self.status.sentence())
+        format!("{}\n", self.ended.sentence())
     }
 }
 
@@ -48,7 +49,7 @@ pub trait Pc {
     /// What is known about this PC. It is only looked at.
     fn facts(&self) -> Facts;
     /// Takes one of the steps that need administrator rights.
-    fn take(&self, step: Step, carried: &[Carried]) -> Status;
+    fn take(&self, step: Step, carried: &[Carried]) -> Ended;
     /// Goes through one of the flows with the person, in windows.
     fn go(&self, flow: Flow) -> Status;
 }
@@ -85,7 +86,7 @@ pub fn answer(words: Result<Command, BadWords>, carried: &[Carried], pc: &dyn Pc
         Err(BadWords) => return Status::BadWords.into(),
     };
     Answer {
-        status: Status::Done,
+        ended: Status::Done.into(),
         lines,
     }
 }
@@ -100,13 +101,19 @@ fn with_rights(pc: &dyn Pc, step: Step, carried: &[Carried]) -> Answer {
     }
 }
 
-impl From<Status> for Answer {
-    /// The answer that only ends with a status and prints no lines.
-    fn from(status: Status) -> Answer {
+/// The answer that only ends and prints no lines.
+impl From<Ended> for Answer {
+    fn from(ended: Ended) -> Answer {
         Answer {
-            status,
+            ended,
             lines: Vec::new(),
         }
+    }
+}
+
+impl From<Status> for Answer {
+    fn from(status: Status) -> Answer {
+        Ended::from(status).into()
     }
 }
 
@@ -119,7 +126,7 @@ mod tests {
     use crate::elevated::Step;
     use crate::flows::Flow;
     use crate::plan::{plan, Facts};
-    use crate::status::Status;
+    use crate::status::{Ended, Status};
     use crate::words::{parse, BadWords, Choice, Command, Service, Switch};
 
     /// A PC that must be asked nothing.
@@ -132,7 +139,7 @@ mod tests {
         fn facts(&self) -> Facts {
             panic!("these words do not need to know anything about the PC")
         }
-        fn take(&self, step: Step, _: &[Carried]) -> Status {
+        fn take(&self, step: Step, _: &[Carried]) -> Ended {
             panic!("these words must not take the step {step:?}")
         }
         fn go(&self, flow: Flow) -> Status {
@@ -150,7 +157,7 @@ mod tests {
         fn facts(&self) -> Facts {
             self.0.clone()
         }
-        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+        fn take(&self, step: Step, carried: &[Carried]) -> Ended {
             NotAsked.take(step, carried)
         }
         fn go(&self, flow: Flow) -> Status {
@@ -161,7 +168,7 @@ mod tests {
     /// A PC with or without administrator rights that notes the steps it is asked to take.
     struct WithSteps {
         rights: bool,
-        ends_with: Status,
+        ends_with: Ended,
         steps: RefCell<Vec<(Step, usize)>>,
     }
 
@@ -172,7 +179,7 @@ mod tests {
         fn facts(&self) -> Facts {
             NotAsked.facts()
         }
-        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+        fn take(&self, step: Step, carried: &[Carried]) -> Ended {
             self.steps.borrow_mut().push((step, carried.len()));
             self.ends_with
         }
@@ -191,7 +198,7 @@ mod tests {
         fn facts(&self) -> Facts {
             NotAsked.facts()
         }
-        fn take(&self, step: Step, carried: &[Carried]) -> Status {
+        fn take(&self, step: Step, carried: &[Carried]) -> Ended {
             NotAsked.take(step, carried)
         }
         fn go(&self, flow: Flow) -> Status {
@@ -200,7 +207,7 @@ mod tests {
         }
     }
 
-    fn with_steps(rights: bool, ends_with: Status) -> WithSteps {
+    fn with_steps(rights: bool, ends_with: Ended) -> WithSteps {
         let steps = RefCell::new(Vec::new());
         WithSteps {
             rights,
@@ -209,9 +216,9 @@ mod tests {
         }
     }
 
-    fn ends_with(status: Status) -> Answer {
+    fn ends_with(ended: impl Into<Ended>) -> Answer {
         Answer {
-            status,
+            ended: ended.into(),
             lines: Vec::new(),
         }
     }
@@ -225,7 +232,7 @@ mod tests {
         let given = answer(Err(BadWords), &[], &NotAsked);
 
         assert_eq!(given, ends_with(Status::BadWords));
-        assert_eq!(given.status.code(), 2);
+        assert_eq!(given.ended.code(), 2);
         assert_eq!(given.output(), "");
         assert_eq!(given.error_output(), "The words were not understood.\n");
         assert_eq!(for_words(&["version", "extra"]), given);
@@ -235,7 +242,7 @@ mod tests {
     fn version_prints_the_packages_version() {
         let given = for_words(&["version"]);
 
-        assert_eq!(given.status, Status::Done);
+        assert_eq!(given.ended, Status::Done);
         assert_eq!(
             given.lines,
             [format!("CCOmem setup {}", env!("CARGO_PKG_VERSION"))]
@@ -252,7 +259,7 @@ mod tests {
         let given = for_words(&["payload"]);
 
         assert_eq!(given, ends_with(Status::NoFiles));
-        assert_eq!(given.status.code(), 10);
+        assert_eq!(given.ended.code(), 10);
         assert_eq!(given.output(), "");
         assert_eq!(
             given.error_output(),
@@ -280,7 +287,7 @@ mod tests {
 
         let given = answer(Ok(Command::Payload), &carried, &NotAsked);
 
-        assert_eq!(given.status, Status::Done);
+        assert_eq!(given.ended, Status::Done);
         assert_eq!(
             given.lines,
             [
@@ -307,7 +314,7 @@ mod tests {
         ] {
             let given = answer(parse(&words), &[], &WithFacts(facts.clone()));
 
-            assert_eq!(given.status, Status::Done);
+            assert_eq!(given.ended, Status::Done);
             assert_eq!(given.lines, plan(&facts, choice));
             assert!(given.lines.len() >= 12);
             assert_eq!(given.output(), given.lines.join("\n") + "\n");
@@ -336,12 +343,12 @@ mod tests {
     #[test]
     fn without_rights_such_a_step_ends_with_3() {
         for (command, _) in BY_SETUP_ITSELF {
-            let pc = with_steps(false, Status::Done);
+            let pc = with_steps(false, Status::Done.into());
             let given = answer(Ok(command), &[], &pc);
 
             assert_eq!(pc.steps.take(), [], "{command:?}");
             assert_eq!(given, ends_with(Status::NotByItself), "{command:?}");
-            assert_eq!(given.status.code(), 3);
+            assert_eq!(given.ended.code(), 3);
             assert_eq!(given.output(), "");
             assert_eq!(
                 given.error_output(),
@@ -350,7 +357,7 @@ mod tests {
         }
     }
 
-    /// With rights the step is taken, once, and its status is the answer.
+    /// With rights the step is taken, once, and the way it ended is the answer.
     #[test]
     fn with_rights_the_step_is_taken() {
         let carried = [Carried {
@@ -359,10 +366,14 @@ mod tests {
             sha256: [0; 32],
         }];
         for (command, step) in BY_SETUP_ITSELF {
-            for status in [Status::Done, Status::StillRunning, Status::NoEntry] {
-                let pc = with_steps(true, status);
+            for ended in [
+                Status::Done.into(),
+                Status::StillRunning.into(),
+                Ended::after(Status::NoEntry, 5),
+            ] {
+                let pc = with_steps(true, ended);
 
-                assert_eq!(answer(Ok(command), &carried, &pc), ends_with(status));
+                assert_eq!(answer(Ok(command), &carried, &pc), ends_with(ended));
                 assert_eq!(pc.steps.take(), [(step, 1)]);
             }
         }
@@ -394,8 +405,8 @@ mod tests {
     #[test]
     fn a_status_is_said_in_one_place_only() {
         for status in Status::ALL {
-            let given = Answer {
-                status,
+            let mut given = Answer {
+                ended: status.into(),
                 lines: vec!["a line".to_string(), "another".to_string()],
             };
 
@@ -405,6 +416,10 @@ mod tests {
             } else {
                 assert_eq!(given.output(), "");
                 assert_eq!(given.error_output(), format!("{}\n", status.sentence()));
+                given.ended.windows = Some(1053);
+                let number = "Windows gave the error number 1053.";
+                let both = format!("{} {number}\n", status.sentence());
+                assert_eq!(given.error_output(), both);
             }
         }
     }

@@ -47,13 +47,14 @@ pub use known::{
 pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 pub use programs::{start_program, Started, Window};
 pub use registry::{
-    has_uninstall_entry, remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry,
-    write_uninstall_entry, Root, UninstallEntry,
+    add_to_search_path, has_uninstall_entry, remove_from_search_path, remove_raw_key,
+    remove_uninstall_entry, set_raw, set_sign_in_entry, write_uninstall_entry, Root,
+    UninstallEntry,
 };
 pub use rights::{elevate_request, run_elevated, ElevateError, ElevateRequest};
 pub use service::{
-    create_or_change, remove, service_start, service_state, start, stop_and_wait, ServiceConfig,
-    ServiceStart, ServiceState,
+    create_or_change, remove, service_start, service_state, start_and_wait, stop_and_wait,
+    ServiceConfig, ServiceStart, ServiceState, SERVICE_NUMBERS,
 };
 pub use tree::{remove_tree, Limits, Removed};
 
@@ -66,13 +67,19 @@ use windows_sys::Win32::Foundation::{GetLastError, WIN32_ERROR};
 pub struct WinError {
     /// The name of the Windows call.
     pub call: &'static str,
-    /// The error number, as Windows gives it.
+    /// The error number, as Windows gives it, or [`NO_NUMBER`].
     pub code: u32,
 }
 
+/// Stands for the number where no call failed: with what Windows gave, setup does not go on.
+pub const NO_NUMBER: u32 = 0;
+
 impl fmt::Display for WinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed with Windows error {}", self.call, self.code)
+        match self.code {
+            NO_NUMBER => write!(f, "setup does not go on with {}", self.call),
+            code => write!(f, "{} failed with Windows error {code}", self.call),
+        }
     }
 }
 
@@ -98,7 +105,7 @@ fn check(call: &'static str, code: WIN32_ERROR) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::WinError;
+    use super::{WinError, NO_NUMBER};
 
     #[test]
     fn an_error_names_the_call_and_the_number() {
@@ -110,6 +117,14 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "OpenProcessToken failed with Windows error 5"
+        );
+        let held_back = WinError {
+            call: "RegSetValueExW",
+            code: NO_NUMBER,
+        };
+        assert_eq!(
+            held_back.to_string(),
+            "setup does not go on with RegSetValueExW"
         );
     }
 }

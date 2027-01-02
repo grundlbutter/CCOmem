@@ -172,6 +172,12 @@ impl Machine for Pc {
     fn remove_aside(&mut self, _: &str) -> Outcome<()> {
         Ok(())
     }
+    fn add_to_search_path(&mut self) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_from_search_path(&mut self) -> Outcome<()> {
+        Ok(())
+    }
     fn install_folder_goes_at_restart(&mut self) -> Outcome<()> {
         Ok(())
     }

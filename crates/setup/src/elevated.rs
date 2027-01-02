@@ -2,18 +2,20 @@
 //! the switch for raw access. Each is written over the trait [`Machine`], in a fixed order.
 //!
 //! Nothing comes in from outside but one of the fixed words. A step that is refused ends
-//! there, and nothing after it is done. A removal goes on after a failure, and says at its
-//! end that something is left.
+//! there, and nothing after it is done. A service that setup stopped is started again only
+//! when the programs cannot be replaced, or when a switch of raw access failed. Where a call
+//! of Windows failed in an install or a switch, its number is given too. A removal goes on
+//! after a failure, and says at its end only what is left.
 
 #![forbid(unsafe_code)]
 
-use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState};
+use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState, WinError};
 
 use crate::carried::{Carried, NAMES};
 use crate::machine::{Machine, Outcome, Place};
-use crate::names::SETUP_FILE;
+use crate::names::{READER_FILE, SETUP_FILE};
 use crate::sha256::Sha256;
-use crate::status::{Left, Status};
+use crate::status::{Ended, Left, Status};
 use crate::words::{Service, Switch};
 
 /// One of the steps, as the words name it.
@@ -49,22 +51,53 @@ impl Step {
             Step::Raw(_) => Status::RawNotSwitched,
         }
     }
+
+    /// Whether the step itself ends with this status. With any other one it did not come to
+    /// its end: something else ended its program, or it never had the rights.
+    pub fn ends_with(self, status: Status) -> bool {
+        match status {
+            Status::Done => true,
+            Status::ReaderNotStarted
+            | Status::NotOnSearchPath
+            | Status::NoFiles
+            | Status::ProgramFolder
+            | Status::StillRunning
+            | Status::BadFile
+            | Status::DataFolder
+            | Status::ServiceNotRegistered
+            | Status::ServiceNotStopped
+            | Status::NoEntry => matches!(self, Step::Install(_)),
+            Status::NotAllRemoved | Status::Left(_) => self == Step::Uninstall,
+            Status::RawNotSwitched => matches!(self, Step::Raw(_)),
+            Status::Cancelled
+            | Status::BadWords
+            | Status::NotByItself
+            | Status::NoDesktop
+            | Status::NotToItsEnd
+            | Status::NotStarted => false,
+        }
+    }
+}
+
+/// The status for a call of Windows that failed, with the number that it gave.
+fn after(status: Status) -> impl Fn(WinError) -> Ended {
+    move |error| Ended::after(status, error.code)
 }
 
 /// Takes one step.
-pub fn take(machine: &mut dyn Machine, carried: &[Carried], step: Step) -> Status {
+pub fn take(machine: &mut dyn Machine, carried: &[Carried], step: Step) -> Ended {
     match step {
         Step::Install(service) => install(machine, carried, service),
-        Step::Uninstall => uninstall(machine),
+        Step::Uninstall => uninstall(machine).into(),
         Step::Raw(switch) => raw(machine, switch == Switch::On),
     }
 }
 
 /// The install.
-pub fn install(machine: &mut dyn Machine, carried: &[Carried], service: Service) -> Status {
+pub fn install(machine: &mut dyn Machine, carried: &[Carried], service: Service) -> Ended {
     match try_install(machine, carried, service) {
-        Ok(()) => Status::Done,
-        Err(status) => status,
+        Ok(()) => Status::Done.into(),
+        Err(ended) => ended,
     }
 }
 
@@ -72,19 +105,30 @@ fn try_install(
     machine: &mut dyn Machine,
     carried: &[Carried],
     service: Service,
-) -> Result<(), Status> {
+) -> Result<(), Ended> {
     if carried.is_empty() {
-        return Err(Status::NoFiles);
+        return Err(Status::NoFiles.into());
     }
 
-    let not_stopped = |_| Status::ServiceNotStopped;
-    let service_before = machine.service_state().map_err(not_stopped)?;
+    let not_stopped = after(Status::ServiceNotStopped);
+    let service_before = machine.service_state().map_err(&not_stopped)?;
+    look_first(machine, carried)?;
     if runs(service_before) {
-        machine.stop_service().map_err(not_stopped)?;
+        machine.stop_service().map_err(&not_stopped)?;
     }
 
     prepare(machine, Place::Install, Status::ProgramFolder)?;
-    let size = put_programs(machine, carried)?;
+    let size = match put_programs(machine, carried) {
+        Ok(size) => size,
+        Err(ended) => {
+            if runs(service_before) {
+                // The old programs are in their places. Whether the reader goes on with them or
+                // not, the install ends with the same status.
+                let _ = machine.start_service();
+            }
+            return Err(ended);
+        }
+    };
 
     prepare_data(machine, service_before != ServiceState::NotInstalled)?;
 
@@ -92,8 +136,35 @@ fn try_install(
     // service, the next install knows that the data folder is setup's own.
     let registered = register(machine, service);
     let entry = machine.write_entry(size);
-    registered.map_err(|_| Status::ServiceNotRegistered)?;
-    entry.map_err(|_| Status::NoEntry)
+    registered.map_err(after(Status::ServiceNotRegistered))?;
+
+    // From here on CCOmem is installed. Each part is done also when one before it failed, and
+    // the first failure in this order is the one to tell of.
+    let started = match service {
+        Service::Auto => machine.start_service(),
+        Service::Manual | Service::NoService => Ok(()),
+    };
+    let on_search_path = machine.add_to_search_path();
+    started.map_err(after(Status::ReaderNotStarted))?;
+    entry.map_err(after(Status::NoEntry))?;
+    on_search_path.map_err(after(Status::NotOnSearchPath))
+}
+
+/// Ends the install before anything is changed when it could not go on later: with a folder
+/// that setup does not trust, or with a program that a person still runs. The reader's own file
+/// is in use for as long as its service runs, so it is looked at after the stop, as all of this
+/// is once more.
+fn look_first(machine: &mut dyn Machine, carried: &[Carried]) -> Result<(), Ended> {
+    let refused = Status::ProgramFolder;
+    match machine.inspect(Place::Install).map_err(after(refused))? {
+        Inspected::Missing => return Ok(()),
+        found if is_ours(Place::Install, found) => {}
+        _ => return Err(refused.into()),
+    }
+    for file in carried.iter().filter(|file| file.name != READER_FILE) {
+        refuse_in_use(machine, file.name)?;
+    }
+    refuse_another_setup(machine).map(|_| ())
 }
 
 /// Whether a service in this state has to be stopped before its file is replaced. One that
@@ -104,13 +175,13 @@ fn runs(state: ServiceState) -> bool {
 
 /// Makes a folder of setup, or takes the one that is there: a real folder that only somebody
 /// with administrator rights can have made. Anything else in its place ends the install.
-fn prepare(machine: &mut dyn Machine, place: Place, refused: Status) -> Result<(), Status> {
-    match machine.inspect(place).map_err(|_| refused)? {
+fn prepare(machine: &mut dyn Machine, place: Place, refused: Status) -> Result<(), Ended> {
+    match machine.inspect(place).map_err(after(refused))? {
         Inspected::Missing => machine.make_folder(place),
         found if is_ours(place, found) => machine.put_access_list(place),
-        _ => return Err(refused),
+        _ => return Err(refused.into()),
     }
-    .map_err(|_| refused)
+    .map_err(after(refused))
 }
 
 /// The data folder, and the reader's folder in it.
@@ -123,20 +194,20 @@ fn prepare(machine: &mut dyn Machine, place: Place, refused: Status) -> Result<(
 /// have made either, and setup makes both after the folder. The service counts too because the
 /// entry can be missing: only the reader puts anything into the folder, and it runs as that
 /// service. Without both, an empty folder is removed, and both folders are made new.
-fn prepare_data(machine: &mut dyn Machine, had_service: bool) -> Result<(), Status> {
-    let refused = |_| Status::DataFolder;
-    if machine.has_entry().map_err(refused)? || had_service {
+fn prepare_data(machine: &mut dyn Machine, had_service: bool) -> Result<(), Ended> {
+    let refused = after(Status::DataFolder);
+    if machine.has_entry().map_err(&refused)? || had_service {
         prepare(machine, Place::Data, Status::DataFolder)?;
         return prepare(machine, Place::Reader, Status::DataFolder);
     }
-    match machine.inspect(Place::Data).map_err(refused)? {
+    match machine.inspect(Place::Data).map_err(&refused)? {
         Inspected::Missing => {}
-        found if is_ours(Place::Data, found) => machine.remove_empty_data().map_err(refused)?,
-        _ => return Err(Status::DataFolder),
+        found if is_ours(Place::Data, found) => machine.remove_empty_data().map_err(&refused)?,
+        _ => return Err(Status::DataFolder.into()),
     }
     // Neither is looked at again: one that somebody put there meanwhile is an error.
-    machine.make_folder(Place::Data).map_err(refused)?;
-    machine.make_folder(Place::Reader).map_err(refused)
+    machine.make_folder(Place::Data).map_err(&refused)?;
+    machine.make_folder(Place::Reader).map_err(&refused)
 }
 
 /// Whether what is in the place of a folder is a real folder with an owner that setup goes on
@@ -160,17 +231,14 @@ fn is_ours(place: Place, found: Inspected) -> bool {
 /// unless it runs from there, and gives their size in bytes. First all are written beside
 /// their places and read back. Only when every one of them is as it should be is the first
 /// one put in its place.
-pub fn put_programs(machine: &mut dyn Machine, carried: &[Carried]) -> Result<u64, Status> {
-    let bad = |_| Status::BadFile;
+pub fn put_programs(machine: &mut dyn Machine, carried: &[Carried]) -> Result<u64, Ended> {
+    let bad = after(Status::BadFile);
     for file in carried {
         refuse_in_use(machine, file.name)?;
     }
-    let from_the_folder = machine.runs_from_install_folder().map_err(bad)?;
-    if !from_the_folder {
-        refuse_in_use(machine, SETUP_FILE)?;
-    }
+    let from_the_folder = refuse_another_setup(machine)?;
 
-    let setup = machine.own_bytes().map_err(bad)?;
+    let setup = machine.own_bytes().map_err(&bad)?;
     let mut files: Vec<New<'_>> = carried
         .iter()
         .map(|file| (file.name, file.bytes, file.sha256))
@@ -184,12 +252,22 @@ pub fn put_programs(machine: &mut dyn Machine, carried: &[Carried]) -> Result<u6
     Ok(programs + setup.len() as u64)
 }
 
+/// Ends the install when the copy of setup in the install folder runs and is not this program.
+/// Gives whether it is.
+fn refuse_another_setup(machine: &mut dyn Machine) -> Result<bool, Ended> {
+    let from_the_folder = machine.runs_from_install_folder();
+    let from_the_folder = from_the_folder.map_err(after(Status::BadFile))?;
+    if !from_the_folder {
+        refuse_in_use(machine, SETUP_FILE)?;
+    }
+    Ok(from_the_folder)
+}
+
 /// Ends the install when a file is in use.
-fn refuse_in_use(machine: &mut dyn Machine, file: &str) -> Result<(), Status> {
-    match machine.in_use(file) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(Status::StillRunning),
-        Err(_) => Err(Status::BadFile),
+fn refuse_in_use(machine: &mut dyn Machine, file: &str) -> Result<(), Ended> {
+    match machine.in_use(file).map_err(after(Status::BadFile))? {
+        false => Ok(()),
+        true => Err(Status::StillRunning.into()),
     }
 }
 
@@ -199,18 +277,26 @@ type New<'a> = (&'a str, &'a [u8], [u8; 32]);
 /// Writes files beside their places, reads them back, and puts them in place. When one is
 /// not as it should be, or cannot be put in place, every new file is removed again and the
 /// old ones are back.
-fn put_files(machine: &mut dyn Machine, files: &[New<'_>]) -> Result<(), Status> {
+fn put_files(machine: &mut dyn Machine, files: &[New<'_>]) -> Result<(), Ended> {
     // Each file that is in its place, and whether there was an old one.
     let mut placed: Vec<(&str, bool)> = Vec::new();
-    let done = matches!(write_new_files(machine, files), Ok(true))
-        && place_files(machine, files, &mut placed).is_ok();
-    if done {
-        for (name, _, _) in files {
-            // The install stands. An old file that is left is removed by the next one.
-            let _ = machine.remove_old(name);
+    let done = write_new_files(machine, files).and_then(|good| {
+        if good {
+            place_files(machine, files, &mut placed)?;
         }
-        return Ok(());
-    }
+        Ok(good)
+    });
+    let failed: Ended = match done {
+        Ok(true) => {
+            for (name, _, _) in files {
+                // The install stands. An old file that is left is removed by the next one.
+                let _ = machine.remove_old(name);
+            }
+            return Ok(());
+        }
+        Ok(false) => Status::BadFile.into(),
+        Err(error) => after(Status::BadFile)(error),
+    };
 
     // Whether this works or not, the install ends with the same status.
     for (name, had_old) in placed.into_iter().rev() {
@@ -220,7 +306,7 @@ fn put_files(machine: &mut dyn Machine, files: &[New<'_>]) -> Result<(), Status>
         let _ = machine.remove_new(name);
         let _ = machine.remove_old(name);
     }
-    Err(Status::BadFile)
+    Err(failed)
 }
 
 /// Writes every new file and reads it back. Gives whether all are what they should be.
@@ -265,10 +351,7 @@ fn register(machine: &mut dyn Machine, service: Service) -> Outcome<()> {
     match service {
         Service::NoService => machine.remove_service(),
         Service::Manual => machine.register_service(ServiceStart::OnDemand),
-        Service::Auto => {
-            machine.register_service(ServiceStart::Automatic)?;
-            machine.start_service()
-        }
+        Service::Auto => machine.register_service(ServiceStart::Automatic),
     }
 }
 
@@ -280,6 +363,7 @@ pub fn uninstall(machine: &mut dyn Machine) -> Status {
         unless(remove_service(machine), Left::SERVICE),
         unless(machine.set_raw(false).is_ok(), Left::ENTRY),
         unless(machine.remove_raw_key().is_ok(), Left::ENTRY),
+        unless(machine.remove_from_search_path().is_ok(), Left::ENTRY),
         unless(machine.remove_entry().is_ok(), Left::ENTRY),
         unless(remove_data(machine), Left::DATA),
         remove_programs(machine),
@@ -368,22 +452,33 @@ fn set_aside(machine: &mut dyn Machine, file: &str, later: &mut bool, stuck: &mu
 }
 
 /// The switch for raw access. The reader reads it when it starts, so a service that runs is
-/// started again. When that fails, raw access is not left switched on.
-pub fn raw(machine: &mut dyn Machine, on: bool) -> Status {
+/// started again. When that fails, raw access is not left switched on, and the service that
+/// ran is stopped and started once more. If both work then, raw access is off: who asked for
+/// that has it.
+pub fn raw(machine: &mut dyn Machine, on: bool) -> Ended {
+    let mut ran = false;
     let mut switch = || -> Outcome<()> {
         machine.set_raw(on)?;
-        if runs(machine.service_state()?) {
+        ran = runs(machine.service_state()?);
+        if ran {
             machine.stop_service()?;
             machine.start_service()?;
         }
         Ok(())
     };
-    if switch().is_ok() {
-        return Status::Done;
-    }
+    let Err(error) = switch() else {
+        return Status::Done.into();
+    };
     if on {
         // Whether this works or not, the status is the same.
         let _ = machine.set_raw(false);
     }
-    Status::RawNotSwitched
+    if ran {
+        let stopped = machine.stop_service();
+        let started = machine.start_service();
+        if !on && stopped.is_ok() && started.is_ok() {
+            return Status::Done.into();
+        }
+    }
+    after(Status::RawNotSwitched)(error)
 }

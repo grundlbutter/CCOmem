@@ -153,6 +153,22 @@ pub fn sign_in_command(install_folder: &FolderPath) -> String {
     command(install_folder.as_str(), QUIET_APP_FILE, RUN_WORD)
 }
 
+/// What a person types into a console to start the app with these words: its name alone where a
+/// console finds it on the search path, and else its whole path.
+pub fn typed_command(install_folder: &FolderPath, by_name: bool, words: &[&str]) -> String {
+    let words = words.join(" ");
+    match APP_FILE.strip_suffix(".exe") {
+        Some(name) if by_name => format!("{name} {words}"),
+        _ => command(install_folder.as_str(), APP_FILE, &words),
+    }
+}
+
+/// The word that the app is started with to say how it stands.
+pub(crate) const STATUS_WORD: &str = "status";
+
+/// The word that the app is started with to go on in the background.
+pub(crate) const START_WORD: &str = "start";
+
 /// The word that the installed setup program is started with to remove CCOmem.
 pub(crate) const UNINSTALL_WORD: &str = "uninstall";
 

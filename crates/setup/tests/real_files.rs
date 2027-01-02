@@ -143,8 +143,8 @@ fn a_file_in_use_stops_it_before_a_write() {
 
     for name in ["ccomemw.exe", "ccomem-setup.exe"] {
         let held = fs::File::open(pc.install.join(name)).expect("it opens");
-        let status = put_programs(&mut pc.machine, &carried());
-        assert_eq!(status, Err(Status::StillRunning), "{name}");
+        let ended = put_programs(&mut pc.machine, &carried());
+        assert_eq!(ended, Err(Status::StillRunning.into()), "{name}");
         drop(held);
         assert_eq!(pc.names().len(), 4);
         for name in NAMES {
@@ -162,9 +162,9 @@ fn one_wrong_file_leaves_the_old_ones() {
     let mut carried = carried();
     carried[2].sha256[31] ^= 1;
 
-    let status = put_programs(&mut pc.machine, &carried);
+    let ended = put_programs(&mut pc.machine, &carried);
 
-    assert_eq!(status, Err(Status::BadFile));
+    assert_eq!(ended, Err(Status::BadFile.into()));
     assert_eq!(pc.names(), NAMES);
     for name in NAMES {
         assert_eq!(pc.read(name), b"MZ old");

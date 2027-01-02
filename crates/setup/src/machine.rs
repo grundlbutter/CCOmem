@@ -28,6 +28,10 @@ use crate::sentences::{
 /// The longest wait for the service to stop, and for it to be gone.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(15);
 
+/// The longest wait for the service to run. Windows itself gives a service 30 seconds to say
+/// its first word.
+const LONGEST_START: Duration = Duration::from_secs(35);
+
 /// The largest file that is read back or copied. Setup itself is the largest: three files of
 /// less than 32 MiB each, and its own code.
 const LARGEST_FILE: u64 = 128 * 1024 * 1024;
@@ -57,7 +61,7 @@ pub trait Machine {
     fn service_state(&mut self) -> Outcome<ServiceState>;
     /// Stops the service and waits until its process has ended.
     fn stop_service(&mut self) -> Outcome<()>;
-    /// Starts the service.
+    /// Starts the service and waits until it runs.
     fn start_service(&mut self) -> Outcome<()>;
     /// Makes the service, or changes the one that is there.
     fn register_service(&mut self, start: ServiceStart) -> Outcome<()>;
@@ -103,6 +107,10 @@ pub trait Machine {
     fn has_entry(&mut self) -> Outcome<bool>;
     /// Removes that entry.
     fn remove_entry(&mut self) -> Outcome<()>;
+    /// Adds the install folder to the machine's search path, unless it is in it already.
+    fn add_to_search_path(&mut self) -> Outcome<()>;
+    /// Takes the install folder out of it.
+    fn remove_from_search_path(&mut self) -> Outcome<()>;
     /// Writes the value that switches raw access on, or removes it.
     fn set_raw(&mut self, on: bool) -> Outcome<()>;
     /// Removes CCOmem's own key of the machine.
@@ -276,7 +284,7 @@ impl Machine for WindowsMachine {
     }
 
     fn start_service(&mut self) -> Outcome<()> {
-        win::start(&self.places.service)
+        win::start_and_wait(&self.places.service, LONGEST_START)
     }
 
     fn register_service(&mut self, start: ServiceStart) -> Outcome<()> {
@@ -368,6 +376,16 @@ impl Machine for WindowsMachine {
 
     fn remove_entry(&mut self) -> Outcome<()> {
         win::remove_uninstall_entry(&self.places.registry, ENTRY)
+    }
+
+    fn add_to_search_path(&mut self) -> Outcome<()> {
+        let folder = self.places.install_folder.as_str();
+        win::add_to_search_path(&self.places.registry, folder)
+    }
+
+    fn remove_from_search_path(&mut self) -> Outcome<()> {
+        let folder = self.places.install_folder.as_str();
+        win::remove_from_search_path(&self.places.registry, folder)
     }
 
     fn set_raw(&mut self, on: bool) -> Outcome<()> {

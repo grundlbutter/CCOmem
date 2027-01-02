@@ -24,7 +24,7 @@ use crate::flows::{self, Flow, OwnFolder, Ports, Rights, SignIn, Starter, Window
 use crate::machine::{hold_own_file, taken, Outcome, Places, WindowsMachine};
 use crate::names::{FolderPath, ENTRY, SETTINGS_FILE, SETUP_FILE};
 use crate::sentences::{CLOSE_BUTTON, WINDOW_TITLE};
-use crate::status::Status;
+use crate::status::{Ended, Status};
 
 /// Whether this process has administrator rights. If Windows does not say, it counts as
 /// having none: the steps that need them are then refused, or Windows is asked for them.
@@ -33,10 +33,10 @@ pub fn has_rights() -> bool {
 }
 
 /// Takes a step with the rights of this process, in the places of this PC.
-pub fn take(step: Step, carried: &[Carried]) -> Status {
+pub fn take(step: Step, carried: &[Carried]) -> Ended {
     match Places::of_this_pc() {
         Some(places) => elevated::take(&mut WindowsMachine::new(places), carried, step),
-        None => step.without_places(),
+        None => step.without_places().into(),
     }
 }
 
@@ -130,7 +130,7 @@ impl Rights for RealRights {
         }
     }
 
-    fn take_here(&mut self, step: Step) -> Status {
+    fn take_here(&mut self, step: Step) -> Ended {
         take(step, carried())
     }
 }

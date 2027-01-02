@@ -31,7 +31,7 @@ use ccomem_setup::elevated::Step;
 use ccomem_setup::flows::Flow;
 use ccomem_setup::machine::facts_of_this_pc;
 use ccomem_setup::plan::Facts;
-use ccomem_setup::status::Status;
+use ccomem_setup::status::{Ended, Status};
 use ccomem_setup::wiring;
 use ccomem_setup::words::parse_os;
 use ccomem_win_setup::{attach_parent_console, keep_memory_out_of_reports, limit_library_search};
@@ -49,7 +49,13 @@ fn main() -> ExitCode {
     let answer = answer(words, carried(), &ThisPc);
 
     print(&answer);
-    ExitCode::from(answer.status.code())
+    let code = answer.ended.code();
+    match u8::try_from(code) {
+        Ok(code) => ExitCode::from(code),
+        // With a number of Windows in it, it is too long for that. Nothing is left to do that
+        // this would leave out.
+        Err(_) => std::process::exit(code as i32),
+    }
 }
 
 /// The PC that this program runs on.
@@ -64,7 +70,7 @@ impl Pc for ThisPc {
         facts_of_this_pc()
     }
 
-    fn take(&self, step: Step, carried: &[Carried]) -> Status {
+    fn take(&self, step: Step, carried: &[Carried]) -> Ended {
         wiring::take(step, carried)
     }
 

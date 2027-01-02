@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use embed_manifest::manifest::{ExecutionLevel, SupportedOS};
+use embed_manifest::manifest::{DpiAwareness, ExecutionLevel, SupportedOS};
 use embed_manifest::{embed_manifest, empty_manifest};
 
 /// The variable that names the folder with the three program files. It is read here, while
@@ -43,9 +43,11 @@ fn build() -> Result<(), String> {
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // The whole manifest: the program runs with the rights of the person who starts it,
-        // and it is made for Windows 10 and 11. Nothing else is asked of Windows.
+        // it is made for Windows 10 and 11, and its windows come out at the scale of the screen
+        // themselves. Without the last one Windows stretches them, and the text is blurred.
         let manifest = empty_manifest()
             .supported_os(SupportedOS::Windows10..=SupportedOS::Windows10)
+            .dpi_awareness(DpiAwareness::PerMonitorV2Only)
             .requested_execution_level(ExecutionLevel::AsInvoker);
         embed_manifest(manifest)
             .map_err(|error| format!("The manifest of the program could not be made: {error}"))?;

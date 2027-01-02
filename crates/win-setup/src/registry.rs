@@ -1,5 +1,6 @@
 //! What setup writes into Windows' registry: the entry in the list of installed programs, the
-//! switch for raw access, and the entry among a person's sign-in programs.
+//! switch for raw access, the entry among a person's sign-in programs, and one folder more in
+//! the search path.
 //!
 //! Each function works under a [`Root`]. The real program uses the machine's half of the
 //! registry and the person's own half. A test uses a key of its own.
@@ -8,13 +9,17 @@ use std::ptr::{from_ref, null, null_mut};
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+    KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
+    REG_VALUE_TYPE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
 };
 
 use crate::text::{bytes_of, wide};
-use crate::{check, Result};
+use crate::{check, Result, WinError, NO_NUMBER};
 
 /// The key of Windows' list of installed programs.
 const INSTALLED: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -27,6 +32,21 @@ const RAW: &str = "RawApi";
 
 /// The key of the programs that Windows starts when a person signs in.
 const SIGN_IN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+
+/// The key of the machine's environment: named settings that every program is handed.
+const ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+/// The value in it that holds the search path: the folders in which Windows looks for a program
+/// that is named without one, with a semicolon between them.
+const SEARCH_PATH: &str = "Path";
+
+/// The longest search path that setup makes, in UTF-16 units. Windows' command shell takes no
+/// longer one than twice that. Windows hands it the machine's path with the settings in it
+/// filled in and the person's own path behind it, so room is left for both.
+const LONGEST_SEARCH_PATH: usize = 4096;
+
+/// The longest one that it reads. Windows hands no program a longer setting.
+const LONGEST_SETTING: usize = 32767;
 
 /// Where in the registry setup works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +115,8 @@ impl Root {
         Ok(key)
     }
 
-    /// Whether a key is there.
-    fn has_key(&self, path: &str) -> Result<bool> {
+    /// Opens a key that is there, for this kind of access.
+    fn open(&self, path: &str, access: u32) -> Result<Key> {
         let path = wide(format!("{}{path}", self.below))?;
         let mut key = Key(null_mut());
         // SAFETY: the path ends with a zero, and `key.0` is a place for one handle.
@@ -105,35 +125,29 @@ impl Root {
                 self.half(),
                 path.as_ptr(),
                 0,
-                KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                access | KEY_WOW64_64KEY,
                 &mut key.0,
             )
         };
-        if is_missing(answer) {
-            return Ok(false);
+        check("RegOpenKeyExW", answer).map(|()| key)
+    }
+
+    /// Whether a key is there.
+    fn has_key(&self, path: &str) -> Result<bool> {
+        match self.open(path, KEY_QUERY_VALUE) {
+            Ok(_) => Ok(true),
+            Err(error) if is_missing(error.code) => Ok(false),
+            Err(error) => Err(error),
         }
-        check("RegOpenKeyExW", answer).map(|()| true)
     }
 
     /// Removes one value. A value or a key that is not there is no error.
     fn remove_value(&self, path: &str, name: &str) -> Result<()> {
-        let path = wide(format!("{}{path}", self.below))?;
         let name = wide(name)?;
-        let mut key = Key(null_mut());
-        // SAFETY: the path ends with a zero, and `key.0` is a place for one handle.
-        let answer = unsafe {
-            RegOpenKeyExW(
-                self.half(),
-                path.as_ptr(),
-                0,
-                KEY_SET_VALUE | KEY_WOW64_64KEY,
-                &mut key.0,
-            )
+        let key = match self.open(path, KEY_SET_VALUE) {
+            Err(error) if is_missing(error.code) => return Ok(()),
+            opened => opened?,
         };
-        if is_missing(answer) {
-            return Ok(());
-        }
-        check("RegOpenKeyExW", answer)?;
         // SAFETY: the key is open, and the name ends with a zero.
         let answer = unsafe { RegDeleteValueW(key.0, name.as_ptr()) };
         if is_missing(answer) {
@@ -176,8 +190,13 @@ impl Drop for Key {
 impl Key {
     /// Writes a value that is a text.
     fn text(&self, name: &str, text: &str) -> Result<()> {
-        let (name, text) = (wide(name)?, wide(text)?);
-        let length = bytes_of(&text)?;
+        self.units(name, REG_SZ, &wide(text)?)
+    }
+
+    /// Writes a value of this kind that is a text in UTF-16 units, with a zero at its end.
+    fn units(&self, name: &str, kind: REG_VALUE_TYPE, units: &[u16]) -> Result<()> {
+        let name = wide(name)?;
+        let length = bytes_of(units)?;
         // SAFETY: the key is open, the name ends with a zero, and the text is as long as the
         // length given.
         let answer = unsafe {
@@ -185,12 +204,44 @@ impl Key {
                 self.0,
                 name.as_ptr(),
                 0,
-                REG_SZ,
-                text.as_ptr().cast(),
+                kind,
+                units.as_ptr().cast(),
                 length,
             )
         };
         check("RegSetValueExW", answer)
+    }
+
+    /// Reads a value that is a text, as it is written: its kind, and its units but for the zeros
+    /// at its end. A value of another kind is an error, and so is one that is longer than `most`.
+    fn read_units(&self, name: &str, most: usize) -> Result<(REG_VALUE_TYPE, Vec<u16>)> {
+        let name = wide(name)?;
+        let mut units = vec![0_u16; most + 1];
+        let (mut kind, mut length) = (0, bytes_of(&units)?);
+        // SAFETY: the key is open and the name ends with a zero. `kind` and `length` are places
+        // for one number each, and `units` may be written and is as long as `length` says.
+        let answer = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                null(),
+                &mut kind,
+                units.as_mut_ptr().cast(),
+                &mut length,
+            )
+        };
+        check("RegQueryValueExW", answer)?;
+        if !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+            return Err(WinError {
+                call: "RegQueryValueExW",
+                code: NO_NUMBER,
+            });
+        }
+        // Nobody promises that there is a zero, or only one.
+        units.truncate(length as usize / 2);
+        let text = units.iter().rposition(|unit| *unit != 0);
+        units.truncate(text.map_or(0, |last| last + 1));
+        Ok((kind, units))
     }
 
     /// Writes a value that is a whole number.
@@ -268,6 +319,118 @@ pub fn remove_raw_key(root: &Root) -> Result<()> {
     root.remove_key(OWN)
 }
 
+/// Adds a folder at the end of the machine's search path, unless it is in it already. So a
+/// person can start its programs in every console by their name.
+pub fn add_to_search_path(root: &Root, folder: &str) -> Result<()> {
+    change_search_path(root, |path| match with_folder(path, folder) {
+        Some(longer) if longer.len() > LONGEST_SEARCH_PATH => Err(WinError {
+            call: "RegSetValueExW",
+            code: NO_NUMBER,
+        }),
+        changed => Ok(changed),
+    })
+}
+
+/// Takes a folder out of the machine's search path. All else in it stays as it was.
+pub fn remove_from_search_path(root: &Root, folder: &str) -> Result<()> {
+    change_search_path(root, |path| Ok(without_folder(path, folder)))
+}
+
+/// Writes the machine's search path as `change` makes it. `None` leaves it as it is. Its kind
+/// stays: the usual one lets the path name folders by a setting, such as `%SystemRoot%`.
+fn change_search_path(
+    root: &Root,
+    change: impl Fn(&[u16]) -> Result<Option<Vec<u16>>>,
+) -> Result<()> {
+    let key = root.open(ENVIRONMENT, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let (kind, units) = key.read_units(SEARCH_PATH, LONGEST_SETTING)?;
+    // For Windows it ends at the first zero.
+    let path = units.split(|unit| *unit == 0).next().unwrap_or_default();
+    let Some(mut changed) = change(path)? else {
+        return Ok(());
+    };
+    if path.len() < units.len() {
+        // Something stands behind that zero, and it would be lost. It is not setup's to remove.
+        return Err(WinError {
+            call: "RegSetValueExW",
+            code: NO_NUMBER,
+        });
+    }
+    changed.push(0);
+    key.units(SEARCH_PATH, kind, &changed)?;
+    if *root == Root::machine() {
+        tell_of_the_environment();
+    }
+    Ok(())
+}
+
+/// Tells the programs with windows that the environment changed. The one that starts programs
+/// for the person then hands the new one to each console that it opens. Whoever does not
+/// listen learns it after the next sign-in.
+fn tell_of_the_environment() {
+    let Ok(what) = wide("Environment") else {
+        return;
+    };
+    // SAFETY: the text ends with a zero and lives until after the call, and the call may be
+    // given no place for an answer.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            what.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            null_mut(),
+        )
+    };
+}
+
+/// What stands between the folders of a search path.
+const BETWEEN: u16 = b';' as u16;
+
+/// A search path with a folder more at its end, or `None` when the folder is in it.
+fn with_folder(path: &[u16], folder: &str) -> Option<Vec<u16>> {
+    if path
+        .split(|unit| *unit == BETWEEN)
+        .any(|part| names(part, folder))
+    {
+        return None;
+    }
+    let mut longer = path.to_vec();
+    // Some end with a semicolon, and then this one does too.
+    let ends = path.last() == Some(&BETWEEN);
+    if !ends && !path.is_empty() {
+        longer.push(BETWEEN);
+    }
+    longer.extend(folder.encode_utf16());
+    if ends {
+        longer.push(BETWEEN);
+    }
+    Some(longer)
+}
+
+/// A search path without a folder, or `None` when the folder is not in it.
+fn without_folder(path: &[u16], folder: &str) -> Option<Vec<u16>> {
+    let parts = path.split(|unit| *unit == BETWEEN);
+    let (all, others) = (
+        parts.clone().count(),
+        parts
+            .filter(|part| !names(part, folder))
+            .collect::<Vec<_>>(),
+    );
+    (others.len() < all).then(|| others.join(&BETWEEN))
+}
+
+/// Whether a part of a search path names this folder. Small and large letters are the same,
+/// and quotes around it or a backslash at its end change nothing.
+fn names(part: &[u16], folder: &str) -> bool {
+    String::from_utf16(part).is_ok_and(|part| {
+        let part = part.trim_matches(['"', ' ']).trim_end_matches('\\');
+        part.eq_ignore_ascii_case(folder)
+    })
+}
+
 /// Writes the command that Windows starts when this person signs in, or removes it.
 pub fn set_sign_in_entry(root: &Root, name: &str, command: Option<&str>) -> Result<()> {
     match command {
@@ -280,15 +443,16 @@ pub fn set_sign_in_entry(root: &Root, name: &str, command: Option<&str>) -> Resu
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
     use windows_sys::Win32::System::Registry::{
-        RegDeleteTreeW, RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ,
-        RRF_RT_ANY,
+        RegDeleteTreeW, RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD,
+        REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY,
     };
 
     use super::{
-        has_uninstall_entry, remove_raw_key, remove_uninstall_entry, set_raw, set_sign_in_entry,
-        wide, write_uninstall_entry, Root, UninstallEntry, INSTALLED, OWN, SIGN_IN,
+        add_to_search_path, has_uninstall_entry, remove_from_search_path, remove_raw_key,
+        remove_uninstall_entry, set_raw, set_sign_in_entry, wide, write_uninstall_entry, Root,
+        UninstallEntry, ENVIRONMENT, INSTALLED, LONGEST_SEARCH_PATH, LONGEST_SETTING, OWN, SIGN_IN,
     };
 
     /// A key of this test's own. It is removed when the test ends, also when it fails.
@@ -312,7 +476,7 @@ mod tests {
         fn value(&self, path: &str, name: &str) -> Result<(u32, Vec<u8>), u32> {
             let path = wide(format!("{}\\{path}", self.0)).expect("a path");
             let name = wide(name).expect("a name");
-            let (mut kind, mut bytes, mut length) = (0, vec![0_u8; 1024], 1024);
+            let (mut kind, mut bytes, mut length) = (0, vec![0_u8; 131072], 131072);
             // SAFETY: both texts end with a zero, `kind` and `length` are places for one
             // number each, and `bytes` may be written and is as long as `length` says.
             let answer = unsafe {
@@ -320,7 +484,7 @@ mod tests {
                     HKEY_CURRENT_USER,
                     path.as_ptr(),
                     name.as_ptr(),
-                    RRF_RT_ANY,
+                    RRF_RT_ANY | RRF_NOEXPAND,
                     &mut kind,
                     bytes.as_mut_ptr().cast(),
                     &mut length,
@@ -371,6 +535,155 @@ mod tests {
         );
         assert_eq!(OWN, "SOFTWARE\\CCOmem");
         assert_eq!(SIGN_IN, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run");
+        assert_eq!(
+            ENVIRONMENT,
+            "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+        );
+    }
+
+    const FOLDER: &str = "X:\\Program Files\\CCOmem";
+
+    /// Writes a search path of this kind, and gives the function that reads it back.
+    fn search_path<'a>(
+        test: &'a TestKey,
+        kind: u32,
+        units: &[u16],
+    ) -> impl Fn() -> (u32, Vec<u16>) + 'a {
+        let key = test.root().make(ENVIRONMENT).expect("a key");
+        key.units("Path", kind, units).expect("it is written");
+        || {
+            let (kind, bytes) = test.value(ENVIRONMENT, "Path").expect("a search path");
+            let units = bytes.as_chunks::<2>().0.iter();
+            (kind, units.map(|unit| u16::from_le_bytes(*unit)).collect())
+        }
+    }
+
+    /// The folder comes at the end, once, and after the removal the path is what it was to the
+    /// last letter. Every folder of other programs stays as it is written.
+    #[test]
+    fn the_search_path_comes_back_as_it_was() {
+        let windows = "%SystemRoot%\\system32;%SystemRoot%;X:\\Made Up\\bin";
+        for (before, after) in [
+            (windows.to_string(), format!("{windows};{FOLDER}")),
+            (format!("{windows};"), format!("{windows};{FOLDER};")),
+            // Odd, and not setup's to tidy up.
+            (format!("{windows};;"), format!("{windows};;{FOLDER};")),
+            (
+                format!(";\"{windows}\" "),
+                format!(";\"{windows}\" ;{FOLDER}"),
+            ),
+            (String::new(), FOLDER.to_string()),
+            (";".to_string(), format!(";{FOLDER};")),
+            // A folder whose name begins the same is another one.
+            (format!("{FOLDER}2"), format!("{FOLDER}2;{FOLDER}")),
+            (format!("{FOLDER}\\bin"), format!("{FOLDER}\\bin;{FOLDER}")),
+        ] {
+            for kind in [REG_EXPAND_SZ, REG_SZ] {
+                let test = TestKey::new();
+                let (before, after) = (wide(&before).unwrap(), wide(&after).unwrap());
+                let path = search_path(&test, kind, &before);
+                for _ in 0..2 {
+                    assert_eq!(add_to_search_path(&test.root(), FOLDER), Ok(()));
+                    assert_eq!(path(), (kind, after.clone()));
+                }
+                for _ in 0..2 {
+                    assert_eq!(remove_from_search_path(&test.root(), FOLDER), Ok(()));
+                    assert_eq!(path(), (kind, before.clone()));
+                }
+            }
+        }
+    }
+
+    /// Somebody wrote the folder into the path themselves. It is not added again, and goes with
+    /// the folder, wherever it stands.
+    #[test]
+    fn a_folder_in_it_is_not_added_again() {
+        for named in [
+            "x:\\program files\\ccomem",
+            "X:\\Program Files\\CCOmem\\",
+            "\"X:\\Program Files\\CCOmem\"",
+            " X:\\PROGRAM FILES\\CCOMEM",
+        ] {
+            for (path, rest) in [
+                (format!("{named};X:\\Made Up"), "X:\\Made Up"),
+                (format!("X:\\Made Up;{named}"), "X:\\Made Up"),
+                (format!("X:\\One;{named};X:\\Two;"), "X:\\One;X:\\Two;"),
+                (named.to_string(), ""),
+            ] {
+                let test = TestKey::new();
+                let units = wide(&path).unwrap();
+                let read = search_path(&test, REG_EXPAND_SZ, &units);
+                assert_eq!(add_to_search_path(&test.root(), FOLDER), Ok(()));
+                assert_eq!(read(), (REG_EXPAND_SZ, units), "{path}");
+                assert_eq!(remove_from_search_path(&test.root(), FOLDER), Ok(()));
+                assert_eq!(read(), (REG_EXPAND_SZ, wide(rest).unwrap()), "{path}");
+            }
+        }
+    }
+
+    /// Where the path is not what it should be, nothing is written.
+    #[test]
+    fn an_odd_search_path_stays_as_it_is() {
+        let error = |test: &TestKey| {
+            let root = test.root();
+            let removed = remove_from_search_path(&root, FOLDER).map_err(|error| error.code);
+            let added = add_to_search_path(&root, FOLDER).map_err(|error| error.code);
+            (added, removed)
+        };
+        // No key, and a key without a path.
+        let test = TestKey::new();
+        let missing = Err(ERROR_FILE_NOT_FOUND);
+        assert_eq!(error(&test), (missing, missing));
+        assert_eq!(test.root().has_key(ENVIRONMENT), Ok(false));
+        let key = test.root().make(ENVIRONMENT).unwrap();
+        assert_eq!(error(&test), (missing, missing));
+        test.holds_no(ENVIRONMENT, "Path");
+        // No text. Windows did not fail then, so there is no number of its own.
+        key.number("Path", 7).unwrap();
+        let odd = Err(0);
+        assert_eq!(error(&test), (odd, odd));
+        test.holds_number(ENVIRONMENT, "Path", 7);
+
+        // Without a zero at its end it is read to its end, and two there are as good as one.
+        for units in ["X:\\A", "X:\\A\0\0"] {
+            let units: Vec<u16> = units.encode_utf16().collect();
+            let path = search_path(&test, REG_SZ, &units);
+            assert_eq!(add_to_search_path(&test.root(), FOLDER), Ok(()));
+            let expected = wide(format!("X:\\A;{FOLDER}")).unwrap();
+            assert_eq!(path(), (REG_SZ, expected));
+        }
+
+        // What stands behind a zero would be lost by any change, so there is none.
+        for (first, answer) in [
+            (String::from("X:\\A"), (odd, Ok(()))),
+            (format!("X:\\A;{FOLDER}"), (Ok(()), odd)),
+        ] {
+            let units: Vec<u16> = format!("{first}\0X:\\B\0").encode_utf16().collect();
+            let path = search_path(&test, REG_SZ, &units);
+            assert_eq!(error(&test), answer, "{first}");
+            assert_eq!(path(), (REG_SZ, units));
+        }
+
+        // As long as it may be after the folder is added, one letter more, and far too long.
+        let room = LONGEST_SEARCH_PATH - FOLDER.len() - 1;
+        for (length, added) in [
+            (room, Ok(())),
+            (room + 1, odd),
+            (LONGEST_SETTING, odd),
+            (LONGEST_SETTING + 1, Err(ERROR_MORE_DATA)),
+        ] {
+            let units = wide("a".repeat(length)).unwrap();
+            let path = search_path(&test, REG_EXPAND_SZ, &units);
+            let answer = add_to_search_path(&test.root(), FOLDER);
+            assert_eq!(answer.map_err(|error| error.code), added, "{length}");
+            assert_eq!(path().1 == units, added.is_err(), "{length}");
+        }
+
+        // Other programs made it longer since. The folder is taken out all the same.
+        let others = "a".repeat(LONGEST_SEARCH_PATH);
+        let path = search_path(&test, REG_SZ, &wide(format!("{FOLDER};{others}")).unwrap());
+        assert_eq!(remove_from_search_path(&test.root(), FOLDER), Ok(()));
+        assert_eq!(path(), (REG_SZ, wide(others).unwrap()));
     }
 
     #[test]

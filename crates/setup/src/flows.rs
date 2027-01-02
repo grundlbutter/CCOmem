@@ -18,11 +18,11 @@ use ccomem_win_ui::{Choices, ChoicesWords, DefaultButton, Message, MessageAnswer
 use crate::elevated::Step;
 use crate::machine::Outcome;
 use crate::names::{
-    sign_in_command, FolderPath, APP_FILE, HOME_ASSISTANT_WORDS, LINK_WORD, QUIET_APP_FILE,
-    RUN_WORD, START_KEY, STOP_WORD, UNLINK_WORD,
+    sign_in_command, typed_command, FolderPath, APP_FILE, HOME_ASSISTANT_WORDS, LINK_WORD,
+    QUIET_APP_FILE, RUN_WORD, START_KEY, START_WORD, STATUS_WORD, STOP_WORD, UNLINK_WORD,
 };
 use crate::sentences as say;
-use crate::status::{Left, Status};
+use crate::status::{Ended, Left, Status};
 use crate::words::{Choice, Switch};
 
 /// The site that CCOmem sends to when the person's settings name no other.
@@ -84,7 +84,7 @@ pub trait Rights {
     /// its end, and gives the number it ended with.
     fn ask_windows(&mut self, words: &[&str]) -> Result<u32, ElevateError>;
     /// Takes the step in this process, which has the rights.
-    fn take_here(&mut self, step: Step) -> Status;
+    fn take_here(&mut self, step: Step) -> Ended;
 }
 
 /// The entry among the programs that start when this person signs in.
@@ -152,18 +152,19 @@ impl Ports<'_> {
     }
 
     /// Takes a step with administrator rights: here when this process has them, and else by
-    /// having Windows ask. A number that is none of setup's own stands for a step that did
-    /// not run as it should.
-    fn with_rights(&mut self, step: Step) -> Result<Status, ElevateError> {
+    /// having Windows ask. A number that the step never ends with stands for one that did not
+    /// come to its end.
+    fn with_rights(&mut self, step: Step) -> Result<Ended, ElevateError> {
         if self.rights.is_elevated() {
             return Ok(self.rights.take_here(step));
         }
         let code = self.rights.ask_windows(step.words())?;
-        let ended = Status::from_code(code).filter(|status| {
-            // Only a removal leaves something behind.
-            step == Step::Uninstall || !matches!(status, Status::Left(_))
-        });
-        Ok(ended.unwrap_or(Status::NotStarted))
+        Ok(match Ended::from_code(code) {
+            Some(ended) if step.ends_with(ended.status) => ended,
+            // One of setup's own: the step did not begin with the rights, or not at all.
+            Some(_) => Status::NotToItsEnd.into(),
+            None => Ended::after(Status::NotToItsEnd, code),
+        })
     }
 
     /// Ends the app that runs for this Windows account, so that its files are not in use.
@@ -258,47 +259,85 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     // nothing comes of this install.
     let started_with_windows =
         ports.store.get(START_KEY) == Some(Choice::StartWithWindows.start().into());
-    let start_again = ports.stop_app() && started_with_windows;
+    let stopped = ports.stop_app();
+    let start_again = stopped && started_with_windows;
 
     // The part with administrator rights.
     let answer = ports.with_rights(Step::Install(choice.service()));
-    if start_again && !matches!(answer, Ok(Status::Done | Status::NoEntry)) {
+    let installed = answer.is_ok_and(|ended| ended.status.is_installed());
+    if start_again && !installed {
         // It was not asked for, so a failure is not worth a window.
         ports.start_app();
     }
-    let status = match answer {
-        Ok(status) => status,
+    // Said where nothing came of this install. Nobody knows whether an earlier one could put the
+    // folder into the search path, so the command names the whole path.
+    let to_start = (stopped && !start_again).then(|| {
+        let command = typed_command(ports.install_folder, false, &[START_WORD]);
+        say::start_it_yourself(&command)
+    });
+    let to_start = to_start.as_deref();
+    let ended = match answer {
+        Ok(ended) => ended,
         Err(ElevateError::Declined) => {
-            ports.tell(say::NOTHING_INSTALLED, "");
+            ports.tell(say::NOTHING_INSTALLED, to_start.unwrap_or_default());
             return Status::Cancelled;
         }
         Err(ElevateError::Failed(number)) => {
             ports.tell(
                 &say::with_windows_error(Status::NotStarted.sentence(), number),
-                "",
+                to_start.unwrap_or_default(),
             );
             return Status::NotStarted;
         }
     };
-    if !matches!(status, Status::Done | Status::NoEntry) {
-        let programs_are_there =
-            matches!(status, Status::DataFolder | Status::ServiceNotRegistered);
-        let text = if programs_are_there {
-            say::PROGRAMS_ARE_THERE
-        } else {
-            ""
-        };
-        ports.tell(status.sentence(), text);
+    let status = ended.status;
+    let sentence = ended.sentence();
+    if !installed {
+        let to_end = typed_command(ports.install_folder, false, &[STOP_WORD]);
+        let to_end = say::end_it_first(&to_end);
+        let not_running = to_start.map(|_| say::NOT_RUNNING_NOW);
+        let mut said = Vec::new();
+        match status {
+            // That none runs now would contradict the sentence.
+            Status::StillRunning => said.extend([&*to_end, say::THEN_SETUP_AGAIN]),
+            // The earlier install stands as it was.
+            Status::NoFiles | Status::BadFile | Status::ServiceNotStopped => said.extend(to_start),
+            Status::DataFolder | Status::ServiceNotRegistered => {
+                said.push(say::PROGRAMS_ARE_THERE);
+                said.extend(not_running);
+            }
+            Status::NotToItsEnd => {
+                said.push(say::NOT_KNOWN_HOW_FAR);
+                said.extend(not_running);
+            }
+            _ => said.extend(not_running),
+        }
+        ports.tell(&sentence, &said.join("\n\n"));
         return status;
     }
 
+    // Setup tells of one thing that is missing, and the folder may be another. So a console is
+    // sure to find the app by its name only when all was done.
+    let typed = |words: &[&str]| typed_command(ports.install_folder, status == Status::Done, words);
+    let the_command = say::the_command(&typed(&[STATUS_WORD]));
+    let to_start = say::not_running_to_start(&typed(&[START_WORD]));
+    let to_link = say::app_not_started_with_rights(&typed(&[LINK_WORD]));
+    let to_set_up = say::home_assistant_yourself(&typed(&HOME_ASSISTANT_WORDS));
+
     // As the person. A failure here is said, and the install stands.
-    let mut said = vec![say::SENT_WHILE_LINKED];
+    let mut main = say::INSTALLED;
+    let mut said = Vec::new();
+    if status == Status::ReaderNotStarted {
+        // Nothing works before this is cured, so it comes first.
+        main = &sentence;
+        said.push(say::RESTART_FOR_THE_READER);
+    }
+    said.push(say::SENT_WHILE_LINKED);
     if chosen.home_assistant {
         said.push(say::SENT_TO_HOME_ASSISTANT);
     }
-    if status == Status::NoEntry {
-        said.push(status.sentence());
+    if matches!(status, Status::NoEntry | Status::NotOnSearchPath) {
+        said.push(&sentence);
     }
     // In the person's own folder any program of theirs can put a link that leads somewhere
     // else. So nothing is written there with administrator rights, and CCOmem asks again: a
@@ -321,21 +360,25 @@ pub fn install(ports: &mut Ports<'_>, with_service: bool) -> Status {
     // The app talks to a site, and nothing that does may have administrator rights. A
     // program that this process starts would have them too.
     if elevated {
-        said.push(say::APP_NOT_STARTED_WITH_RIGHTS);
+        said.push(&to_link);
         said.push(say::NOTHING_KEPT_WITH_RIGHTS);
         if chosen.home_assistant {
-            said.push(say::HOME_ASSISTANT_YOURSELF);
+            said.push(&to_set_up);
         }
         if with_windows && sign_in_set {
             said.push(say::STARTS_AT_NEXT_SIGN_IN);
         }
-        ports.tell(say::INSTALLED, &said.join("\n\n"));
+        ports.tell(main, &said.join("\n\n"));
         return status;
     }
 
+    said.push(&the_command);
+    if stopped && !with_windows {
+        said.push(&to_start);
+    }
     let link = ports.windows.message(&Message {
         title: say::WINDOW_TITLE,
-        main: say::INSTALLED,
+        main,
         text: &said.join("\n\n"),
         yes: say::LINK_NOW_BUTTON,
         no: Some(say::CLOSE_BUTTON),
@@ -436,7 +479,10 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
     }
 
     let (main, status) = match ports.with_rights(Step::Uninstall) {
-        Ok(status @ (Status::Done | Status::NotAllRemoved | Status::Left(_))) => {
+        Ok(Ended {
+            status: status @ (Status::Done | Status::NotAllRemoved | Status::Left(_)),
+            ..
+        }) => {
             let own_files = match (own_files_too, unlinked) {
                 (false, _) => OwnFiles::NotAskedFor,
                 (true, false) => OwnFiles::StillLinked,
@@ -444,7 +490,7 @@ pub fn uninstall(ports: &mut Ports<'_>) -> Status {
             };
             return after_the_removal(ports, status, own_files, said);
         }
-        Ok(status) => (status.sentence().to_string(), status),
+        Ok(ended) => (ended.sentence(), ended.status),
         // "Nothing was changed" would not be true any more.
         Err(ElevateError::Declined) => (say::NOT_REMOVED.to_string(), Status::NotAllRemoved),
         Err(ElevateError::Failed(number)) => (
@@ -563,7 +609,7 @@ pub fn raw(ports: &mut Ports<'_>, switch: Switch) -> Status {
     }
 
     match ports.with_rights(Step::Raw(switch)) {
-        Ok(Status::Done) => {
+        Ok(ended) if ended == Status::Done => {
             let now = match switch {
                 Switch::On => say::RAW_IS_ON,
                 Switch::Off => say::RAW_IS_OFF,
@@ -571,9 +617,9 @@ pub fn raw(ports: &mut Ports<'_>, switch: Switch) -> Status {
             ports.tell(now, "");
             Status::Done
         }
-        Ok(status) => {
-            ports.tell(status.sentence(), "");
-            status
+        Ok(ended) => {
+            ports.tell(&ended.sentence(), "");
+            ended.status
         }
         Err(ElevateError::Declined) => {
             ports.tell(Status::Cancelled.sentence(), "");

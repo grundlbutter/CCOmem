@@ -112,9 +112,21 @@ pub fn plan(facts: &Facts, choice: Choice) -> Vec<String> {
         shown(&facts.local_data_folder, say::LOCAL_DATA_FOLDER_NOT_ASKED),
         FOLDER,
     );
-    let mut steps = vec![say::PLAN_ASK_FOR_RIGHTS.to_string()];
+    let programs = facts
+        .programs
+        .map(|program| within(facts.install_folder, program));
+    let may_run = programs.iter().any(|program| *program != Seen::Absent);
+    let mut steps = Vec::new();
+    if may_run {
+        steps.push(say::plan_end_the_app());
+    }
+    steps.push(say::PLAN_ASK_FOR_RIGHTS.to_string());
 
-    // With administrator rights: the service is stopped before anything of it is replaced.
+    // With administrator rights: what could end the install is looked at first, and the service
+    // is stopped before anything of it is replaced.
+    if may_run {
+        steps.push(say::plan_check_nothing_runs(&install));
+    }
     match facts.service {
         ServiceSeen::Present(_) => steps.push(say::plan_stop_service(SERVICE)),
         ServiceSeen::NotLookedAt => steps.push(say::plan_stop_service_if_any(SERVICE)),
@@ -127,12 +139,6 @@ pub fn plan(facts: &Facts, choice: Choice) -> Vec<String> {
         Seen::Present => say::plan_use_install_folder(&install),
         Seen::NotLookedAt => say::plan_make_or_use_folder(&install),
     });
-    let programs = facts
-        .programs
-        .map(|program| within(facts.install_folder, program));
-    if programs.iter().any(|program| *program != Seen::Absent) {
-        steps.push(say::PLAN_CHECK_NOTHING_RUNS.to_string());
-    }
     for (name, program) in NAMES.into_iter().zip(programs) {
         let file = inside(&install, name);
         steps.push(match program {
@@ -196,6 +202,7 @@ pub fn plan(facts: &Facts, choice: Choice) -> Vec<String> {
         SETUP_FILE,
         UNINSTALL_WORD,
     )));
+    steps.push(say::plan_add_to_search_path(&install));
 
     // As the person, without administrator rights: their settings and their sign-in entry.
     match facts.settings_folder {
@@ -262,6 +269,14 @@ mod tests {
 
     const RIGHTS: &str =
         "1. Ask Windows for administrator rights, once, unless setup was started with them.";
+
+    /// Where a program of CCOmem may be there already, its end comes first.
+    const APP_ENDS: &str = concat!(
+        "1. Have the CCOmem that runs for this Windows account end. If setup was started with ",
+        "administrator rights, it leaves that out.",
+    );
+    const THEN_RIGHTS: &str =
+        "2. Ask Windows for administrator rights, once, unless setup was started with them.";
 
     fn folder(path: &str) -> Option<FolderPath> {
         Some(FolderPath::new(path).expect("a full path"))
@@ -330,19 +345,24 @@ mod tests {
                 r#""X:\Program Files\CCOmem\ccomem-setup.exe" uninstall"#,
             ),
             concat!(
-                r"11. Make the folder X:\People\alpha\Local Data\CCOmem for your own CCOmem ",
+                r"11. Add the folder X:\Program Files\CCOmem to the machine's search path, ",
+                "unless it is in it already. So a console window that is opened from the Start ",
+                "menu after that finds ccomem by its name.",
+            ),
+            concat!(
+                r"12. Make the folder X:\People\alpha\Local Data\CCOmem for your own CCOmem ",
                 "settings. If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                r#"12. Keep your answer to the notice and "start" = "windows" in "#,
+                r#"13. Keep your answer to the notice and "start" = "windows" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                "13. Write the sign-in entry CCOmem for your Windows account. Its command: ",
+                "14. Write the sign-in entry CCOmem for your Windows account. Its command: ",
                 r#""X:\Program Files\CCOmem\ccomemw.exe" run"#,
             ),
-            "14. Start CCOmem with that command.",
+            "15. Start CCOmem with that command.",
         ];
         assert_eq!(lines, expected);
     }
@@ -352,59 +372,64 @@ mod tests {
         let lines = plan(&all_there(StartType::Automatic), Choice::StartWhenAsked);
 
         let expected = [
-            RIGHTS,
+            APP_ENDS,
+            THEN_RIGHTS,
             concat!(
-                "2. Stop the service CCOmemReader if it is running, and wait up to 15 seconds ",
+                r"3. Check that no CCOmem program in the folder X:\Program Files\CCOmem is ",
+                "still running except the reader. If one is, stop there and change nothing.",
+            ),
+            concat!(
+                "4. Stop the service CCOmemReader if it is running, and wait up to 15 seconds ",
                 "for it to stop.",
             ),
             concat!(
-                r"3. Use the folder X:\Program Files\CCOmem, which is there already. It must ",
+                r"5. Use the folder X:\Program Files\CCOmem, which is there already. It must ",
                 "be a real folder that belongs to administrators, the system or Windows' own ",
                 "installer, or setup stops here. Its access is set again: only administrators ",
                 "and the system can change what is in it.",
             ),
+            r"6. Replace X:\Program Files\CCOmem\ccomem-reader.exe.",
+            r"7. Replace X:\Program Files\CCOmem\ccomem.exe.",
+            r"8. Replace X:\Program Files\CCOmem\ccomemw.exe.",
             concat!(
-                "4. Have the CCOmem that runs for this Windows account end. Then check that ",
-                "no CCOmem program in that folder is still running. If one is, stop and write ",
-                "nothing.",
-            ),
-            r"5. Replace X:\Program Files\CCOmem\ccomem-reader.exe.",
-            r"6. Replace X:\Program Files\CCOmem\ccomem.exe.",
-            r"7. Replace X:\Program Files\CCOmem\ccomemw.exe.",
-            concat!(
-                r"8. Replace X:\Program Files\CCOmem\ccomem-setup.exe with this setup ",
+                r"9. Replace X:\Program Files\CCOmem\ccomem-setup.exe with this setup ",
                 "program, unless that is the one that is running.",
             ),
             concat!(
-                r"9. Use the folder X:\ProgramData\CCOmem, which is there already. It must be ",
+                r"10. Use the folder X:\ProgramData\CCOmem, which is there already. It must be ",
                 "a real folder that belongs to administrators or the system, and it must be ",
                 "empty or CCOmem must be installed already, or setup stops here. ",
                 "Its access is set again: only the system and administrators can open it.",
             ),
             concat!(
-                r"10. Use the folder X:\ProgramData\CCOmem\reader, which is there already. It ",
+                r"11. Use the folder X:\ProgramData\CCOmem\reader, which is there already. It ",
                 "must be a real folder that belongs to administrators or the system, and it ",
                 "must be empty or CCOmem must be installed already, or setup stops here. ",
                 "Its access is set again: only the system and administrators can ",
                 "open it.",
             ),
             concat!(
-                "11. Change the service CCOmemReader, which is there already (start type: ",
+                "12. Change the service CCOmemReader, which is there already (start type: ",
                 r#"automatic): shown as "CCO Memory Service (reader)", start type on demand, "#,
                 "not started now. Its command: ",
                 r#""X:\Program Files\CCOmem\ccomem-reader.exe" service --on-demand"#,
             ),
             concat!(
-                r#"12. Write the entry "CCOmem (CCO Memory Service)" for Windows' list of "#,
+                r#"13. Write the entry "CCOmem (CCO Memory Service)" for Windows' list of "#,
                 "installed programs. Its removal command: ",
                 r#""X:\Program Files\CCOmem\ccomem-setup.exe" uninstall"#,
             ),
             concat!(
-                r#"13. Keep your answer to the notice and "start" = "ask" in "#,
+                r"14. Add the folder X:\Program Files\CCOmem to the machine's search path, ",
+                "unless it is in it already. So a console window that is opened from the Start ",
+                "menu after that finds ccomem by its name.",
+            ),
+            concat!(
+                r#"15. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
-            "14. Remove the sign-in entry CCOmem of your Windows account, if there is one.",
+            "16. Remove the sign-in entry CCOmem of your Windows account, if there is one.",
         ];
         assert_eq!(lines, expected);
     }
@@ -415,7 +440,7 @@ mod tests {
         let lines = plan(&nothing_there(), Choice::NoService);
 
         let with_a_service = plan(&nothing_there(), Choice::StartWhenAsked);
-        assert_eq!(lines.len(), 13);
+        assert_eq!(lines.len(), 14);
         assert_eq!(lines.len(), with_a_service.len());
         // All but the line of the service is as it is for "Start when I ask".
         for (at, (line, other)) in lines.iter().zip(&with_a_service).enumerate() {
@@ -429,16 +454,16 @@ mod tests {
             )
         );
         assert_eq!(
-            lines[11],
+            lines[12],
             concat!(
-                r#"12. Keep your answer to the notice and "start" = "ask" in "#,
+                r#"13. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             )
         );
         assert_eq!(
-            lines[12],
-            "13. Remove the sign-in entry CCOmem of your Windows account, if there is one."
+            lines[13],
+            "14. Remove the sign-in entry CCOmem of your Windows account, if there is one."
         );
     }
 
@@ -447,18 +472,18 @@ mod tests {
     fn without_a_service_the_old_one_goes() {
         let lines = plan(&all_there(StartType::OnDemand), Choice::NoService);
 
-        assert_eq!(lines.len(), 14);
+        assert_eq!(lines.len(), 16);
         assert_eq!(
-            lines[1],
+            lines[3],
             concat!(
-                "2. Stop the service CCOmemReader if it is running, and wait up to 15 seconds ",
+                "4. Stop the service CCOmemReader if it is running, and wait up to 15 seconds ",
                 "for it to stop.",
             )
         );
         assert_eq!(
-            lines[10],
+            lines[11],
             concat!(
-                "11. Remove the service CCOmemReader, which is there (start type: on demand). ",
+                "12. Remove the service CCOmemReader, which is there (start type: on demand). ",
                 "Windows then asks for permission each time the reader is started.",
             )
         );
@@ -507,71 +532,76 @@ mod tests {
         let lines = plan(&Facts::not_looked_at(), Choice::StartWithWindows);
 
         let expected = [
-            RIGHTS,
+            APP_ENDS,
+            THEN_RIGHTS,
             concat!(
-                "2. Stop the service CCOmemReader if there is one and it is running (not ",
+                r"3. Check that no CCOmem program in the folder <the machine's program folder>\CCOmem is ",
+                "still running except the reader. If one is, stop there and change nothing.",
+            ),
+            concat!(
+                "4. Stop the service CCOmemReader if there is one and it is running (not ",
                 "looked at yet).",
             ),
             concat!(
-                r"3. Make the folder <the machine's program folder>\CCOmem, or use it if it ",
+                r"5. Make the folder <the machine's program folder>\CCOmem, or use it if it ",
                 "is there already (not looked at yet).",
             ),
             concat!(
-                "4. Have the CCOmem that runs for this Windows account end. Then check that ",
-                "no CCOmem program in that folder is still running. If one is, stop and write ",
-                "nothing.",
-            ),
-            concat!(
-                r"5. Write <the machine's program folder>\CCOmem\ccomem-reader.exe, or ",
+                r"6. Write <the machine's program folder>\CCOmem\ccomem-reader.exe, or ",
                 "replace it if it is there already (not looked at yet).",
             ),
             concat!(
-                r"6. Write <the machine's program folder>\CCOmem\ccomem.exe, or replace it ",
+                r"7. Write <the machine's program folder>\CCOmem\ccomem.exe, or replace it ",
                 "if it is there already (not looked at yet).",
             ),
             concat!(
-                r"7. Write <the machine's program folder>\CCOmem\ccomemw.exe, or replace it ",
+                r"8. Write <the machine's program folder>\CCOmem\ccomemw.exe, or replace it ",
                 "if it is there already (not looked at yet).",
             ),
             concat!(
-                "8. Copy this setup program to ",
+                "9. Copy this setup program to ",
                 r"<the machine's program folder>\CCOmem\ccomem-setup.exe, or replace the one ",
                 "that is there (not looked at yet).",
             ),
             concat!(
-                r"9. Make the folder <the machine's program data folder>\CCOmem, or use it ",
+                r"10. Make the folder <the machine's program data folder>\CCOmem, or use it ",
                 "if it is there already (not looked at yet).",
             ),
             concat!(
-                r"10. Make the folder <the machine's program data folder>\CCOmem\reader, or ",
+                r"11. Make the folder <the machine's program data folder>\CCOmem\reader, or ",
                 "use it if it is there already (not looked at yet).",
             ),
             concat!(
-                "11. Register the service CCOmemReader, or change it if it is there already ",
+                "12. Register the service CCOmemReader, or change it if it is there already ",
                 r#"(not looked at yet): shown as "CCO Memory Service (reader)", start type "#,
                 "automatic, started at once. Its command: ",
                 r#""<the machine's program folder>\CCOmem\ccomem-reader.exe" service"#,
             ),
             concat!(
-                r#"12. Write the entry "CCOmem (CCO Memory Service)" for Windows' list of "#,
+                r#"13. Write the entry "CCOmem (CCO Memory Service)" for Windows' list of "#,
                 "installed programs. Its removal command: ",
                 r#""<the machine's program folder>\CCOmem\ccomem-setup.exe" uninstall"#,
             ),
             concat!(
-                r"13. Make the folder <your local application data folder>\CCOmem for your ",
+                r"14. Add the folder <the machine's program folder>\CCOmem to the machine's ",
+                "search path, unless it is in it already. So a console window that is opened ",
+                "from the Start menu after that finds ccomem by its name.",
+            ),
+            concat!(
+                r"15. Make the folder <your local application data folder>\CCOmem for your ",
                 "own CCOmem settings, if it is not there (not looked at yet). If setup was ",
                 "started with administrator rights, it leaves that out.",
             ),
             concat!(
-                r#"14. Keep your answer to the notice and "start" = "windows" in "#,
+                r#"16. Keep your answer to the notice and "start" = "windows" in "#,
                 r"<your local application data folder>\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                "15. Write the sign-in entry CCOmem for your Windows account. Its command: ",
+                "17. Write the sign-in entry CCOmem for your Windows account. Its command: ",
                 r#""<the machine's program folder>\CCOmem\ccomemw.exe" run"#,
             ),
-            "16. Start CCOmem with that command.",
+            "18. Start CCOmem with that command.",
         ];
         assert_eq!(lines, expected);
     }
@@ -581,18 +611,18 @@ mod tests {
     fn nothing_looked_at_and_no_service() {
         let lines = plan(&Facts::not_looked_at(), Choice::NoService);
 
-        assert_eq!(lines.len(), 15);
+        assert_eq!(lines.len(), 17);
         assert_eq!(
-            lines[10],
+            lines[11],
             concat!(
-                "11. Register no service, and remove the service CCOmemReader if there is ",
+                "12. Register no service, and remove the service CCOmemReader if there is ",
                 "one (not looked at yet). Windows then asks for permission each time the ",
                 "reader is started.",
             )
         );
         assert_eq!(
-            lines[14],
-            "15. Remove the sign-in entry CCOmem of your Windows account, if there is one."
+            lines[16],
+            "17. Remove the sign-in entry CCOmem of your Windows account, if there is one."
         );
     }
 
@@ -608,29 +638,20 @@ mod tests {
 
         let lines = plan(&facts, Choice::StartWithWindows);
 
+        assert_eq!(lines[..2], [APP_ENDS, THEN_RIGHTS]);
+        assert!(lines[2].starts_with("3. Check that no CCOmem program in the folder "));
+        assert!(lines[3].starts_with(r"4. Use the folder X:\Program Files\CCOmem, which is"));
         assert_eq!(
-            lines[2],
-            concat!(
-                "3. Have the CCOmem that runs for this Windows account end. Then check that ",
-                "no CCOmem program in that folder is still running. If one is, stop and write ",
-                "nothing.",
-            )
-        );
-        assert_eq!(
-            lines[3],
-            r"4. Replace X:\Program Files\CCOmem\ccomem-reader.exe."
-        );
-        assert_eq!(lines[4], r"5. Write X:\Program Files\CCOmem\ccomem.exe.");
-        assert_eq!(
-            lines[5],
-            concat!(
-                r"6. Write X:\Program Files\CCOmem\ccomemw.exe, or replace it if it is there ",
-                "already (not looked at yet).",
-            )
-        );
-        assert_eq!(
-            lines[6],
-            r"7. Copy this setup program to X:\Program Files\CCOmem\ccomem-setup.exe."
+            lines[4..8],
+            [
+                r"5. Replace X:\Program Files\CCOmem\ccomem-reader.exe.",
+                r"6. Write X:\Program Files\CCOmem\ccomem.exe.",
+                concat!(
+                    r"7. Write X:\Program Files\CCOmem\ccomemw.exe, or replace it if it is ",
+                    "there already (not looked at yet).",
+                ),
+                r"8. Copy this setup program to X:\Program Files\CCOmem\ccomem-setup.exe.",
+            ]
         );
     }
 
@@ -697,21 +718,21 @@ mod tests {
         ] {
             let changed = plan(&all_there(start), Choice::StartWithWindows);
             assert!(
-                changed[10].starts_with(&format!(
-                    "11. Change the service CCOmemReader, which is there already (start type: \
+                changed[11].starts_with(&format!(
+                    "12. Change the service CCOmemReader, which is there already (start type: \
                      {named}): shown as "
                 )),
                 "{:?}",
-                changed[10]
+                changed[11]
             );
 
             let removed = plan(&all_there(start), Choice::NoService);
             assert!(
-                removed[10].starts_with(&format!(
-                    "11. Remove the service CCOmemReader, which is there (start type: {named})."
+                removed[11].starts_with(&format!(
+                    "12. Remove the service CCOmemReader, which is there (start type: {named})."
                 )),
                 "{:?}",
-                removed[10]
+                removed[11]
             );
         }
     }
@@ -730,8 +751,8 @@ mod tests {
         );
 
         assert_eq!(made.len(), there.len() + 1);
-        assert!(made[10].starts_with(r"11. Make the folder X:\People\alpha\Local Data\CCOmem "));
-        assert!(there[10].starts_with("11. Keep your answer to the notice and "));
+        assert!(made[11].starts_with(r"12. Make the folder X:\People\alpha\Local Data\CCOmem "));
+        assert!(there[11].starts_with("12. Keep your answer to the notice and "));
     }
 
     /// The commands in the lines are the ones that the rest of setup writes down.
@@ -756,7 +777,7 @@ mod tests {
             ". Its removal command: {}",
             uninstall_command(&install)
         )));
-        assert!(auto[12].ends_with(&format!(". Its command: {}", sign_in_command(&install))));
+        assert!(auto[13].ends_with(&format!(". Its command: {}", sign_in_command(&install))));
     }
 
     const EVERY_SEEN: [Seen; 3] = [Seen::NotLookedAt, Seen::Absent, Seen::Present];
@@ -824,8 +845,14 @@ mod tests {
                 Choice::NoService,
             ] {
                 let lines = plan(facts, choice);
-                assert!((12..=16).contains(&lines.len()), "{facts:?} {choice:?}");
-                assert_eq!(lines[0], RIGHTS);
+                assert!((13..=18).contains(&lines.len()), "{facts:?} {choice:?}");
+                // Where no program of CCOmem can be, none has to end.
+                let may_run = facts.install_folder != Seen::Absent
+                    && facts.programs.iter().any(|seen| *seen != Seen::Absent);
+                match may_run {
+                    true => assert_eq!(lines[..2], [APP_ENDS, THEN_RIGHTS]),
+                    false => assert_eq!(lines[0], RIGHTS),
+                }
 
                 let mut steps = Vec::new();
                 for (at, line) in lines.iter().enumerate() {
@@ -841,7 +868,7 @@ mod tests {
                 }
 
                 // The order of an install: the folder, the programs, the data, the service,
-                // the entry, and then what is done as the person.
+                // the entry, the search path, and then what is done as the person.
                 let at = |start: &str| {
                     steps
                         .iter()
@@ -860,6 +887,7 @@ mod tests {
                 let kept = at("Keep your answer to the notice");
                 assert!(folder < service && service < entry && entry < kept);
                 assert_eq!(service + 1, entry, "{lines:?}");
+                assert_eq!(entry + 1, at("Add the folder "), "{lines:?}");
 
                 // A command is the last thing in its line, and its path is in quotes.
                 for step in &steps {
@@ -925,21 +953,28 @@ mod tests {
         }
     }
 
-    /// The service is stopped first whenever there is one, or may be one.
+    /// The service is stopped whenever there is one, or may be one: before anything is replaced,
+    /// and after the look at what could end the install.
     #[test]
     fn a_service_that_may_be_there_is_stopped() {
         for facts in every_set_of_facts() {
             let lines = plan(&facts, Choice::StartWhenAsked);
 
-            let stopped = lines[1].starts_with("2. Stop the service CCOmemReader ");
-            assert_eq!(stopped, facts.service != ServiceSeen::Absent, "{facts:?}");
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|line| line.contains("Stop the service"))
-                    .count(),
-                usize::from(stopped)
-            );
+            let all = lines.iter().enumerate();
+            let stops: Vec<usize> = all
+                .filter(|(_, line)| line.contains("Stop the service CCOmemReader "))
+                .map(|(at, _)| at)
+                .collect();
+            let rights = lines.iter().position(|line| line.contains("Ask Windows"));
+            let look = lines
+                .iter()
+                .position(|line| line.contains(". Check that no "));
+            let after = look.or(rights).expect("the rights are in every plan");
+            let expected = match facts.service {
+                ServiceSeen::Absent => vec![],
+                _ => vec![after + 1],
+            };
+            assert_eq!(stops, expected, "{facts:?}");
         }
     }
 }
