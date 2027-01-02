@@ -315,7 +315,7 @@ mod tests {
 
     /// Every kind is there, and a larger scale or a larger text makes each of them larger.
     #[test]
-    fn letters_grow_with_the_scale_and_the_text() {
+    fn letters_grow_with_scale_and_text() {
         let text = "Your data stays yours";
         let wide = |scale, face| {
             Fonts::new(scale, MESSAGE_TEXT)

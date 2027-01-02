@@ -596,7 +596,7 @@ Settings, or type \"ccomem consent\".\n\
     /// No choice of the notice promises more than this version does, and the one box that
     /// sends without a question is named where the question is promised.
     #[test]
-    fn the_notice_says_what_is_not_asked_and_not_sent() {
+    fn it_says_what_is_not_asked_and_not_sent() {
         let notice = for_example_com();
 
         assert!(notice.sends.contains(

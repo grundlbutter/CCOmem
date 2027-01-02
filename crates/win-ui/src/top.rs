@@ -1,16 +1,16 @@
 //! What the two large windows of this crate, the notice and the main window, have in common:
 //! where they stand on the screen, and what the keys do in them.
 
-use std::mem::size_of;
+use std::mem::{size_of, transmute};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi,
-    MDT_EFFECTIVE_DPI,
+    AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR,
@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::face::{Size, PLAIN_DPI};
 use crate::place::{Kind, Place, Placed};
+use crate::version6::{call_in, Call};
 
 /// The part of a screen that a window may fill, and the scaling there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +39,11 @@ pub(crate) fn screen_of(window: HWND) -> Screen {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..MONITORINFO::default()
     };
+    type GetDpiForMonitor = unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
     let (mut dpi, mut same) = (PLAIN_DPI, PLAIN_DPI);
     // SAFETY: each call writes into one value of its kind, and `info` says its size. There is
-    // always a nearest screen.
+    // always a nearest screen. The function was looked up under its name, so it has this
+    // signature.
     unsafe {
         let screen = if window.is_null() {
             GetCursorPos(&mut at);
@@ -49,7 +52,11 @@ pub(crate) fn screen_of(window: HWND) -> Screen {
             MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
         };
         GetMonitorInfoW(screen, &mut info);
-        GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        // Looked up only now, so that no program needs one more library to start.
+        if let Some(found) = call_in("shcore.dll", c"GetDpiForMonitor") {
+            let ask = transmute::<Call, GetDpiForMonitor>(found);
+            ask(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        }
     }
     let work = info.rcWork;
     Screen {
@@ -269,7 +276,7 @@ mod tests {
     };
 
     #[test]
-    fn enter_presses_the_button_it_is_at_or_the_main_one() {
+    fn enter_presses_what_it_is_at_or_main() {
         let enter = |focus: Option<&Placed>, main| what_key_does(came(VK_RETURN), focus, main);
 
         assert_eq!(enter(None, Some(2)), Key::Press(2));

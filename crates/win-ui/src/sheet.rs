@@ -772,7 +772,7 @@ fn set_tab(window: HWND, tab: i32) {
         let picture = GetDC(window);
         let font = SendMessageW(window, WM_GETFONT, 0, 0) as HGDIOBJ;
         let before = SelectObject(picture, font);
-        let alphabet = wide("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+        let alphabet = wide(&('A'..='Z').chain('a'..='z').collect::<String>());
         let mut size = SIZE::default();
         GetTextExtentPoint32W(picture, alphabet.as_ptr(), 52, &mut size);
         SelectObject(picture, before);

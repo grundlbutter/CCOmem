@@ -233,7 +233,7 @@ mod tests {
 
     /// The corners are clear and the sign in the middle is there.
     #[test]
-    fn a_picture_is_clear_around_and_solid_within() {
+    fn a_picture_is_clear_around_it() {
         for picture in ALL {
             for size in SIZES {
                 let pixels = pixels(picture, size);

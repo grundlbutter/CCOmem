@@ -421,7 +421,7 @@ fn a_log_stays_where_it_is_read() {
 
 /// The X hides the window and nothing else. What was typed stays, but for a secret.
 #[test]
-fn the_x_hides_the_window_and_forgets_the_secret() {
+fn the_x_hides_it_and_forgets_the_secret() {
     on_a_desk(|| {
         let mut pages = Fake::new(vec![everything()]);
         let app = opened(&mut pages);
@@ -720,7 +720,7 @@ fn a_row_is_known_by_whom_it_is_about() {
 /// The window takes another scale: everything grows, and the field keeps its text and the
 /// keyboard.
 #[test]
-fn another_scaling_keeps_what_a_person_does() {
+fn another_scaling_keeps_what_was_done() {
     on_a_desk(|| {
         let mut pages = Fake::new(vec![everything()]);
         let app = opened(&mut pages);
@@ -820,7 +820,7 @@ fn another_thread_wakes_it_and_ends_it() {
 /// It also ends at once while a question, the notice or the menu of the icon stands
 /// open. None of them is answered with a yes by that.
 #[test]
-fn it_ends_also_while_something_waits_for_the_person() {
+fn it_ends_also_while_something_waits() {
     let asks = || {
         Fake::with(vec![everything()], |event, ui, pages| {
             if *event == Event::Woken {
@@ -929,7 +929,7 @@ fn nobody_is_woken_without_a_window() {
 
 /// The other threads of the program are given one.
 #[test]
-fn the_way_to_the_window_goes_to_any_thread() {
+fn the_way_goes_to_any_thread() {
     fn any_thread<T: Send + Sync + Copy + 'static>(_: T) {}
     any_thread(Wake::nobody());
 }

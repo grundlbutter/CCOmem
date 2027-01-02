@@ -321,7 +321,7 @@ mod tests {
     /// The title of the choice is bold and stands right above the box, and Cancel is the
     /// button that Enter presses.
     #[test]
-    fn the_title_is_bold_and_cancel_is_the_main_button() {
+    fn the_title_is_bold_and_cancel_is_main() {
         let places = at(Scale { dpi: 96, text: 100 }, Size { w: 1900, h: 1000 });
 
         let title = places

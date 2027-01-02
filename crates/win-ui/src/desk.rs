@@ -10,9 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, SetThreadDesktop, HDESK};
-use windows_sys::Win32::UI::HiDpi::{
-    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
+use windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext;
 
 use crate::layout::wide;
 
@@ -33,6 +31,10 @@ unsafe extern "system" {
 /// All that a program may do on a desktop: `GENERIC_ALL`.
 const ALL: u32 = 0x1000_0000;
 
+/// Minus four: how Windows calls a program that handles the scaling of each screen itself, in
+/// the second version of it.
+const EACH_SCREEN: usize = usize::MAX - 3;
+
 /// Starts `work` on a new thread that stands on this desktop, as a program that handles the
 /// scaling of each screen itself.
 fn start<T: Send + 'static>(
@@ -44,7 +46,7 @@ fn start<T: Send + 'static>(
         // thread has ended.
         unsafe {
             assert_ne!(SetThreadDesktop(without_provenance_mut(desk)), 0);
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            SetThreadDpiAwarenessContext(without_provenance_mut(EACH_SCREEN));
         }
         work()
     })
