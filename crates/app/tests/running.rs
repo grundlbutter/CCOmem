@@ -6,11 +6,14 @@ mod common;
 
 use ccomem_app::address::Address;
 use ccomem_app::commands::{self, Command};
+use ccomem_app::outside::{CtrlCOrCommand, Stop};
+use ccomem_app::programs::Setup;
 use ccomem_app::state::App;
 use ccomem_app::web::{Step, Web, WebError};
+use ccomem_ports::WebFailure;
 use ccomem_win_user::{ServiceState, SetupStep};
 use common::pc::{hold_as_app, HaDoes, Pc, AWAY};
-use common::random_text;
+use common::{random_text, set};
 use serde_json::json;
 use std::cell::RefCell;
 use std::process::{Command as Program, Stdio};
@@ -475,7 +478,7 @@ fn setup_does_what_setup_does() {
     // It is no business of the gate: the person may not have agreed yet.
     pc.answer_notice(json!(null));
     for (ended, status) in [(0, 0), (1, 1), (17, 17), (0xC000_0005, 1)] {
-        pc.plays.borrow_mut().setup = Some(ended);
+        pc.plays.borrow_mut().setup = Setup::Ended(ended);
         for step in steps {
             let command = Command::Setup(step);
             assert_eq!(commands::status(command, &pc.outside(), &pc.home()), status);
@@ -483,11 +486,70 @@ fn setup_does_what_setup_does() {
     }
     assert_eq!(pc.plays.borrow().steps, steps.repeat(4));
     assert!(pc.said.borrow().is_empty());
-    pc.plays.borrow_mut().setup = None;
+    // One that replaces this program's own file is not waited for.
+    pc.plays.borrow_mut().setup = Setup::Opened;
+    assert!(pc.command(Command::Setup(SetupStep::Install)));
+    let text = "Setup opens in a window of its own.";
+    assert_eq!(pc.said.take(), [text]);
+    pc.plays.borrow_mut().setup = Setup::NotThere;
     assert!(!pc.command(Command::Setup(SetupStep::Install)));
     let text = "CCOmem is not installed on this PC. Get ccomem-setup.exe from where you got \
                 this program, and start it from a new, empty folder.";
     assert_eq!(*pc.said.borrow(), [text]);
+}
+
+/// A Home Assistant that takes the test message of `ccomem ha setup`.
+struct Takes;
+
+impl ccomem_ports::Web for Takes {
+    fn post_json(&self, _: &str, _: &[u8], _: u32) -> Result<(u16, Vec<u8>), WebFailure> {
+        let taken = br#"{"ok": true, "integration": "cco", "format": 1}"#;
+        Ok((200, taken.to_vec()))
+    }
+}
+
+#[test]
+fn home_assistant_alone_gives_it_work() {
+    for (chosen, runs, starts, told) in [
+        (json!(null), false, 0, 1),
+        (json!("ask"), false, 0, 1),
+        // As after a link, CCOmem does not wait for the next start of Windows.
+        (json!("windows"), false, 1, 0),
+        // An app that runs sees it by itself.
+        (json!("windows"), true, 0, 0),
+    ] {
+        let pc = Pc::new();
+        pc.without_link();
+        set(&pc.home(), "start", chosen);
+        let _held = runs.then(|| hold_as_app(&pc.home()));
+        let typed = ["http://127.0.0.1:8123", "made-up-made-up-made-up-"];
+        pc.typed.borrow_mut().extend(typed);
+        let mut outside = pc.outside();
+        outside.ha_web = &Takes;
+        assert!(commands::run(Command::HaSetup, &outside, &pc.home()));
+        assert_eq!(pc.plays.borrow().app_starts, starts);
+        assert_eq!(pc.said(IN_BACKGROUND), starts);
+        assert_eq!(pc.said("To begin sending: ccomem start"), told);
+    }
+    // One that was not set up gives nothing to do.
+    let pc = Pc::new();
+    set(&pc.home(), "start", json!("windows"));
+    assert!(!pc.command(Command::HaSetup));
+    assert_eq!(pc.plays.borrow().app_starts, 0);
+    assert_eq!(pc.said("To begin sending"), 0);
+}
+
+#[test]
+fn an_app_knows_who_ended_it() {
+    let pc = Pc::new();
+    let home = pc.home();
+    let stop = CtrlCOrCommand::new(&home);
+    assert_eq!((stop.asked(), stop.by_command()), (false, false));
+    let asks = home.ask_end().unwrap();
+    assert!(asks.is_some());
+    assert_eq!((stop.asked(), stop.by_command()), (true, true));
+    drop(asks);
+    assert_eq!((stop.asked(), stop.by_command()), (false, false));
 }
 
 #[test]

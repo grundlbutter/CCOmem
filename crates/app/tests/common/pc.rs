@@ -11,7 +11,7 @@ use ccomem_app::outside::{
     Browser, Clock, Console, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys, WindowsRandom,
 };
 use ccomem_app::ports::HaKeyFile;
-use ccomem_app::programs::Programs;
+use ccomem_app::programs::{Programs, Setup};
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, Counts, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::send::Sender;
@@ -96,9 +96,8 @@ pub struct Plays {
     pub service_starts: usize,
     pub asked: usize,
     pub app_starts: usize,
-    /// The status that setup ends with, where it is there, and what it was
-    /// asked to do.
-    pub setup: Option<u32>,
+    /// What becomes of a step of setup, and which steps it was asked for.
+    pub setup: Setup,
     pub steps: Vec<SetupStep>,
     /// The lock of the app that was started.
     pub app: Option<File>,
@@ -143,8 +142,13 @@ impl Reader for FakeReader {
     }
 
     fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
-        let client = |known, character| GameClient { known, character };
-        self.or_error(vec![client(true, Some(ALPHA)), client(false, None)])
+        let client = |image, character: Option<u64>| GameClient {
+            known: character.is_some(),
+            image: Some(image),
+            character,
+        };
+        let known = client((0x1111_2222, 0x33_4444), Some(ALPHA));
+        self.or_error(vec![known, client((0x0055_6666, 0x77_8888), None)])
     }
 
     fn book(&mut self) -> Result<Book, ReaderError> {
@@ -182,6 +186,8 @@ pub struct Pc {
     pub until: Cell<u64>,
     pub said: RefCell<Vec<String>>,
     pub typed: RefCell<VecDeque<&'static str>>,
+    /// What the person typed before anything was asked.
+    pub early: RefCell<VecDeque<&'static str>>,
     pub shown: RefCell<Vec<u8>>,
     pub has: Rc<RefCell<Has>>,
     pub events: RefCell<Vec<Event<'static>>>,
@@ -223,6 +229,7 @@ impl Pc {
             until: Cell::new(3000),
             said: RefCell::default(),
             typed: RefCell::default(),
+            early: RefCell::default(),
             shown: RefCell::default(),
             has: Rc::new(RefCell::new(Has {
                 error: None,
@@ -253,7 +260,7 @@ impl Pc {
                 service_starts: 0,
                 asked: 0,
                 app_starts: 0,
-                setup: None,
+                setup: Setup::NotThere,
                 steps: vec![],
                 app: None,
             }),
@@ -492,13 +499,19 @@ impl Console for Pc {
         self.shown.borrow_mut().extend_from_slice(bytes);
     }
 
-    fn hear(&self, _most: Duration) -> Heard {
-        let typed = self.typed.borrow_mut().pop_front();
+    fn hear(&self, most: Duration) -> Heard {
+        let early = self.early.borrow_mut().pop_front();
+        // So short a look is for what was typed early. Nobody answers a question in that time.
+        if early.is_none() && most < Duration::from_secs(1) {
+            return Heard::Nothing;
+        }
+        let typed = early.or_else(|| self.typed.borrow_mut().pop_front());
         typed.map_or(Heard::Closed, |line| Heard::Line(line.to_owned()))
     }
 
-    fn hear_secret(&self, _most: Duration) -> Heard {
-        panic!("no secret is asked for here");
+    fn hear_secret(&self, most: Duration) -> Heard {
+        assert!(!self.typed.borrow().is_empty(), "no secret is typed here");
+        self.hear(most)
     }
 
     fn attended(&self) -> bool {
@@ -561,7 +574,7 @@ impl Programs for Pc {
         Ok(())
     }
 
-    fn setup(&self, step: SetupStep) -> Result<Option<u32>, Error> {
+    fn setup(&self, step: SetupStep) -> Result<Setup, Error> {
         let mut plays = self.plays.borrow_mut();
         plays.steps.push(step);
         Ok(plays.setup)

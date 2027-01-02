@@ -7,6 +7,7 @@ use crate::link;
 use crate::outside::Outside;
 use crate::overview;
 use crate::ports::{Asking, HaKeyFile};
+use crate::programs::Setup;
 use crate::send::seconds;
 use crate::show;
 use crate::startstop::{self, end_running};
@@ -102,6 +103,9 @@ const COMMANDS: &str = "  ccomem                          where things stand and
   ccomem install | uninstall      start the installed setup program
   ccomem raw on | raw off         have setup switch raw access
   ccomem help | version           this list | the version of the program";
+
+/// What is said when setup was started.
+const SETUP_OPENS: &str = "Setup opens in a window of its own.";
 
 /// What is said where there is no installed setup program.
 const NO_SETUP: &str = "CCOmem is not installed on this PC. Get ccomem-setup.exe from where you \
@@ -258,12 +262,17 @@ pub fn status(command: Command, outside: &Outside, home: &Home) -> u8 {
 }
 
 /// Has the installed setup program do one of its steps, and gives the status
-/// it ended with. Setup asks Windows for rights itself, where it needs them.
+/// it ended with, or 0 for one that runs now. Setup asks Windows for rights
+/// itself, where it needs them.
 fn hand_over(outside: &Outside, step: SetupStep) -> u8 {
     let text = match outside.programs.setup(step) {
+        Ok(Setup::Opened) => {
+            outside.console.say(SETUP_OPENS);
+            return 0;
+        }
         // No status of setup is that large. One that is means a crash.
-        Ok(Some(status)) => return u8::try_from(status).unwrap_or(1),
-        Ok(None) => NO_SETUP.to_owned(),
+        Ok(Setup::Ended(status)) => return u8::try_from(status).unwrap_or(1),
+        Ok(Setup::NotThere) => NO_SETUP.to_owned(),
         Err(error) => format!("The setup program could not be started: {error}."),
     };
     outside.console.say(&text);
@@ -335,7 +344,11 @@ fn ha_command(command: &Command, outside: &Outside, home: &Home) -> bool {
     match command {
         Command::HaSetup => {
             let done = ha_setup(&mut console, outside.ha_web, &mut store, &mut key_file);
-            done == SetupOutcome::Connected
+            let connected = done == SetupOutcome::Connected;
+            if connected {
+                startstop::something_to_send(outside, home);
+            }
+            connected
         }
         Command::HaTest => {
             let done = ha_test(&mut console, outside.ha_web, &store, &key_file);

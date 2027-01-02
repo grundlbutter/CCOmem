@@ -5,6 +5,8 @@ use crate::ensure;
 use crate::home_assistant;
 use crate::outside::Outside;
 use crate::state::{App, Home, StateError};
+use ccomem_ports::Store;
+use serde_json::Value;
 use std::fs::File;
 use std::time::Duration;
 
@@ -21,6 +23,8 @@ pub(crate) const RUNS_ALREADY: &str = "CCOmem is already running for this Window
 
 /// What an app says that a command such as `ccomem link` keeps out.
 pub(crate) const BUSY: &str = "Another ccomem command is at work. Try again when it has ended.";
+
+const TO_BEGIN: &str = "To begin sending: ccomem start";
 
 const DID_NOT_START: &str = "CCOmem did not start in the background, or it ended at once. \
                              To see why, run it here: ccomem run";
@@ -79,6 +83,26 @@ pub(crate) fn stop(outside: &Outside, home: &Home) -> bool {
     }
 }
 
+/// Whether the person chose in setup that CCOmem starts with Windows.
+fn starts_with_windows(home: &Home) -> bool {
+    let store = home.store().ok();
+    let start = store.and_then(|store| store.get("start"));
+    start.as_ref().and_then(Value::as_str) == Some("windows")
+}
+
+/// Home Assistant was set up, so there is something to send now. An app that
+/// runs already sees that by itself. If none runs, it is started when it starts
+/// with Windows, and else this says how to start it.
+pub(crate) fn something_to_send(outside: &Outside, home: &Home) {
+    if home.running_app().is_some() {
+        return;
+    }
+    match starts_with_windows(home) {
+        true => _ = begin(outside, home),
+        false => outside.console.say(TO_BEGIN),
+    }
+}
+
 /// An app that another command ended first.
 pub(crate) struct Ended {
     /// Keeps another one from starting for as long as it is there.
@@ -88,16 +112,17 @@ pub(crate) struct Ended {
 }
 
 impl Ended {
-    /// Starts the app again if it ran without a window, once the command
-    /// `did` what it was to do. Else it says how to start it.
+    /// Once the command `did` what it was to do, there is something to send. So the app is
+    /// started if it ran without a window before, or if none ran and it starts with Windows.
+    /// Else it says how to start it.
     pub(crate) fn again(self, outside: &Outside, home: &Home, did: bool) {
         drop(self.held);
-        if self.was != Some(App::Background) {
-            return;
-        }
-        if did {
+        let in_background = self.was == Some(App::Background);
+        if did && (in_background || self.was.is_none() && starts_with_windows(home)) {
             begin(outside, home);
-        } else if home_assistant::target(home).is_some() {
+        } else if did {
+            outside.console.say(TO_BEGIN);
+        } else if in_background && home_assistant::target(home).is_some() {
             outside
                 .console
                 .say("Home Assistant is still set up. To go on sending there: ccomem start");

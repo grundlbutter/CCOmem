@@ -162,10 +162,17 @@ pub fn start_in_background(folder: &Path) -> Result<()> {
     start(&Line::background(folder)?, flags).map(drop)
 }
 
-/// Starts the installed setup program with ordinary rights, waits until it
-/// has ended, and gives the status it ended with.
-pub fn run_setup(program_files: &Path, step: SetupStep) -> Result<u32> {
-    ended(&start(&Line::setup(program_files, step)?, 0)?)
+/// Starts the installed setup program with ordinary rights. A switch of raw
+/// access is waited for, and this gives the status that setup ended with.
+///
+/// An install and a removal are only started, and give `None`: they replace or
+/// remove this program's own file, which is in use for as long as it runs.
+pub fn start_setup(program_files: &Path, step: SetupStep) -> Result<Option<u32>> {
+    let setup = start(&Line::setup(program_files, step)?, 0)?;
+    match step {
+        SetupStep::Install | SetupStep::Uninstall => Ok(None),
+        SetupStep::RawOn | SetupStep::RawOff => ended(&setup).map(Some),
+    }
 }
 
 /// Starts a program as this person, in Windows' system folder. It gets

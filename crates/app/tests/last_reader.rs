@@ -51,6 +51,8 @@ fn a_new_link_can_lift_an_old_skip() {
             seen: 1,
             read: 1,
             no_character: 0,
+            unreadable: 0,
+            listening: 1,
             unknown_build: 0,
             stopped: 0,
             refused: 0,

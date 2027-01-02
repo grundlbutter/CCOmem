@@ -237,10 +237,7 @@ fn memory_is_kept_out_of_reports_first() {
     for (path, start) in [
         ("crates/reader/src/main.rs", "fn main() -> ExitCode {"),
         ("crates/setup/src/main.rs", "fn main() -> ExitCode {"),
-        (
-            "crates/app/src/program.rs",
-            ") -> ExitCode {\n    let limited",
-        ),
+        ("crates/app/src/program.rs", ") -> Ended {\n    let limited"),
     ] {
         let text = code(path);
         let from = text.find(start).unwrap_or_else(|| panic!("{path}"));
@@ -263,7 +260,13 @@ fn memory_is_kept_out_of_reports_first() {
     }
     // Both programs of the app start there.
     let program = code("crates/app/src/program.rs");
-    assert_eq!(program.matches("    start(").count(), 2);
+    for start in [
+        "pub fn console() -> ExitCode {\n    let terminal = Terminal::default();\n    \
+         let ended = start(",
+        "pub fn windowless() -> ExitCode {\n    let ended = start(",
+    ] {
+        assert!(program.contains(start), "{start}");
+    }
     for (path, way) in [("main", "console"), ("mainw", "windowless")] {
         let text = code(&format!("crates/app/src/{path}.rs"));
         let line = format!("{{\n    ccomem_app::program::{way}()\n}}");

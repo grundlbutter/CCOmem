@@ -816,6 +816,19 @@ fn characters_are_asked_about_and_changed() {
     assert_eq!(pc.said("\u{1b}"), 0);
 }
 
+/// Before the first question the reader can need some seconds. What is typed then is no answer.
+#[test]
+fn an_early_enter_passes_nobody_over() {
+    let pc = Pc::new();
+    pc.change(|link| link.allowed.clear());
+    pc.attended.set(true);
+    pc.early.borrow_mut().extend(["", "never"]);
+    pc.typed.borrow_mut().extend(["yes", ""]);
+    assert!(pc.command(Command::Characters));
+    let link = pc.link();
+    assert_eq!((link.allowed, link.refused), (vec![ALPHA], vec![]));
+}
+
 #[test]
 fn nobody_there_changes_no_answer() {
     let pc = Pc::new();

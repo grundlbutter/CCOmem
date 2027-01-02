@@ -98,6 +98,8 @@ pub struct GameClient {
     /// Whether the reader knows the client's game build. It reads nothing
     /// from one that it does not know.
     pub known: bool,
+    /// The two numbers that a build is told by, once the reader read them.
+    pub image: Option<(u32, u32)>,
     /// The character that is in the world.
     pub character: Option<u64>,
 }
@@ -133,12 +135,17 @@ pub struct Counts {
     /// Their build is known, and no character is in the world.
     pub no_character: u64,
     pub unknown_build: u64,
+    /// Their memory made no sense at the last look.
+    pub unreadable: u64,
     /// They showed one character and got the messages of another.
     pub stopped: u64,
     /// Windows did not let the reader open them.
     pub refused: u64,
     /// Those of the ones it reads that run with administrator rights.
     pub elevated: u64,
+    /// How many of them the reader hears: it found where the game keeps the
+    /// server's messages. Warehouses and banks come only with those.
+    pub listening: u64,
     /// For how many of the ones it reads the server itself named the character
     /// as the client's own.
     pub own_message: u64,
@@ -290,9 +297,11 @@ fn read_counts(keys: &Keys) -> Option<Counts> {
         read: number(counts, "read")?,
         no_character: number(counts, "no_character")?,
         unknown_build: number(counts, "unknown_build")?,
+        unreadable: number(counts, "unreadable")?,
         stopped: number(counts, "stopped")?,
         refused: number(counts, "refused")?,
         elevated: number(counts, "elevated")?,
+        listening: number(counts, "listening")?,
         own_message: own.len() as u64,
     })
 }
@@ -302,6 +311,10 @@ fn read_clients(bytes: &[u8]) -> Result<Vec<GameClient>, ReaderError> {
         let keys = value.as_object()?;
         Some(GameClient {
             known: keys.get("known")?.as_bool()?,
+            image: match keys.get("image")? {
+                Value::Null => None,
+                numbers => Some(read_image(numbers)?),
+            },
             character: match keys.get("character")? {
                 Value::Null => None,
                 uid => Some(proto::whole(uid).ok()?),
@@ -312,6 +325,15 @@ fn read_clients(bytes: &[u8]) -> Result<Vec<GameClient>, ReaderError> {
         let clients = keys.get("clients")?.as_array()?;
         clients.iter().map(client).collect()
     })
+}
+
+/// Two whole numbers of at most 32 bits.
+fn read_image(numbers: &Value) -> Option<(u32, u32)> {
+    let number = |one: &Value| u32::try_from(proto::whole(one).ok()?).ok();
+    match numbers.as_array()?.as_slice() {
+        [stamp, size] => Some((number(stamp)?, number(size)?)),
+        _ => None,
+    }
 }
 
 fn read_book(bytes: &[u8]) -> Result<Book, ReaderError> {
@@ -437,7 +459,8 @@ mod tests {
     #[test]
     fn the_counts_may_be_missing() {
         let counts = json!({"seen": 4, "read": 2, "unknown_build": 1, "refused": 1,
-            "elevated": 0, "own_message": [4321], "no_character": 5, "stopped": 6});
+            "elevated": 0, "own_message": [4321], "no_character": 5, "stopped": 6,
+            "unreadable": 7, "listening": 8});
         let read = |counts: &Value| {
             read_counts(
                 json!({"ok": true, "game_clients": counts})
@@ -450,9 +473,11 @@ mod tests {
             read: 2,
             no_character: 5,
             unknown_build: 1,
+            unreadable: 7,
             stopped: 6,
             refused: 1,
             elevated: 0,
+            listening: 8,
             own_message: 1,
         };
         assert_eq!(read(&counts), Some(expected));
@@ -461,9 +486,11 @@ mod tests {
             "read",
             "no_character",
             "unknown_build",
+            "unreadable",
             "stopped",
             "refused",
             "elevated",
+            "listening",
             "own_message",
         ] {
             let mut odd = counts.clone();
@@ -484,17 +511,40 @@ mod tests {
 
     #[test]
     fn clients_are_read_strictly() {
-        let one = json!({"pid": 4, "build": "1108", "known": true, "character": 7});
-        let two = json!({"pid": 5, "build": null, "known": false, "character": null});
+        let one = json!({"pid": 4, "build": "1108", "known": true, "image": null,
+            "character": 7});
+        let two = json!({"pid": 5, "build": null, "known": false, "image": [8, 4294967295_u32],
+            "character": null});
         let all = |clients: Value| read_clients(&bytes(&json!({"ok": true, "clients": clients})));
-        let client = |known, character| GameClient { known, character };
-        let expected = vec![client(true, Some(7)), client(false, None)];
-        assert_eq!(all(json!([one, two])), Ok(expected));
+        let client = |known, image, character| GameClient {
+            known,
+            image,
+            character,
+        };
+        let expected = vec![
+            client(true, None, Some(7)),
+            client(false, Some((8, u32::MAX)), None),
+        ];
+        assert_eq!(all(json!([one.clone(), two])), Ok(expected));
         assert_eq!(all(json!([])), Ok(vec![]));
-        for odd in [json!({}), json!([1]), json!([{"known": 1, "character": 7}])] {
+        for odd in [json!({}), json!([1])] {
             assert_eq!(all(odd), Err(ODD));
         }
-        assert_eq!(all(json!([{"known": true, "character": "7"}])), Err(ODD));
+        for (key, odd) in [
+            ("known", json!(1)),
+            ("character", json!("7")),
+            ("image", json!("8 9")),
+            ("image", json!([8])),
+            ("image", json!([8, 9, 10])),
+            ("image", json!([8, 4_294_967_296_u64])),
+            ("image", json!([8, -9])),
+        ] {
+            let mut spoiled = one.clone();
+            spoiled[key] = odd;
+            assert_eq!(all(json!([spoiled.clone()])), Err(ODD), "{spoiled}");
+            spoiled.as_object_mut().unwrap().remove(key);
+            assert_eq!(all(json!([spoiled])), Err(ODD), "{key}");
+        }
     }
 
     #[test]

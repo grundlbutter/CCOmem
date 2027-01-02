@@ -3,7 +3,8 @@
 //!
 //! The reader looks at the game only while a program is connected to it. So
 //! the first answer after a pause holds nobody, also when a character is in
-//! the game world.
+//! the game world. A command that asks once and goes again never sees more
+//! than that, so it stays for a moment and asks again on its one connection.
 
 use crate::outside::Outside;
 use crate::reader::{Book, Counts, Reader, ReaderError};
@@ -21,7 +22,7 @@ const AGAIN: Duration = Duration::from_millis(500);
 /// every 2 seconds.
 const SURE: Duration = Duration::from_secs(3);
 
-const LOOKING: &str = "Looking at the game. This takes 8 seconds at most.";
+const LOOKING: &str = "Looking at the game. This can take about 8 seconds.";
 
 /// Why the reader knows no character, as far as it says. Written out, it is
 /// the reason and what to do next.
@@ -32,6 +33,8 @@ pub enum Nobody {
     UnknownBuild,
     Refused,
     Stopped,
+    /// It saw a client, and has read nothing in it that makes sense.
+    Unreadable,
     /// The reader gave none of these reasons.
     NotSaid,
 }
@@ -40,21 +43,37 @@ impl Nobody {
     /// The reason that these counts give.
     fn of(counts: Option<&Counts>) -> Nobody {
         match counts {
+            None => Nobody::NotSaid,
             Some(counts) if counts.seen == 0 => Nobody::NoClient,
             Some(counts) if counts.no_character > 0 => Nobody::NotInWorld,
-            Some(counts) if counts.unknown_build > 0 => Nobody::UnknownBuild,
-            Some(counts) if counts.refused > 0 => Nobody::Refused,
-            Some(counts) if counts.stopped > 0 => Nobody::Stopped,
-            _ => Nobody::NotSaid,
+            Some(counts) => Nobody::not_read(counts).unwrap_or(Nobody::NotSaid),
         }
     }
 
+    /// Why the reader does not read a client that it saw, if there is such a one.
+    pub(crate) fn not_read(counts: &Counts) -> Option<Nobody> {
+        let reasons = [
+            (counts.unknown_build > 0, Nobody::UnknownBuild),
+            (counts.refused > 0, Nobody::Refused),
+            (counts.stopped > 0, Nobody::Stopped),
+            (counts.seen > 0 && !looked_at(counts), Nobody::Unreadable),
+        ];
+        reasons.into_iter().find_map(|(is, why)| is.then_some(why))
+    }
+
     /// The reason that one answer alone gives. A reader that began to look a
-    /// moment ago has not seen the clients yet, so without a client there is
-    /// none.
+    /// moment ago has not seen the clients yet, or has not read them, so
+    /// neither is one.
     pub(crate) fn at_once(counts: Option<&Counts>) -> Option<Nobody> {
+        let too_early = [Nobody::NoClient, Nobody::Unreadable, Nobody::NotSaid];
         let why = Nobody::of(counts);
-        (!matches!(why, Nobody::NoClient | Nobody::NotSaid)).then_some(why)
+        (!too_early.contains(&why)).then_some(why)
+    }
+
+    /// The reason that the counts give after [`settle`]. Then these count too.
+    pub(crate) fn settled(counts: Option<&Counts>) -> Option<Nobody> {
+        let why = Nobody::of(counts);
+        (why != Nobody::NotSaid).then_some(why)
     }
 }
 
@@ -75,12 +94,15 @@ impl fmt::Display for Nobody {
             }
             Nobody::Refused => {
                 "Windows did not let the reader open the game client. Close the game and start \
-                 it again, then: ccomem characters"
+                 it again, then: ccomem status"
             }
             Nobody::Stopped => {
                 "The reader stopped reading the game client, for it showed one character and got \
-                 the messages of another. Close the game and start it again, then: ccomem \
-                 characters"
+                 the messages of another. Close the game and start it again, then: ccomem status"
+            }
+            Nobody::Unreadable => {
+                "The reader cannot read the game client yet. Enter the world with a character, \
+                 wait a minute, then: ccomem status"
             }
             Nobody::NotSaid => {
                 "The reader knows no character yet. Play for a moment, then: ccomem characters"
@@ -93,6 +115,49 @@ impl fmt::Display for Nobody {
 fn hopeless(counts: &Counts) -> bool {
     let lost = [counts.refused, counts.unknown_build, counts.stopped];
     counts.seen > 0 && lost.into_iter().fold(0, u64::saturating_add) >= counts.seen
+}
+
+/// Whether the reader has looked at each client that it saw. One that it
+/// cannot read yet may have started a moment ago.
+fn looked_at(counts: &Counts) -> bool {
+    let known = [counts.read, counts.no_character];
+    let lost = [counts.refused, counts.unknown_build, counts.stopped];
+    let all = known.into_iter().chain(lost);
+    counts.seen > 0 && all.fold(0, u64::saturating_add) >= counts.seen
+}
+
+/// Asks again on the same connection until the reader has looked at every
+/// game client, and gives the last counts and the book after them.
+pub(crate) fn settle(
+    outside: &Outside,
+    reader: &mut dyn Reader,
+) -> Result<(Option<Counts>, Book), ReaderError> {
+    let clock = outside.clock;
+    let started = clock.running();
+    let mut without_since = None;
+    let mut said = false;
+    loop {
+        let counts = reader.counts()?;
+        let gone = clock.running().saturating_sub(started);
+        let sure = match &counts {
+            None => true,
+            Some(counts) if counts.seen == 0 => {
+                gone.saturating_sub(*without_since.get_or_insert(gone)) >= SURE
+            }
+            Some(counts) => {
+                without_since = None;
+                looked_at(counts)
+            }
+        };
+        if sure || gone >= MOST || outside.stop.asked() {
+            return Ok((counts, reader.book()?));
+        }
+        if !said {
+            outside.console.say(LOOKING);
+            said = true;
+        }
+        clock.wait(AGAIN.min(MOST - gone));
+    }
 }
 
 /// Asks again on the same connection until the book holds a character, and

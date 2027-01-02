@@ -10,7 +10,7 @@ use crate::door::{DoorError, NextNumber, SignedDoor};
 use crate::gate;
 use crate::kept::Last;
 use crate::listener::{Answer, Limits, Listener};
-use crate::outside::{Heard, Outside, PcKey};
+use crate::outside::{forget_typed, Heard, Outside, PcKey};
 use crate::proto::{self, Refusal, Standing};
 use crate::send::End;
 use crate::state::{Home, Link, StateError, KEY_NAME_START};
@@ -40,12 +40,6 @@ const SEEN_AGAIN: Duration = Duration::from_secs(2);
 
 /// The time before the next one when the site cannot take anything now.
 const LATER: Duration = Duration::from_secs(60);
-
-/// How long lines that were typed too early are looked for.
-const EARLY: Duration = Duration::from_millis(100);
-
-/// The most such lines that are dropped.
-const EARLY_MOST: usize = 1000;
 
 /// Why this PC was not linked. The texts are fixed words, whole numbers and
 /// nothing of what an answer said.
@@ -482,12 +476,7 @@ impl Attempt<'_> {
     /// Asks the person for their yes (PROTOCOL 3.9).
     fn question(&self, account: &str) -> Result<(), NotLinked> {
         let Outside { console, clock, .. } = *self.outside;
-        // What was typed before the question was there is no answer to it.
-        for _ in 0..EARLY_MOST {
-            if !matches!(console.hear(EARLY), Heard::Line(_)) {
-                break;
-            }
-        }
+        forget_typed(console);
         self.say(&format!(
             "This PC will send your characters to the account {account} at {}. Start? (yes/no)",
             self.found.name

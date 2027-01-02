@@ -4,8 +4,8 @@
 
 use crate::commands::{self, parse, Command};
 use crate::outside::{
-    Browser, Console, CtrlC, CtrlCOrCommand, Heard, NoticeWindow, Outside, PcClock, Terminal,
-    UsualBrowser, Window, WindowsKeys, WindowsRandom,
+    forget_typed, Browser, Console, CtrlC, CtrlCOrCommand, Heard, NoticeWindow, Outside, PcClock,
+    Terminal, UsualBrowser, Window, WindowsKeys, WindowsRandom,
 };
 use crate::programs::Programs;
 use crate::reader::Readers;
@@ -21,6 +21,13 @@ const FOLDER: &str = "CCOmem";
 
 /// The status of a program that was given words it does not take.
 const WRONG_WORDS: u8 = 2;
+
+/// How long a console window that closes with the program stays open, so that a person can read
+/// what was said last.
+const WINDOW_STAYS: Duration = Duration::from_secs(600);
+
+/// How often such a window looks whether the person wants it to close.
+const LOOK: Duration = Duration::from_millis(500);
 
 /// What depends on whether this is a build for a release.
 struct Build {
@@ -96,26 +103,67 @@ impl Window for NoWindow {
     }
 }
 
+/// How a program ends.
+struct Ended {
+    code: ExitCode,
+    /// Whether the person may still want to read what it said. While its window waits for that,
+    /// its file is in use, and setup cannot replace it.
+    to_read: bool,
+}
+
+impl Ended {
+    /// An end before any command did something.
+    fn early(code: ExitCode) -> Ended {
+        Ended {
+            code,
+            to_read: true,
+        }
+    }
+}
+
 /// The program `ccomem`.
 pub fn console() -> ExitCode {
-    start(&Terminal::default(), &NoticeWindow, |words| {
+    let terminal = Terminal::default();
+    let ended = start(&terminal, &NoticeWindow, |words| {
         parse(words).map_err(|why| why.to_string())
-    })
+    });
+    // Setup opens such a window for linking, and so does a double click.
+    if ended.to_read && ccomem_win_user::window_closes_with_program() {
+        wait_for_enter(&terminal, &ccomem_win_user::stop_asked);
+    }
+    ended.code
+}
+
+/// Waits until the person has read what was said last. Who pressed Ctrl+C in the window or closes
+/// it does not want to read on: that is what `stop` says.
+fn wait_for_enter(console: &dyn Console, stop: &dyn Fn() -> bool) {
+    if stop() {
+        return;
+    }
+    // Who pressed Enter while the command was still at work has not read its last words.
+    forget_typed(console);
+    console.say("\nPress Enter to close this window.");
+    for _ in 0..WINDOW_STAYS.as_millis() / LOOK.as_millis() {
+        if stop() || console.hear(LOOK) != Heard::Nothing {
+            return;
+        }
+    }
 }
 
 /// The program `ccomemw`. It takes the one word `run`.
 pub fn windowless() -> ExitCode {
-    start(&Silent, &NoWindow, |words| match words {
+    let ended = start(&Silent, &NoWindow, |words| match words {
         ["run"] => Ok(Command::RunInBackground),
         _ => Err(String::new()),
-    })
+    });
+    ended.code
 }
 
 fn start(
     console: &dyn Console,
     window: &dyn Window,
     read: impl Fn(&[&str]) -> Result<Command, String>,
-) -> ExitCode {
+) -> Ended {
     // Before anything else, for it decides where Windows takes libraries from.
     let limited = ccomem_win_user::limit_library_search();
     // And before the program holds anything of a person. Without it the program does its
@@ -126,7 +174,7 @@ fn start(
     }
     if let Err(error) = limited {
         console.say(&format!("The program does not start: {error}."));
-        return ExitCode::FAILURE;
+        return Ended::early(ExitCode::FAILURE);
     }
     let words: Vec<String> = std::env::args_os()
         .skip(1)
@@ -137,7 +185,7 @@ fn start(
         Ok(folder) => folder.join(FOLDER),
         Err(error) => {
             console.say(&format!("Your own folder could not be found: {error}."));
-            return ExitCode::FAILURE;
+            return Ended::early(ExitCode::FAILURE);
         }
     };
     let read = build(&words, real).and_then(|(build, words)| Ok((build, read(words)?)));
@@ -145,7 +193,7 @@ fn start(
         Ok(read) => read,
         Err(why) => {
             console.say(&why);
-            return ExitCode::from(WRONG_WORDS);
+            return Ended::early(ExitCode::from(WRONG_WORDS));
         }
     };
     let home = Home::new(build.home);
@@ -163,7 +211,7 @@ fn start(
         stop: &CtrlC,
     };
     // Any other command ends at once with Ctrl+C, as a person expects.
-    let stop = CtrlCOrCommand(&home);
+    let stop = CtrlCOrCommand::new(&home);
     let web = WinHttpUntil(&stop);
     if matches!(command, Command::Run | Command::RunInBackground) {
         (outside.stop, outside.web) = (&stop, &web);
@@ -171,5 +219,109 @@ fn start(
             console.say(&format!("Ctrl+C will end the program at once: {error}."));
         }
     }
-    ExitCode::from(commands::status(command, &outside, &home))
+    let to_setup = matches!(command, Command::Setup(_));
+    let status = commands::status(command, &outside, &home);
+    Ended {
+        code: ExitCode::from(status),
+        // Setup says all in windows of its own. And an app that another command ended is in the
+        // way of that command.
+        to_read: !(to_setup && status == 0 || stop.by_command()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{wait_for_enter, LOOK, WINDOW_STAYS};
+    use crate::outside::{Console, Heard};
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    /// A window in which the person presses Enter at one of the looks.
+    #[derive(Default)]
+    struct Window {
+        /// How often Enter was pressed before the sentence was there.
+        early: Cell<u32>,
+        enter: Option<(u32, Heard)>,
+        looks: Cell<u32>,
+        said: RefCell<Vec<String>>,
+    }
+
+    impl Console for Window {
+        fn say(&self, text: &str) {
+            self.said.borrow_mut().push(text.to_owned());
+        }
+
+        fn show(&self, _bytes: &[u8]) {}
+
+        fn hear(&self, most: Duration) -> Heard {
+            if self.said.borrow().is_empty() {
+                let early = self.early.get();
+                self.early.set(early.saturating_sub(1));
+                return match early {
+                    0 => Heard::Nothing,
+                    _ => Heard::Line(String::new()),
+                };
+            }
+            assert_eq!(most, LOOK);
+            self.looks.set(self.looks.get() + 1);
+            match &self.enter {
+                Some((look, heard)) if *look == self.looks.get() => heard.clone(),
+                _ => Heard::Nothing,
+            }
+        }
+
+        fn hear_secret(&self, _most: Duration) -> Heard {
+            Heard::Closed
+        }
+
+        fn attended(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_window_closes_after_enter() {
+        for heard in [Heard::Line(String::new()), Heard::Closed] {
+            let window = Window {
+                enter: Some((3, heard)),
+                ..Window::default()
+            };
+            wait_for_enter(&window, &|| false);
+            assert_eq!(window.looks.get(), 3);
+            assert_eq!(
+                *window.said.borrow(),
+                ["\nPress Enter to close this window."]
+            );
+        }
+    }
+
+    /// Who pressed Enter while the command was still at work has not read its last words.
+    #[test]
+    fn an_early_enter_does_not_close_it() {
+        let window = Window {
+            early: Cell::new(2),
+            enter: Some((3, Heard::Line(String::new()))),
+            ..Window::default()
+        };
+        wait_for_enter(&window, &|| false);
+        assert_eq!((window.early.get(), window.looks.get()), (0, 3));
+    }
+
+    #[test]
+    fn nobody_is_waited_for_without_end() {
+        let window = Window::default();
+        wait_for_enter(&window, &|| false);
+        assert_eq!(LOOK * window.looks.get(), WINDOW_STAYS);
+    }
+
+    #[test]
+    fn a_window_that_is_closed_does_not_wait() {
+        let window = Window::default();
+        wait_for_enter(&window, &|| window.looks.get() == 2);
+        assert_eq!(window.looks.get(), 2);
+        // Who pressed Ctrl+C before does not want to read on.
+        let window = Window::default();
+        wait_for_enter(&window, &|| true);
+        assert_eq!((window.looks.get(), window.said.borrow().len()), (0, 0));
+    }
 }

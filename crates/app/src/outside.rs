@@ -13,7 +13,7 @@ use crate::web::Web;
 use ccomem_notice::{Answer, Notice, NoticeUi};
 use ccomem_win_ui::WinNoticeUi;
 use ccomem_win_user::{Error, Key};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -98,6 +98,21 @@ pub trait Console {
     /// Whether a person can type here. Input that comes from a file or from
     /// another program is no person.
     fn attended(&self) -> bool;
+}
+
+/// How long lines that were typed too early are looked for.
+const EARLY: Duration = Duration::from_millis(100);
+
+/// The most such lines that are dropped.
+const EARLY_MOST: usize = 1000;
+
+/// Drops what was typed before a question is there: it is no answer to it.
+pub(crate) fn forget_typed(console: &dyn Console) {
+    for _ in 0..EARLY_MOST {
+        if !matches!(console.hear(EARLY), Heard::Line(_)) {
+            break;
+        }
+    }
 }
 
 /// The most bytes of one typed line that are kept.
@@ -316,11 +331,30 @@ impl Stop for CtrlC {
 
 /// The same, or another command of this person that wants the running app to
 /// end first.
-pub struct CtrlCOrCommand<'a>(pub &'a Home);
+pub struct CtrlCOrCommand<'a> {
+    home: &'a Home,
+    /// Whether a command wanted it at the last look.
+    command: Cell<bool>,
+}
+
+impl CtrlCOrCommand<'_> {
+    pub fn new(home: &Home) -> CtrlCOrCommand<'_> {
+        CtrlCOrCommand {
+            home,
+            command: Cell::new(false),
+        }
+    }
+
+    /// Whether it was a command that wanted the app to end.
+    pub fn by_command(&self) -> bool {
+        self.command.get()
+    }
+}
 
 impl Stop for CtrlCOrCommand<'_> {
     fn asked(&self) -> bool {
-        CtrlC.asked() || self.0.end_asked()
+        self.command.set(self.home.end_asked());
+        self.command.get() || CtrlC.asked()
     }
 }
 

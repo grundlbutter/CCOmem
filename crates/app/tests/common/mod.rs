@@ -7,7 +7,7 @@
 pub mod pc;
 
 use ccomem_app::outside::Window;
-use ccomem_app::programs::Programs;
+use ccomem_app::programs::{Programs, Setup};
 use ccomem_app::proto::{b64u_decode, b64u_encode, signed_text};
 use ccomem_app::state::Home;
 use ccomem_notice::{Answer, Notice, NOTICE_VERSION};
@@ -92,8 +92,8 @@ impl Programs for NoPrograms {
         panic!("the app was started");
     }
 
-    fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
-        Ok(None)
+    fn setup(&self, _: SetupStep) -> Result<Setup, Error> {
+        Ok(Setup::NotThere)
     }
 }
 

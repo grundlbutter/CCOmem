@@ -3,7 +3,7 @@
 
 use crate::address::Page;
 use crate::outside::Browser;
-use crate::programs::Programs;
+use crate::programs::{Programs, Setup};
 use crate::reader::{Reader, ReaderError, Readers, StandInReader};
 use ccomem_win_user::{Error, PipeError, ServiceState, SetupStep};
 use std::fmt;
@@ -183,8 +183,8 @@ impl Programs for StandInPrograms {
         })
     }
 
-    fn setup(&self, _step: SetupStep) -> Result<Option<u32>, Error> {
-        Ok(None)
+    fn setup(&self, _step: SetupStep) -> Result<Setup, Error> {
+        Ok(Setup::NotThere)
     }
 }
 

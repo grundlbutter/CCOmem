@@ -14,11 +14,12 @@ use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
     WindowsRandom,
 };
-use ccomem_app::programs::Programs;
+use ccomem_app::programs::{Programs, Setup};
 use ccomem_app::proto::{check_code, check_text, Refusal};
 use ccomem_app::reader::{Book, Character, GameClient, Info, Reader, ReaderError, Readers};
 use ccomem_app::state::{App, Home, Trouble};
 use ccomem_app::web::{Step, Web, WebError, WinHttp};
+use ccomem_ports::Store;
 use ccomem_win_user::{sha256, Error, ServiceState, SetupStep};
 use common::{agreed_to, random_text, set, Door, NoHa, NoPrograms, NoWindow, Server, CODE, NOW};
 use serde_json::json;
@@ -908,7 +909,7 @@ impl Programs for Restarts {
         Ok(())
     }
 
-    fn setup(&self, _: SetupStep) -> Result<Option<u32>, Error> {
+    fn setup(&self, _: SetupStep) -> Result<Setup, Error> {
         panic!("setup was started");
     }
 }
@@ -932,14 +933,24 @@ fn runs_until_asked(home: Home, background: bool) -> JoinHandle<()> {
 
 #[test]
 fn only_a_link_starts_the_app_again() {
-    for (ran, answer, starts) in [
-        (Some(true), "yes", 1),
-        (Some(true), "no", 0),
-        (Some(false), "yes", 0),
-        (None, "yes", 0),
+    for (ran, chosen, answer, starts) in [
+        (Some(true), None, "yes", 1),
+        (Some(true), None, "no", 0),
+        (Some(false), None, "yes", 0),
+        (None, None, "yes", 0),
+        // What the person chose in setup counts where none ran: after the first link CCOmem does
+        // not wait for the next start of Windows.
+        (None, Some("windows"), "yes", 1),
+        (None, Some("windows"), "no", 0),
+        (None, Some("ask"), "yes", 0),
+        (Some(false), Some("windows"), "yes", 0),
     ] {
         let pc = Pc::new(Plays::HandOver, &[(QUESTION, answer)]);
         pc.agree();
+        if let Some(chosen) = chosen {
+            let mut store = pc.home().store().unwrap();
+            store.set("start", Some(json!(chosen))).unwrap();
+        }
         let programs = Restarts {
             home: pc.home(),
             starts: Cell::new(0),
@@ -954,9 +965,12 @@ fn only_a_link_starts_the_app_again() {
         let linked = commands::run(link, &outside, &pc.home());
         pc.browser_is_done();
         assert_eq!(linked, answer == "yes");
-        assert_eq!(programs.starts.get(), starts, "{ran:?} {answer}");
+        let case = format!("{ran:?} {chosen:?} {answer}");
+        assert_eq!(programs.starts.get(), starts, "{case}");
         assert_eq!(pc.said("It has ended."), ran.is_some());
         assert_eq!(pc.said("CCOmem is running in the background."), starts == 1);
+        let to_begin = pc.said("To begin sending: ccomem start");
+        assert_eq!(to_begin, linked && starts == 0, "{case}");
         app.map(JoinHandle::join);
         // The site that the person agreed to is theirs, linked or not.
         assert_eq!(pc.home().settings().unwrap().site(), &pc.site());

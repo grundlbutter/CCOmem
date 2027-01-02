@@ -6,19 +6,31 @@ use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::home_assistant;
 use crate::looking::{self, Nobody};
-use crate::outside::{Heard, Outside};
+use crate::outside::{forget_typed, Heard, Outside};
 use crate::overview::{self, Characters, Facts};
 use crate::proto::shown;
 use crate::reader::{Book, Reader};
 use crate::send::{left, seconds, End};
 use crate::state::{Choice, Home, Link, StateError};
 use ccomem_win_user::sha256;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// How long the person has for each answer.
 const ANSWER: Duration = Duration::from_secs(10 * 60);
 
 const NOT_LINKED: &str = "This PC is not linked. Link it first: ccomem link";
+
+/// What is missing while the reader has not found the game's messages.
+const NOT_HEARD: &str =
+    "The reader does not hear every game client yet, which can take a minute or two. Until then \
+     it misses what you open there: warehouses, the Treasure Bank and the Compose Bank.";
+
+/// The same where the app does not run. The reader looks for them only for a program that
+/// stays, so they are not found later either.
+const NOT_HEARD_WITHOUT_APP: &str =
+    "The reader hears the game's messages only while CCOmem runs. Until then it misses what you \
+     open there: warehouses, the Treasure Bank and the Compose Bank.";
 
 /// The link of this PC. Says so when there is none.
 fn linked(outside: &Outside, home: &Home) -> Option<Link> {
@@ -217,13 +229,15 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         ),
         None => String::from("Link: this PC is not linked. To link it: ccomem link"),
     });
+    let sends = link.is_some() && end.is_none() || facts.home_assistant.is_some();
     if let Some(end) = end {
         say(end.to_string());
     }
     let mut whole = true;
-    let asked = ask_reader(outside).and_then(|(mut reader, book)| {
+    let asked = ensure::reader(outside, false).and_then(|mut reader| {
+        let seen = looking::settle(outside, &mut *reader).map_err(NoReader::Failed);
+        let (counts, book) = seen?;
         let clients = reader.clients().map_err(NoReader::Failed)?;
-        let counts = reader.counts().map_err(NoReader::Failed)?;
         Ok((clients, counts, book))
     });
     let book = match asked {
@@ -237,35 +251,62 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
                 .iter()
                 .filter(|client| client.character.is_some())
                 .count();
-            say(format!(
-                "Reader: it runs. Game clients: {}, with a character in the world: {playing}.",
-                clients.len()
-            ));
-            let nobody = match book.characters.is_empty() {
-                true => Nobody::at_once(counts.as_ref()),
-                false => (unknown > 0).then_some(Nobody::UnknownBuild),
+            // One that Windows did not let the reader open is in the counts only.
+            let seen = match &counts {
+                Some(counts) => counts.seen,
+                None => clients.len() as u64,
             };
-            if let Some(why) = nobody {
-                if why == Nobody::UnknownBuild && clients.len() > 1 {
+            say(format!(
+                "Reader: it runs. Game clients: {seen}, with a character in the world: {playing}."
+            ));
+            let why = match &counts {
+                _ if book.characters.is_empty() => Nobody::settled(counts.as_ref()),
+                Some(counts) => Nobody::not_read(counts),
+                None => (unknown > 0).then_some(Nobody::UnknownBuild),
+            };
+            if let Some(why) = why {
+                if why == Nobody::UnknownBuild && seen > 1 {
                     say(format!(
-                        "Game clients of an unknown build: {unknown} of {}.",
-                        clients.len()
+                        "Game clients of an unknown build: {unknown} of {seen}."
                     ));
                 }
                 say(why.to_string());
+                let images = clients.iter().filter(|client| !client.known);
+                let images: BTreeSet<_> = images.filter_map(|client| client.image).collect();
+                for (stamp, size) in images {
+                    if why == Nobody::UnknownBuild {
+                        say(format!(
+                            "Its numbers, for a report: {stamp:08x} {size:08x}."
+                        ));
+                    }
+                }
             }
             if let Some(counts) = counts {
                 say(format!(
-                    "The reader counts: seen: {}, read: {}, of an unknown build: {}, refused by \
-                     Windows: {}. Of those it reads: with administrator rights: {}, confirmed by \
-                     the server as your own character: {}.",
+                    "The reader counts: seen: {}, read: {}, without a character in the world: {}, \
+                     of an unknown build: {}, not readable: {}, stopped: {}, refused by Windows: \
+                     {}. Of those it reads: with administrator rights: {}, whose messages it \
+                     hears: {}, confirmed by the server as your own character: {}.",
                     counts.seen,
                     counts.read,
+                    counts.no_character,
                     counts.unknown_build,
+                    counts.unreadable,
+                    counts.stopped,
                     counts.refused,
                     counts.elevated,
+                    counts.listening,
                     counts.own_message
                 ));
+                if counts.listening < counts.read {
+                    say(match facts.running {
+                        true => NOT_HEARD.to_owned(),
+                        false if sends => {
+                            format!("{NOT_HEARD_WITHOUT_APP} To start it: ccomem start")
+                        }
+                        false => NOT_HEARD_WITHOUT_APP.to_owned(),
+                    });
+                }
             }
             Some(book)
         }
@@ -401,6 +442,7 @@ fn bring_back(outside: &Outside, home: &Home) -> bool {
     let Some((mut reader, _)) = reader_and_book(outside) else {
         return false;
     };
+    forget_typed(outside.console);
     for uid in old_skips {
         say(&format!(
             "The character with the id {uid} is kept away on this PC. A site that this PC was linked to \
@@ -456,6 +498,11 @@ impl Asking<'_> {
     }
 
     fn all(&mut self, names: &[(u64, String)]) -> Result<(), StateError> {
+        // The reader can need some seconds before this. Answers out of a file are there by then
+        // too, and count.
+        if self.outside.console.attended() {
+            forget_typed(self.outside.console);
+        }
         for (uid, name) in names {
             if self.link.choice(*uid) == Choice::NotAsked && !self.ask(*uid, name)? {
                 break;

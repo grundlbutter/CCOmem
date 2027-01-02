@@ -1,5 +1,6 @@
 //! Reading what a person types: whether anybody can type at all, one line,
-//! and one line that is not shown on the screen.
+//! and one line that is not shown on the screen. And whether the window that
+//! they type in closes with the program.
 
 use crate::{last_error, Error, Result};
 use std::io::{BufRead, Read};
@@ -7,28 +8,48 @@ use std::sync::{Mutex, PoisonError};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, SetConsoleCtrlHandler, SetConsoleMode, CONSOLE_MODE,
-    ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+    GetConsoleMode, GetConsoleProcessList, GetConsoleWindow, GetStdHandle, SetConsoleCtrlHandler,
+    SetConsoleMode, CONSOLE_MODE, ENABLE_ECHO_INPUT, STD_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 
-/// The program's input. Windows owns the handle, so nobody closes it here.
-fn input() -> Option<HANDLE> {
+/// The program's input or its output. Windows owns the handle, so nobody closes it here.
+fn standard(which: STD_HANDLE) -> Option<HANDLE> {
     // SAFETY: the call takes one number and no memory.
-    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let handle = unsafe { GetStdHandle(which) };
     (!handle.is_null() && handle != INVALID_HANDLE_VALUE).then_some(handle)
 }
 
-/// How a console treats what is typed. `None` when this is no console.
-fn mode(input: HANDLE) -> Option<CONSOLE_MODE> {
+/// The program's input.
+fn input() -> Option<HANDLE> {
+    standard(STD_INPUT_HANDLE)
+}
+
+/// How a console treats what is typed or shown. `None` when this is no console.
+fn mode(console: HANDLE) -> Option<CONSOLE_MODE> {
     let mut mode = 0;
     // SAFETY: the call refuses a handle that is no console, and `mode` is a place for one number.
-    (unsafe { GetConsoleMode(input, &mut mode) } != 0).then_some(mode)
+    (unsafe { GetConsoleMode(console, &mut mode) } != 0).then_some(mode)
 }
 
 /// Whether the program's input is a console, so that a person can type. A
 /// file, a pipe and no input at all are none.
 pub fn input_is_console() -> bool {
     input().and_then(mode).is_some()
+}
+
+/// Whether the program has a console window for itself, such as one that was
+/// opened by a double click. It closes with the program, and nobody can read
+/// what was said last. One that is started from a shell shares its window. And where
+/// the output goes into a file, there is nothing to read in the window.
+pub fn window_closes_with_program() -> bool {
+    let mut programs = [0; 2];
+    // SAFETY: the array has as many places as the call is told.
+    let count = unsafe { GetConsoleProcessList(programs.as_mut_ptr(), programs.len() as u32) };
+    // SAFETY: the call takes nothing. What it gives is only compared.
+    let window = unsafe { GetConsoleWindow() };
+    let shown = standard(STD_OUTPUT_HANDLE).and_then(mode).is_some();
+    count == 1 && !window.is_null() && shown && input_is_console()
 }
 
 /// The console that does not show what is typed now, as the number of its
@@ -127,7 +148,7 @@ mod tests {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::System::Console::ENABLE_PROCESSED_INPUT;
+    use windows_sys::Win32::System::Console::{SetStdHandle, ENABLE_PROCESSED_INPUT};
 
     #[test]
     fn lines_come_without_their_ending() {
@@ -207,6 +228,94 @@ mod tests {
             return;
         }
         assert!(child("a_console_hides_and_shows_again", b"").contains("told"));
+    }
+
+    /// Runs this command line in a console window of its own that is not shown,
+    /// and gives the number that it ends with.
+    fn in_a_window(command: &str) -> u32 {
+        use std::ptr::null;
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
+            PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+        };
+        let mut command: Vec<u16> = command.encode_utf16().chain([0]).collect();
+        // SAFETY: both structures are plain numbers and pointers, for which zero is a value. The command
+        // line ends with a zero and may be written to, and both handles are closed once.
+        unsafe {
+            let mut start: STARTUPINFOW = std::mem::zeroed();
+            start.cb = size_of::<STARTUPINFOW>() as u32;
+            // And `wShowWindow` stays 0, which hides the window.
+            start.dwFlags = STARTF_USESHOWWINDOW;
+            let mut started: PROCESS_INFORMATION = std::mem::zeroed();
+            let done = CreateProcessW(
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                CREATE_NEW_CONSOLE,
+                null(),
+                null(),
+                &start,
+                &mut started,
+            );
+            assert_ne!(done, 0, "{}", last_error("CreateProcessW"));
+            let waited = WaitForSingleObject(started.hProcess, 20_000);
+            assert_eq!(waited, WAIT_OBJECT_0);
+            let mut ended = 0;
+            assert_ne!(GetExitCodeProcess(started.hProcess, &mut ended), 0);
+            CloseHandle(started.hThread);
+            CloseHandle(started.hProcess);
+            ended
+        }
+    }
+
+    #[test]
+    fn only_a_window_of_its_own_closes() {
+        const TEST: &str = "only_a_window_of_its_own_closes";
+        if std::env::var_os(CHILD).is_none() {
+            let told = child(TEST, b"");
+            assert!(told.contains("told"), "{told}");
+            return;
+        }
+        // SAFETY: the call takes nothing. What it gives is only compared.
+        if unsafe { GetConsoleWindow() }.is_null() {
+            // The program is alone in this console too, but there is no window that closes.
+            assert!(!window_closes_with_program());
+            let this = std::env::current_exe().unwrap();
+            let once_more = format!("\"{}\" {TEST}", this.display());
+            assert_eq!(in_a_window(&once_more), 0);
+            println!("told");
+            return;
+        }
+        assert!(window_closes_with_program());
+        // The same window for a program whose output goes elsewhere.
+        let shown = standard(STD_OUTPUT_HANDLE).unwrap();
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        for (output, closes) in [(file.as_raw_handle(), false), (shown, true)] {
+            // SAFETY: the handle is open, and the file lives until the output is the console again.
+            assert_ne!(unsafe { SetStdHandle(STD_OUTPUT_HANDLE, output) }, 0);
+            assert_eq!(window_closes_with_program(), closes);
+        }
+        // While another program shares the window it stays, as with a shell. A program joins
+        // the console a moment after its start.
+        let becomes = |closes: bool| {
+            let started = std::time::Instant::now();
+            while window_closes_with_program() != closes {
+                assert!(started.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let mut other = Command::new("sort.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        becomes(false);
+        drop(other.stdin.take());
+        other.wait().unwrap();
+        becomes(true);
     }
 
     /// Set for the program that is asked for a secret in the test below.

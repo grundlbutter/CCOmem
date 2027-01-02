@@ -4,13 +4,25 @@
 
 use crate::reader::installed_reader;
 use ccomem_win_user::{
-    program_files, run_setup, service_state, start_in_background, start_reader_with_prompt,
-    start_service, starts_with_windows, Error, Line, ServiceState, SetupStep,
+    program_files, service_state, start_in_background, start_reader_with_prompt, start_service,
+    start_setup, starts_with_windows, Error, Line, ServiceState, SetupStep,
 };
 use std::fs::symlink_metadata;
 
 /// The name of the reader's service.
 const SERVICE: &str = "CCOmemReader";
+
+/// What became of a step that the installed setup program was to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setup {
+    /// There is no such program.
+    NotThere,
+    /// It runs now, in windows of its own. It replaces or removes the file of
+    /// this program, so this program has to end.
+    Opened,
+    /// It ended with this number.
+    Ended(u32),
+}
 
 /// What the app may ask about, and what it may start. It stops nothing.
 pub trait Programs {
@@ -27,9 +39,8 @@ pub trait Programs {
     fn ask_for_reader(&self) -> Result<bool, Error>;
     /// Starts the app without a console window. It goes on by itself.
     fn start_app(&self) -> Result<(), Error>;
-    /// Runs the installed setup program to its end, and gives its status.
-    /// `None` when it is not there.
-    fn setup(&self, step: SetupStep) -> Result<Option<u32>, Error>;
+    /// Has the installed setup program do a step.
+    fn setup(&self, step: SetupStep) -> Result<Setup, Error>;
 }
 
 /// The programs that are installed on this PC.
@@ -67,11 +78,11 @@ impl Programs for InstalledPrograms {
         })?)
     }
 
-    fn setup(&self, step: SetupStep) -> Result<Option<u32>, Error> {
+    fn setup(&self, step: SetupStep) -> Result<Setup, Error> {
         let files = program_files()?;
-        match Line::setup(&files, step)?.is_there() {
-            true => run_setup(&files, step).map(Some),
-            false => Ok(None),
+        if !Line::setup(&files, step)?.is_there() {
+            return Ok(Setup::NotThere);
         }
+        Ok(start_setup(&files, step)?.map_or(Setup::Opened, Setup::Ended))
     }
 }
