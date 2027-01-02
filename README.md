@@ -234,7 +234,8 @@ does not, sign out of Windows and in again.
 
 The program talks to one site: the one in its settings (`https://cco.ccoverwatch.com` is built in). If you
 host a site for your group, its people change that setting: `"site"` in `%LOCALAPPDATA%\CCOmem\settings.json`,
-or `ccomem link --site <address>`. The program then talks to that site and to no other, and shows the notice
+or `ccomem link --site <address>`. A PC that is linked to another site has to be unlinked first: as long as
+there is a link, its site counts. The program then talks to your site and to no other, and shows the notice
 again with its name. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the contract. A site can make the program send
 less, never more, and must not treat what a PC sends as proof.
 
