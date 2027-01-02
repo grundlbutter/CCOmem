@@ -71,7 +71,7 @@ impl Inside {
         self.around.with(&Ending(self), &mut |_, home| {
             // Before the first wish: one to unlink writes the name of its own key there.
             if home.new_key() != Ok(None) {
-                let _without_that_thread_the_next_start_does_it = sites.send(Telling::Unfinished);
+                let _else_the_next_start_does_it = sites.send(Telling::Unfinished);
             }
         });
         self.each(wishes, |outside, home, Wish { job, turn }| {
