@@ -59,6 +59,22 @@ pub fn in_use(path: &Path) -> Result<bool> {
     }
 }
 
+/// Whether a program holds a file so that nobody else can write to it, as a program does to show
+/// that it runs. A file that is there and that nobody holds says nothing. Nothing is changed, and
+/// nobody is kept out meanwhile.
+pub fn is_held(path: &Path) -> Result<bool> {
+    let opened = File::options()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| from_io("CreateFileW", &error));
+    match opened {
+        Ok(_) => Ok(false),
+        Err(error) if error.code == ERROR_SHARING_VIOLATION => Ok(true),
+        Err(error) => missing_is(error, false),
+    }
+}
+
 /// Whether a file is still in use after a while of at most this length. A program that ends gives
 /// back what it held a moment before Windows lets go of its file, so one look can come too early.
 /// It comes back as soon as the file is free.
@@ -256,6 +272,7 @@ fn from_io(call: &'static str, error: &io::Error) -> WinError {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -264,8 +281,8 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        exists, holds_only, in_use, mark_for_removal_at_restart, read_whole, remove_empty_folder,
-        remove_file, replace, same_file, stays_in_use, write_new, HeldFile,
+        exists, holds_only, in_use, is_held, mark_for_removal_at_restart, read_whole,
+        remove_empty_folder, remove_file, replace, same_file, stays_in_use, write_new, HeldFile,
     };
     use crate::{is_elevated, own_file, system_folder};
 
@@ -400,6 +417,29 @@ pub(crate) mod tests {
 
         let own = own_file().expect("this program's file");
         assert_eq!(in_use(&own), Ok(true), "a program that is running");
+    }
+
+    /// Only a program that keeps others from writing holds a file.
+    #[test]
+    fn a_file_that_is_held_shows_it() {
+        let test = TestFolder::new();
+        let file = test.0.join("run.lock");
+        assert_eq!(is_held(&file), Ok(false), "a missing file");
+        assert!(!file.exists(), "looking makes none");
+        assert_eq!(is_held(&test.0.join("none").join("run.lock")), Ok(false));
+        fs::write(&file, b"").expect("a file");
+        assert_eq!(is_held(&file), Ok(false), "one that was left");
+
+        for (share, held) in [(0, true), (1, true), (2, false), (7, false)] {
+            let holder = fs::File::options()
+                .write(true)
+                .share_mode(share)
+                .open(&file)
+                .expect("it opens");
+            assert_eq!(is_held(&file), Ok(held), "{share}");
+            drop(holder);
+            assert_eq!(is_held(&file), Ok(false));
+        }
     }
 
     /// The wait ends when the file is free, and after its limit when it is not.

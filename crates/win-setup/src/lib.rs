@@ -32,14 +32,15 @@ mod service;
 pub mod testkit;
 mod text;
 mod tree;
+mod working;
 
 pub use access::{
     inspect, make_protected_folder, put_access_list, FolderOwner, Inspected, NewOwner, Who,
 };
 pub use console::attach_parent_console;
 pub use files::{
-    exists, holds_only, in_use, mark_for_removal_at_restart, read_whole, remove_empty_folder,
-    remove_file, replace, same_file, stays_in_use, write_new, HeldFile,
+    exists, holds_only, in_use, is_held, mark_for_removal_at_restart, read_whole,
+    remove_empty_folder, remove_file, replace, same_file, stays_in_use, write_new, HeldFile,
 };
 pub use known::{
     local_app_data_folder, own_file, program_data_folder, program_folder, system_folder,
@@ -57,6 +58,7 @@ pub use service::{
     ServiceConfig, ServiceStart, ServiceState, SERVICE_NUMBERS,
 };
 pub use tree::{remove_tree, Limits, Removed};
+pub use working::Working;
 
 use std::fmt;
 
