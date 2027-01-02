@@ -132,7 +132,7 @@ mod tests {
     use crate::arbitrary::Lines;
     use crate::decision::Answer;
     use crate::run::NoticeUi;
-    use crate::words::{notice, whole_text};
+    use crate::words::{agreed_before, notice, whole_text};
 
     /// What a person sees at a console the first time, for the site example.com: everything
     /// the form prints, each text on its own lines. What they type is not in it.
@@ -149,27 +149,41 @@ What it sends, and where: nothing, until you link this PC to your account at\n\
 example.com or set up your own Home Assistant. Once this PC is linked, it\n\
 sends those lists about once a minute while you play, signed, over an\n\
 encrypted connection, to example.com only. You choose which characters are\n\
-sent.\n\
+sent, in the CCOmem window (it opens from the Start menu) or with \"ccomem\n\
+characters\": a new character waits for your yes, unless you yourself switch on\n\
+\"Send new characters without asking me\". Closing the CCOmem window does not\n\
+end the sending. \"Quit CCOmem\" in the menu of its icon or \"ccomem stop\" ends\n\
+it until CCOmem starts again: when you open it, or when you sign in, if it\n\
+starts with Windows.\n\
 \n\
-Home Assistant is a choice of its own and needs no link. Once you set it up\n\
-with \"ccomem ha setup\", this PC sends the names, levels and silver of all your\n\
-characters, who is online, and your totals to the address you give, and\n\
-nowhere else. \"ccomem ha off\" stops that.\n\
+Home Assistant is a choice of its own and needs no link. Once you set it up,\n\
+in the CCOmem window or with \"ccomem ha setup\", this PC sends to the address\n\
+you give, and nowhere else: the names, levels and silver of all your\n\
+characters (also of those you do not send to the site), who is online, and\n\
+your totals. \"Turn off\" on the page Home Assistant or \"ccomem ha off\" stops\n\
+that.\n\
 \n\
 YOUR DATA STAYS YOURS, AND DELETING IT IS IN YOUR HANDS.\n\
 You can delete one character or everything at any time, yourself, in your\n\
 account: sign in at example.com, open My data, then Options. Deleting\n\
-everything also unlinks your PCs. \"ccomem unlink\" stops all sending to\n\
-example.com at once. A PC that is unlinked there stops at its next upload,\n\
-which the site refuses.\n\
+everything also unlinks your PCs. \"Unlink this PC\" in the CCOmem window, under\n\
+Settings, or \"ccomem unlink\" stops all sending to example.com at once. A PC\n\
+that you unlink in your account stops at its next upload, which the site\n\
+refuses.\n\
 \n\
-You can see exactly what would be sent to your account with \"ccomem preview\".\n\
+You can see exactly what goes to your account: in the CCOmem window with \"See\n\
+first what would be sent\" beside a new character and \"See it\" beside the last\n\
+upload, or with \"ccomem preview\" and \"ccomem sent\".\n\
+\n\
+Contribute to Known Players\n\
 \n\
 [ ] Also share what my characters see of other players (name, level, guild,\n\
 legendary gear) with the site's Known Players list. Optional. Off unless you\n\
-tick it. Never about your own characters.\n\
+tick it. Never about your own characters. This version keeps your choice and\n\
+sends nothing of this yet.\n\
 \n\
-You can change these choices at any time with \"ccomem consent\".\n\
+You can change these choices at any time: open CCOmem from the Start menu and\n\
+choose Settings, or type \"ccomem consent\".\n\
 \n\
 [ I agree ]   [ Cancel ]\n\
 \n\
@@ -286,6 +300,22 @@ Type agree to go on, or press Enter to cancel:";
             .filter(|line| line.chars().any(char::is_alphabetic) && **line == line.to_uppercase())
             .count();
         assert_eq!(in_capitals, 1, "only that sentence is in capitals");
+    }
+
+    /// The title of the optional choice stands on a line of its own, right above the box.
+    #[test]
+    fn the_choice_has_its_title_above_it() {
+        let (_, console) = show_for("example.com", &[], false, false);
+
+        let screen = screen(&console);
+        let lines: Vec<&str> = screen.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| *line == "Contribute to Known Players")
+            .expect("the title is on a line of its own");
+
+        assert_eq!((lines[at - 1], lines[at + 1]), ("", ""));
+        assert!(lines[at + 2].starts_with("[ ] Also share what my characters see"));
     }
 
     /// A name too long for a line is printed whole, on a line of its own.
@@ -502,19 +532,14 @@ Type agree to go on, or press Enter to cancel:";
         assert_eq!(
             screen(&console),
             format!(
-                "You agreed before. Sharing sightings is on.\n\
-                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
+                "You agreed before. \"Contribute to Known Players\" is ticked.\n\
+                 Cancel changes nothing. To stop all sending: \"Unlink this PC\" (Settings) and\n\
+                 \"Turn off\" (Home Assistant) in the window, or ccomem unlink and ccomem ha off\n\
                  \n\
                  {FIRST_TIME}"
             )
         );
-        assert_eq!(
-            console.said()[..2],
-            [
-                "You agreed before. Sharing sightings is on.",
-                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
-            ]
-        );
+        assert_eq!(console.said()[..3], agreed_before(true));
     }
 
     #[test]
@@ -524,19 +549,14 @@ Type agree to go on, or press Enter to cancel:";
         assert_eq!(
             screen(&console),
             format!(
-                "You agreed before. Sharing sightings is off.\n\
-                 Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off\n\
+                "You agreed before. \"Contribute to Known Players\" is not ticked.\n\
+                 Cancel changes nothing. To stop all sending: \"Unlink this PC\" (Settings) and\n\
+                 \"Turn off\" (Home Assistant) in the window, or ccomem unlink and ccomem ha off\n\
                  \n\
                  {FIRST_TIME}"
             )
         );
-        assert_eq!(
-            console.said()[..2],
-            [
-                "You agreed before. Sharing sightings is off.",
-                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
-            ]
-        );
+        assert_eq!(console.said()[..3], agreed_before(false));
     }
 
     /// Enter is a no to sharing even when sharing was on before: nothing is kept on by itself.

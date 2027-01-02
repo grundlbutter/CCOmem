@@ -1,5 +1,5 @@
-//! The words of the notice, as `docs/DESIGN.md` section 6 gives them, and the two lines for a
-//! person who looks at their choices again.
+//! The words of the notice, as `docs/DESIGN.md` section 6 gives them, and the lines for a person
+//! who looks at their choices again.
 
 use std::fmt;
 
@@ -33,7 +33,9 @@ pub struct Notice {
     pub deleting: String,
     /// How to see exactly what would be sent to the site.
     pub preview: String,
-    /// The words beside the one optional box.
+    /// The title of the one optional choice. It stands above the box.
+    pub share_title: String,
+    /// The words beside the box.
     pub share: String,
     /// How to change these choices later.
     pub later: String,
@@ -80,27 +82,40 @@ pub fn notice(site: &str) -> Result<Notice, BadSite> {
             "What it sends, and where: nothing, until you link this PC to your account at \
              {site} or set up your own Home Assistant. Once this PC is linked, it sends those \
              lists about once a minute while you play, signed, over an encrypted connection, to \
-             {site} only. You choose which characters are sent."
+             {site} only. You choose which characters are sent, in the CCOmem window (it opens \
+             from the Start menu) or with \"ccomem characters\": a new character waits for your \
+             yes, unless you yourself switch on \"Send new characters without asking me\". \
+             Closing the CCOmem window does not end the sending. \"Quit CCOmem\" in the menu of \
+             its icon or \"ccomem stop\" ends it until CCOmem starts again: when you open it, or \
+             when you sign in, if it starts with Windows."
         ),
-        home: "Home Assistant is a choice of its own and needs no link. Once you set it up with \
-               \"ccomem ha setup\", this PC sends the names, levels and silver of all your \
-               characters, who is online, and your totals to the address you give, and nowhere \
-               else. \"ccomem ha off\" stops that."
+        home: "Home Assistant is a choice of its own and needs no link. Once you set it up, in \
+               the CCOmem window or with \"ccomem ha setup\", this PC sends to the address you \
+               give, and nowhere else: the names, levels and silver of all your characters (also \
+               of those you do not send to the site), who is online, and your totals. \"Turn \
+               off\" on the page Home Assistant or \"ccomem ha off\" stops that."
             .to_string(),
         yours: "Your data stays yours, and deleting it is in your hands.".to_string(),
         deleting: format!(
             "You can delete one character or everything at any time, yourself, in your \
              account: sign in at {site}, open My data, then Options. Deleting everything also \
-             unlinks your PCs. \"ccomem unlink\" stops all sending to {site} at once. A PC that \
-             is unlinked there stops at its next upload, which the site refuses."
+             unlinks your PCs. \"Unlink this PC\" in the CCOmem window, under Settings, or \
+             \"ccomem unlink\" stops all sending to {site} at once. A PC that you unlink in your \
+             account stops at its next upload, which the site refuses."
         ),
-        preview: "You can see exactly what would be sent to your account with \"ccomem preview\"."
+        preview: "You can see exactly what goes to your account: in the CCOmem window with \
+                  \"See first what would be sent\" beside a new character and \"See it\" beside \
+                  the last upload, or with \"ccomem preview\" and \"ccomem sent\"."
             .to_string(),
+        share_title: "Contribute to Known Players".to_string(),
         share: "Also share what my characters see of other players (name, level, guild, \
                 legendary gear) with the site's Known Players list. Optional. Off unless you \
-                tick it. Never about your own characters."
+                tick it. Never about your own characters. This version keeps your choice and \
+                sends nothing of this yet."
             .to_string(),
-        later: "You can change these choices at any time with \"ccomem consent\".".to_string(),
+        later: "You can change these choices at any time: open CCOmem from the Start menu and \
+                choose Settings, or type \"ccomem consent\"."
+            .to_string(),
         agree: "I agree".to_string(),
         cancel: "Cancel".to_string(),
     })
@@ -117,6 +132,7 @@ pub fn whole_text(notice: &Notice) -> String {
         notice.home.clone(),
         format!("{} {}", notice.yours, notice.deleting),
         notice.preview.clone(),
+        notice.share_title.clone(),
         format!("[ ] {}", notice.share),
         notice.later.clone(),
         format!("[ {} ]   [ {} ]", notice.agree, notice.cancel),
@@ -125,23 +141,31 @@ pub fn whole_text(notice: &Notice) -> String {
 }
 
 /// What a person who agreed before is told first, when they look at their choices again: how
-/// their optional choice stands, and what Cancel does. Two lines, in this order.
+/// their optional choice stands, and what Cancel does. Three lines, in this order: the second
+/// and the third are one sentence.
 ///
 /// `share_now` is the choice they made last.
-pub fn agreed_before(share_now: bool) -> [&'static str; 2] {
+pub fn agreed_before(share_now: bool) -> [&'static str; 3] {
     [
         if share_now {
-            "You agreed before. Sharing sightings is on."
+            "You agreed before. \"Contribute to Known Players\" is ticked."
         } else {
-            "You agreed before. Sharing sightings is off."
+            "You agreed before. \"Contribute to Known Players\" is not ticked."
         },
-        "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
+        "Cancel changes nothing. To stop all sending: \"Unlink this PC\" (Settings) and",
+        "\"Turn off\" (Home Assistant) in the window, or ccomem unlink and ccomem ha off",
     ]
 }
 
+/// What stands beside the empty box when the notice is shown as new to a person who ticked the
+/// box once before. Nothing is ticked for them, so they are told.
+pub const TICKED_BEFORE: &str = "You ticked this before. Tick it again if you still want it.";
+
 #[cfg(test)]
 mod tests {
-    use super::{agreed_before, notice, whole_text, BadSite, Notice, NOTICE_VERSION};
+    use super::{
+        agreed_before, notice, whole_text, BadSite, Notice, NOTICE_VERSION, TICKED_BEFORE,
+    };
 
     /// The whole notice for the site example.com, written out.
     ///
@@ -155,28 +179,39 @@ Before this PC sends anything: what happens with your data\n\
 What this program reads: your own characters in the game on this PC: their equipment, bag, \
 silver, warehouses and bank counts. It reads; it never changes the game.\n\
 \n\
-What it sends, and where: nothing, until you link this PC to your account at example.com \
-or set up your own Home Assistant. Once this PC is linked, it sends those lists about once a \
+What it sends, and where: nothing, until you link this PC to your account at example.com or \
+set up your own Home Assistant. Once this PC is linked, it sends those lists about once a \
 minute while you play, signed, over an encrypted connection, to example.com only. You choose \
-which characters are sent.\n\
+which characters are sent, in the CCOmem window (it opens from the Start menu) or with \
+\"ccomem characters\": a new character waits for your yes, unless you yourself switch on \
+\"Send new characters without asking me\". Closing the CCOmem window does not end the \
+sending. \"Quit CCOmem\" in the menu of its icon or \"ccomem stop\" ends it until CCOmem \
+starts again: when you open it, or when you sign in, if it starts with Windows.\n\
 \n\
-Home Assistant is a choice of its own and needs no link. Once you set it up with \"ccomem ha \
-setup\", this PC sends the names, levels and silver of all your characters, who is online, and \
-your totals to the address you give, and nowhere else. \"ccomem ha off\" stops that.\n\
+Home Assistant is a choice of its own and needs no link. Once you set it up, in the CCOmem \
+window or with \"ccomem ha setup\", this PC sends to the address you give, and nowhere else: \
+the names, levels and silver of all your characters (also of those you do not send to the \
+site), who is online, and your totals. \"Turn off\" on the page Home Assistant or \"ccomem \
+ha off\" stops that.\n\
 \n\
 Your data stays yours, and deleting it is in your hands. You can delete one character or \
-everything at any time, yourself, in your account: sign in at example.com, open My data, then \
-Options. Deleting everything also unlinks your PCs. \"ccomem unlink\" stops all sending to \
-example.com at once. A PC that is unlinked there stops at its next upload, which the site \
-refuses.\n\
+everything at any time, yourself, in your account: sign in at example.com, open My data, \
+then Options. Deleting everything also unlinks your PCs. \"Unlink this PC\" in the CCOmem \
+window, under Settings, or \"ccomem unlink\" stops all sending to example.com at once. A PC \
+that you unlink in your account stops at its next upload, which the site refuses.\n\
 \n\
-You can see exactly what would be sent to your account with \"ccomem preview\".\n\
+You can see exactly what goes to your account: in the CCOmem window with \"See first what \
+would be sent\" beside a new character and \"See it\" beside the last upload, or with \
+\"ccomem preview\" and \"ccomem sent\".\n\
+\n\
+Contribute to Known Players\n\
 \n\
 [ ] Also share what my characters see of other players (name, level, guild, legendary gear) \
 with the site's Known Players list. Optional. Off unless you tick it. Never about your own \
-characters.\n\
+characters. This version keeps your choice and sends nothing of this yet.\n\
 \n\
-You can change these choices at any time with \"ccomem consent\".\n\
+You can change these choices at any time: open CCOmem from the Start menu and choose \
+Settings, or type \"ccomem consent\".\n\
 \n\
 [ I agree ]   [ Cancel ]";
 
@@ -185,7 +220,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
     }
 
     /// Every part of a notice with its name, in the order of the design.
-    fn parts(notice: &Notice) -> [(&'static str, &str); 12] {
+    fn parts(notice: &Notice) -> [(&'static str, &str); 13] {
         [
             ("title", &notice.title),
             ("heading", &notice.heading),
@@ -195,6 +230,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
             ("yours", &notice.yours),
             ("deleting", &notice.deleting),
             ("preview", &notice.preview),
+            ("share_title", &notice.share_title),
             ("share", &notice.share),
             ("later", &notice.later),
             ("agree", &notice.agree),
@@ -261,20 +297,29 @@ You can change these choices at any time with \"ccomem consent\".\n\
     fn the_whole_text_is_what_the_design_says() {
         let (paragraphs, _) = notice_in_the_design();
 
-        assert_eq!(paragraphs.len(), 10);
+        assert_eq!(paragraphs.len(), 11);
         assert_eq!(
             paragraphs.join("\n\n").replace("{site}", "example.com"),
             whole_text(&for_example_com())
         );
     }
 
-    /// The design prints three parts in bold: the title, the heading and the sentence `yours`.
+    /// The design prints four parts in bold: the title, the heading, the sentence `yours` and the
+    /// title of the optional choice.
     #[test]
-    fn bold_in_the_design_title_heading_yours() {
+    fn bold_in_the_design_are_these_four() {
         let (_, bold) = notice_in_the_design();
         let notice = for_example_com();
 
-        assert_eq!(bold, [notice.title, notice.heading, notice.yours]);
+        assert_eq!(
+            bold,
+            [
+                notice.title,
+                notice.heading,
+                notice.yours,
+                notice.share_title
+            ]
+        );
     }
 
     #[test]
@@ -291,7 +336,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
         assert!(notice.sends.starts_with("What it sends, and where: "));
         assert!(notice
             .sends
-            .ends_with("You choose which characters are sent."));
+            .ends_with("when you sign in, if it starts with Windows."));
         assert_eq!(
             notice.yours,
             "Your data stays yours, and deleting it is in your hands."
@@ -302,17 +347,22 @@ You can change these choices at any time with \"ccomem consent\".\n\
             .ends_with("stops at its next upload, which the site refuses."));
         assert_eq!(
             notice.preview,
-            "You can see exactly what would be sent to your account with \"ccomem preview\"."
+            "You can see exactly what goes to your account: in the CCOmem window with \"See first \
+             what would be sent\" beside a new character and \"See it\" beside the last upload, or \
+             with \"ccomem preview\" and \"ccomem sent\"."
         );
+        assert_eq!(notice.share_title, "Contribute to Known Players");
         assert!(notice
             .share
             .starts_with("Also share what my characters see of other players "));
-        assert!(notice
-            .share
-            .ends_with("Off unless you tick it. Never about your own characters."));
+        assert!(notice.share.ends_with(
+            "Off unless you tick it. Never about your own characters. This version keeps your \
+             choice and sends nothing of this yet."
+        ));
         assert_eq!(
             notice.later,
-            "You can change these choices at any time with \"ccomem consent\"."
+            "You can change these choices at any time: open CCOmem from the Start menu and choose \
+             Settings, or type \"ccomem consent\"."
         );
         assert_eq!(notice.agree, "I agree");
         assert_eq!(notice.cancel, "Cancel");
@@ -340,8 +390,9 @@ You can change these choices at any time with \"ccomem consent\".\n\
         for told in [
             "delete one character or everything at any time, yourself, in your account",
             "Deleting everything also unlinks your PCs.",
-            "\"ccomem unlink\" stops all sending to example.com at once.",
-            "A PC that is unlinked there stops at its next upload, which the site refuses.",
+            "\"Unlink this PC\" in the CCOmem window, under Settings, or \"ccomem unlink\" stops all \
+             sending to example.com at once.",
+            "A PC that you unlink in your account stops at its next upload, which the site refuses.",
         ] {
             assert!(deleting.contains(told), "{told}");
         }
@@ -465,28 +516,45 @@ You can change these choices at any time with \"ccomem consent\".\n\
     /// A person who agreed before is told two things first: how their optional choice stands,
     /// and what Cancel does and does not do.
     #[test]
-    fn who_agreed_before_is_told_two_lines() {
+    fn who_agreed_before_is_told_three_lines() {
+        let cancel = [
+            "Cancel changes nothing. To stop all sending: \"Unlink this PC\" (Settings) and",
+            "\"Turn off\" (Home Assistant) in the window, or ccomem unlink and ccomem ha off",
+        ];
+
+        let ticked = agreed_before(true);
         assert_eq!(
-            agreed_before(true),
-            [
-                "You agreed before. Sharing sightings is on.",
-                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
-            ]
+            ticked[0],
+            "You agreed before. \"Contribute to Known Players\" is ticked."
         );
+        assert_eq!(ticked[1..], cancel);
+        let empty = agreed_before(false);
         assert_eq!(
-            agreed_before(false),
-            [
-                "You agreed before. Sharing sightings is off.",
-                "Cancel changes nothing. To stop all sending: ccomem unlink and ccomem ha off",
-            ]
+            empty[0],
+            "You agreed before. \"Contribute to Known Players\" is not ticked."
+        );
+        assert_eq!(empty[1..], cancel);
+    }
+
+    /// The first line calls the choice by its title, and so does the line for the box.
+    #[test]
+    fn the_choice_has_one_name() {
+        let title = for_example_com().share_title;
+
+        for share_now in [false, true] {
+            assert!(agreed_before(share_now)[0].contains(&format!("\"{title}\"")));
+        }
+        assert_eq!(
+            TICKED_BEFORE,
+            "You ticked this before. Tick it again if you still want it."
         );
     }
 
-    /// Each of the two lines fits a console as it is, and neither names a site.
+    /// Each of the lines fits a console as it is, and none names a site.
     #[test]
-    fn the_two_lines_are_short_and_tidy() {
+    fn the_lines_are_short_and_tidy() {
         for share_now in [false, true] {
-            for line in agreed_before(share_now) {
+            for line in agreed_before(share_now).into_iter().chain([TICKED_BEFORE]) {
                 assert!(!line.is_empty());
                 assert!(line.chars().count() <= 78, "{line:?}");
                 assert_eq!(line.trim(), line);
@@ -494,6 +562,50 @@ You can change these choices at any time with \"ccomem consent\".\n\
                 assert!(!line.contains('{') && !line.contains('}'), "{line:?}");
             }
         }
+    }
+
+    /// Whoever reads the notice has a window, or a console, or both. Each sentence that says
+    /// how to do something names the button and the command.
+    #[test]
+    fn each_way_is_told_for_window_and_console() {
+        let notice = for_example_com();
+
+        for (part, button, command) in [
+            (
+                &notice.sends,
+                "in the CCOmem window",
+                "\"ccomem characters\"",
+            ),
+            (&notice.sends, "\"Quit CCOmem\"", "\"ccomem stop\""),
+            (&notice.home, "in the CCOmem window", "\"ccomem ha setup\""),
+            (&notice.home, "\"Turn off\"", "\"ccomem ha off\""),
+            (&notice.deleting, "\"Unlink this PC\"", "\"ccomem unlink\""),
+            (
+                &notice.preview,
+                "\"See first what would be sent\"",
+                "\"ccomem preview\"",
+            ),
+            (&notice.preview, "\"See it\"", "\"ccomem sent\""),
+            (&notice.later, "choose Settings", "\"ccomem consent\""),
+        ] {
+            assert!(part.contains(button), "{button} in {part}");
+            assert!(part.contains(command), "{command} in {part}");
+        }
+    }
+
+    /// No choice of the notice promises more than this version does, and the one box that
+    /// sends without a question is named where the question is promised.
+    #[test]
+    fn it_says_what_is_not_asked_and_not_sent() {
+        let notice = for_example_com();
+
+        assert!(notice.sends.contains(
+            "a new character waits for your yes, unless you yourself switch on \"Send new \
+             characters without asking me\"."
+        ));
+        assert!(notice
+            .share
+            .ends_with("This version keeps your choice and sends nothing of this yet."));
     }
 
     /// Home Assistant needs no link and goes on after an unlink. So the notice never says that
@@ -508,7 +620,7 @@ You can change these choices at any time with \"ccomem consent\".\n\
         }
         assert!(notice.home.contains("\"ccomem ha off\" stops that"));
         assert!(!whole_text(&notice).contains("stops all sending."));
-        for line in [agreed_before(false)[1], agreed_before(true)[1]] {
+        for line in [agreed_before(false)[2], agreed_before(true)[2]] {
             assert!(line.contains("ccomem unlink") && line.contains("ccomem ha off"));
         }
     }

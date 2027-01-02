@@ -195,6 +195,15 @@ pub struct LogRow {
     pub text: String,
 }
 
+/// What the ground says on which a [`Part::Panel`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Panel {
+    /// A question that waits for the person.
+    Question,
+    /// A hint, which asks for nothing.
+    Hint,
+}
+
 /// One part of a page. The parts stand below each other, in the order in which the page has
 /// them. What does not fit is reached by scrolling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,6 +274,24 @@ pub enum Part {
         /// The text. Its lines are parted by `\n`.
         text: String,
     },
+    /// Parts that belong together, on a ground of their own. Buttons at its end stand beside
+    /// the rest of it, when there is room. It holds no other panel.
+    Panel {
+        /// What it is.
+        panel: Panel,
+        /// Its parts.
+        parts: Vec<Part>,
+    },
+}
+
+impl Part {
+    /// This part, or the parts of a panel.
+    fn flat(&self) -> &[Part] {
+        match self {
+            Part::Panel { parts, .. } => parts,
+            other => std::slice::from_ref(other),
+        }
+    }
 }
 
 /// What stands on a page.
@@ -279,13 +306,18 @@ pub struct Page {
 }
 
 impl Page {
+    /// The parts from top to bottom, those of a panel in its place.
+    pub(crate) fn flat(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().flat_map(Part::flat)
+    }
+
     /// The ids of all that a person can use on this page, from top to bottom. No id may be in
     /// it twice.
     pub fn ids(&self) -> Vec<Id> {
         let mut ids = Vec::new();
-        for part in &self.parts {
+        for part in self.flat() {
             match part {
-                Part::Text { .. } => {}
+                Part::Text { .. } | Part::Panel { .. } => {}
                 Part::Row { button, .. } => ids.extend(button.iter().map(|button| button.id)),
                 Part::Tick { id, .. }
                 | Part::Link { id, .. }

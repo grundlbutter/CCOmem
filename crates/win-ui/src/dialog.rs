@@ -1,25 +1,21 @@
 //! A task dialog of Windows for the two small windows of the setup program: the page with the
-//! choices and the plain message. The notice has its own, in `window.rs`.
+//! choices and the plain message. The notice has its own window, in `notice_window.rs`.
 //!
 //! What Windows is asked for is made by [`config`], which calls nothing, so tests hold all of
 //! it without opening a window. As in the notice, links are switched off, no timer runs, and
 //! nothing of this program is called while the window is open.
 
-use std::ffi::c_void;
 use std::mem::size_of;
-use std::ptr::{null, null_mut, without_provenance};
+use std::ptr::{null, null_mut};
 
-use windows_sys::core::{BOOL, HRESULT, PCWSTR};
-use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, INVALID_HANDLE_VALUE, S_OK};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-};
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::core::{BOOL, HRESULT};
+use windows_sys::Win32::Foundation::{HWND, S_OK};
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
 };
 
 use crate::layout::{wide, LONGEST_WORD, WIDTH};
+use crate::version6::{call_in, Call, Version6};
 use crate::UiError;
 
 /// The id of the button that goes on. Windows makes no button with this id itself, so it
@@ -169,137 +165,33 @@ fn config(
 
 /// Shows the window and waits until the person has ended it.
 pub(crate) fn show(dialog: &Dialog) -> Result<Ended, UiError> {
+    show_over(null_mut(), dialog)
+}
+
+/// Shows the window over `owner`, which takes no click and no key until it is closed. The
+/// owner is a window of this thread, or null for none.
+pub(crate) fn show_over(owner: HWND, dialog: &Dialog) -> Result<Ended, UiError> {
     let wide = Wide::of(dialog);
     let buttons = rows(&dialog.buttons, &wide.buttons);
     let choices = rows(&dialog.choices, &wide.choices);
-    let config = config(dialog, &wide, &buttons, &choices);
+    let mut config = config(dialog, &wide, &buttons, &choices);
+    config.hwndParent = owner;
     // SAFETY: every pointer in `config` is null or points into `wide`, `buttons` or
     // `choices`, which live until this function returns. Every text ends with a zero, and
     // each number of rows is the one `config` says. Windows is given nothing to call.
     unsafe { run(&config) }
 }
 
-/// Where Windows finds a manifest, as its call `CreateActCtxW` takes it (its `ACTCTXW`).
-#[repr(C)]
-struct ActCtx {
-    size: u32,
-    flags: u32,
-    source: PCWSTR,
-    processor: u16,
-    language: u16,
-    assembly_folder: PCWSTR,
-    resource: PCWSTR,
-    application: PCWSTR,
-    module: *mut c_void,
-}
-
-/// In [`ActCtx::flags`]: `resource` is filled in.
-const RESOURCE_GIVEN: u32 = 0x8;
-
-/// The number of the manifest inside `shell32.dll` that names version 6 of the common
-/// controls: see `window.rs`, which says more about it.
-const SHELL_MANIFEST: usize = 124;
-
-// The four calls are written out here for the reason that `window.rs` gives.
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn CreateActCtxW(request: *const ActCtx) -> HANDLE;
-    fn ActivateActCtx(context: HANDLE, cookie: *mut usize) -> BOOL;
-    fn DeactivateActCtx(flags: u32, cookie: usize) -> BOOL;
-    fn ReleaseActCtx(context: HANDLE);
-}
-
-/// Version 6 of Windows' common controls, in force for the thread that made this value until
-/// the value is dropped. Without it Windows has no task dialog for a program whose own
-/// manifest does not name that version.
-struct Version6 {
-    context: HANDLE,
-    cookie: usize,
-}
-
-impl Version6 {
-    /// Puts version 6 in force for this thread. `None` when Windows cannot do that; the
-    /// thread is then as it was.
-    fn activate() -> Option<Version6> {
-        let mut folder = [0u16; 260];
-        // SAFETY: the call writes at most the given number of units into `folder`.
-        let length = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };
-        // Zero means that the call failed, and a length that does not fit gives nothing here.
-        let mut source = match length as usize {
-            0 => return None,
-            length => folder.get(..length)?.to_vec(),
-        };
-        source.extend(wide("\\shell32.dll"));
-        let request = ActCtx {
-            size: size_of::<ActCtx>() as u32,
-            flags: RESOURCE_GIVEN,
-            source: source.as_ptr(),
-            processor: 0,
-            language: 0,
-            assembly_folder: null(),
-            // In the place of a name, Windows takes a small number as the number of a
-            // resource.
-            resource: without_provenance(SHELL_MANIFEST),
-            application: null(),
-            module: null_mut(),
-        };
-        // SAFETY: `request` is a whole `ACTCTXW` and says its size. The text it points to
-        // ends with a zero and lives until the call returns.
-        let context = unsafe { CreateActCtxW(&request) };
-        if context == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut cookie = 0;
-        // SAFETY: `context` was just made, and `cookie` is a place for a number.
-        if unsafe { ActivateActCtx(context, &mut cookie) } == 0 {
-            // SAFETY: `context` was made above and is not in force anywhere.
-            unsafe { ReleaseActCtx(context) };
-            return None;
-        }
-        Some(Version6 { context, cookie })
-    }
-}
-
-impl Drop for Version6 {
-    fn drop(&mut self) {
-        // SAFETY: the cookie is the one Windows gave when this value put version 6 in force,
-        // on this same thread: the value holds a pointer, so it cannot go to another thread.
-        // Once ended, the handle is not in force anywhere and can be given back.
-        unsafe {
-            DeactivateActCtx(0, self.cookie);
-            ReleaseActCtx(self.context);
-        }
-    }
-}
-
 /// The call of Windows that shows a task dialog and waits until it is closed.
 type TaskDialogIndirect =
     unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut BOOL) -> HRESULT;
 
-/// Looks the task dialog up in the common controls that are in force for this thread. The
-/// library is looked for in Windows' own folders only.
+/// Looks the task dialog up in the common controls that are in force for this thread.
 fn task_dialog() -> Result<TaskDialogIndirect, UiError> {
-    let name = wide("comctl32.dll");
-    // SAFETY: `name` ends with a zero and lives until the call returns.
-    let module = unsafe { LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if module.is_null() {
-        return Err(UiError::NoTaskDialog);
-    }
-    // SAFETY: `module` is the library just loaded, and the name ends with a zero.
-    let found = unsafe { GetProcAddress(module, c"TaskDialogIndirect".as_ptr().cast()) };
-    let Some(function) = found else {
-        // SAFETY: `module` was loaded above, and nothing of it is in use.
-        unsafe { FreeLibrary(module) };
-        return Err(UiError::NoTaskDialog);
-    };
-    // The library stays loaded on purpose, so the function is good for as long as the program
-    // runs.
-    //
+    let found = call_in("comctl32.dll", c"TaskDialogIndirect").ok_or(UiError::NoTaskDialog)?;
     // SAFETY: the function was looked up under the name of the task dialog in the library of
     // the common controls, so it has this signature.
-    Ok(unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, TaskDialogIndirect>(function)
-    })
+    Ok(unsafe { std::mem::transmute::<Call, TaskDialogIndirect>(found) })
 }
 
 /// Asks Windows for the task dialog that `config` describes, and waits until it is closed.
@@ -381,13 +273,11 @@ unsafe extern "system" fn cancel_when_time_is_up(
 
 #[cfg(test)]
 mod tests {
-    use std::mem::{offset_of, size_of};
+    use std::mem::size_of;
 
     use windows_sys::Win32::UI::Controls::TASKDIALOGCONFIG;
 
-    use super::{
-        config, rows, run, show_through, task_dialog, ActCtx, Dialog, Ended, Version6, Wide, GO_ON,
-    };
+    use super::{config, rows, run, show_through, Dialog, Ended, Wide, GO_ON};
     use crate::layout::CANCEL;
     use crate::UiError;
 
@@ -570,29 +460,5 @@ mod tests {
         let ended = unsafe { run(&config) };
 
         assert_eq!(ended, Err(UiError::Windows { code: 0x8007_0057 }));
-    }
-
-    /// This test program has no manifest, so it has the task dialog only while version 6 is
-    /// in force for its thread.
-    #[test]
-    fn version_6_is_there_until_it_is_let_go() {
-        assert_eq!(task_dialog().err(), Some(UiError::NoTaskDialog));
-        {
-            let version_6 = Version6::activate();
-            assert!(version_6.is_some());
-            assert!(task_dialog().is_ok());
-        }
-        assert_eq!(task_dialog().err(), Some(UiError::NoTaskDialog));
-    }
-
-    /// The request for a manifest is laid out as Windows reads it (its `ACTCTXW`).
-    #[test]
-    fn the_request_is_as_windows_reads_it() {
-        let pointer = size_of::<usize>();
-
-        assert_eq!(offset_of!(ActCtx, source), 8);
-        assert_eq!(offset_of!(ActCtx, assembly_folder), 8 + 2 * pointer);
-        assert_eq!(offset_of!(ActCtx, resource), 8 + 3 * pointer);
-        assert_eq!(size_of::<ActCtx>(), 8 + 6 * pointer);
     }
 }

@@ -39,6 +39,7 @@ impl NoticeUi for Window {
             &notice.yours,
             &notice.deleting,
             &notice.preview,
+            &notice.share_title,
             &notice.share,
             &notice.later,
             &notice.agree,
@@ -63,7 +64,7 @@ fn a_window_made_elsewhere_shows_it_all() {
 
     assert_eq!(outcome, Ok(Outcome::Agreed { share: true }));
     assert_eq!(window.box_and_again, Some((false, false)));
-    assert_eq!(window.laid_out.len(), 12);
+    assert_eq!(window.laid_out.len(), 13);
     let whole = whole_text(&notice("example.com").expect("a good name for a site"));
     for part in &window.laid_out {
         assert!(whole.contains(part.as_str()), "{part:?}");
@@ -147,7 +148,7 @@ fn an_answer_counts_for_its_own_site_only() {
     assert!(needs_notice(Some(&no_site), "example.com"));
 }
 
-/// A window made elsewhere can say the same two lines that the console form says first to a
+/// A window made elsewhere can say the same lines that the console form says first to a
 /// person who agreed before.
 #[test]
 fn a_window_can_say_what_the_form_says() {
@@ -157,7 +158,7 @@ fn a_window_can_say_what_the_form_says() {
         let mut console = FakeConsole::new(&[]);
         let _ = ConsoleForm::new(&mut console).show(&notice, share_now, true);
 
-        assert_eq!(console.said()[..2], agreed_before(share_now));
+        assert_eq!(console.said()[..3], agreed_before(share_now));
     }
 }
 

@@ -54,7 +54,7 @@ pub fn show_message(message: &Message<'_>) -> Result<MessageAnswer, UiError> {
 }
 
 /// The window as it will be shown.
-fn dialog(message: &Message<'_>) -> Dialog {
+pub(crate) fn dialog(message: &Message<'_>) -> Dialog {
     let mut buttons = vec![(GO_ON, message.yes.to_string())];
     buttons.extend(message.no.map(|no| (CANCEL, no.to_string())));
     Dialog {
@@ -74,7 +74,7 @@ fn dialog(message: &Message<'_>) -> Dialog {
 }
 
 /// What the person answered. Only the button that says yes says yes.
-fn answer(ended: Ended) -> MessageAnswer {
+pub(crate) fn answer(ended: Ended) -> MessageAnswer {
     MessageAnswer {
         yes: ended.button == GO_ON,
         box_ticked: ended.box_ticked,
