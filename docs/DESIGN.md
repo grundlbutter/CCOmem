@@ -253,8 +253,8 @@ What stands here holds for both programs of the app. Where a click and a command
    - Until the yes the person can give the link up: "Cancel" in the window, or Ctrl+C in a console, which ends
      the command at once. Nothing of it is kept. The new key is deleted also where the site cannot be told;
      the app then says that the site may still list this PC. The name of that key stands in `new-key.json`
-     until the link is made, so the next start of the app, or the next `ccomem link`, finishes what Ctrl+C or
-     a power cut broke off.
+     until the link is made, so the next start of the app, once the notice is agreed to, or the next
+     `ccomem link`, finishes what Ctrl+C or a power cut broke off.
    - Each new link asks about every character again.
    - Unlinking ("Unlink this PC" under Settings, or `ccomem unlink`) works also when the site cannot be
      reached. What was sent stays in the account until the person deletes it there, and the app says so. The
@@ -272,8 +272,10 @@ What stands here holds for both programs of the app. Where a click and a command
    - "Send new characters without asking me" on that page is a yes that is given beforehand. It belongs to the
      link and is off in each new one. It counts only for a character that this link never met. Whoever is
      known at the moment of the tick is met already: so nobody who waits for an answer, was refused, or was
-     kept away by a site, also on an earlier link, is sent because of it. A link remembers 1,000 characters
-     that it met; with more than that, each new one waits for its own answer.
+     kept away by a site, also on an earlier link, is sent because of it. The reader's first answers after a
+     start may not name everybody. So with a new link the tick answers for nobody until a whole look at the
+     game has shown who is there already; until then each one is asked about. A link remembers 1,000
+     characters that it met; with more than that, each new one waits for its own answer.
    - A character that the site told the app to skip is never sent again until the person says so here. (If
      they deleted it on the site, the site takes it again only after "Take again" there.)
    - The reader looks at the game only while a program is connected, so its first answer may hold nobody.
@@ -284,9 +286,9 @@ What stands here holds for both programs of the app. Where a click and a command
 5. **Sending.** The app asks the reader every 10 s, and at most once a minute it sends the sections that
    changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6). `ccomem preview` prints the exact
    bytes the next batch would be, and sends nothing: one function builds a batch's bytes for `preview` and for
-   sending. "See first what would be sent" on the page Characters shows them for one character, with line
-   breaks and blanks added. The last ten sent bodies are kept in `%LOCALAPPDATA%\CCOmem\sent\`: "See it" on
-   the page Status shows the newest one, `ccomem sent` lists them all, and unlinking removes them.
+   sending. "See first what would be sent of ..." on the page Characters shows them for one character, with
+   line breaks and blanks added. The last ten sent bodies are kept in `%LOCALAPPDATA%\CCOmem\sent\`: "See it"
+   on the page Status shows the newest one, `ccomem sent` lists them all, and unlinking removes them.
 6. **The narrowing rule.** An answer of the site can make the app send less (skip a character, wait longer,
    stop). It can have the app skip only characters of the batch that it answers; every other id in it is
    ignored, for the reader deletes what it keeps of a skipped character. Nothing in an answer makes it send
@@ -296,11 +298,13 @@ What stands here holds for both programs of the app. Where a click and a command
    - `settings.json`: the site's address, this PC's name for it, the answer to the notice with the choice
      about other players, whether CCOmem starts with Windows, Home Assistant's address, whether the person
      wants to be told of new characters, and that the words about the first X were shown;
-   - `link.json`: what `PROTOCOL.md` 9 names, and the site's name, the time of the link, the tick of point 4
-     and the characters that the link met. Its field for the choice about other players is written from
-     `settings.json` and never read;
+   - `link.json`: what `PROTOCOL.md` 9 names, and the site's name, the time of the link, the tick of point 4,
+     the characters that the link met, and whether everybody who was there before is among them. Its field for
+     the choice about other players is written from `settings.json` and never read;
    - `last.json`: what came of the last batch, hashes of what the site has and of what it refused, when each
-     character was sent last, and the site's standing instructions;
+     character was sent last, and the site's standing instructions. One that is broken counts as none:
+     everything allowed is sent once more, and the site answers what it answered before. With any other file
+     that is broken the app sends nothing;
    - `skipped.json`: the ids that a site said to skip on a link that is gone; each leaves the file by the
      person's yes;
    - `ha.bin` (section 7) and `ha-last.json` (when a message last went to Home Assistant, and what came of
@@ -363,19 +367,23 @@ the screen is made anew after each click, when another thread has something new,
 - **Nothing moves under the hand.** A page that is made anew changes only what differs. The keyboard, the
   caret, what was typed and the place that was scrolled to stay. A new row comes below the others, and in the
   log, where the newest stands first, the lines that a person reads stay where they are. What came of a click
-  stands on its page until the next click, or until the person leaves the page.
+  stands on the page that it belongs to, also when the person looks at another one meanwhile, until they leave
+  that page or do something else on it.
 - **A yes is never an accident.** "Send it" and the "Yes" of the last question take no click and no key in the
   first second in which they are on the screen and the window is in front, and again after they moved or their
-  question changed. Enter presses them only when the person went to them, and nothing says yes after a time.
-  In the list of characters a tick allows nobody in the first second after a question came or went above it;
-  taking a tick away always counts.
+  question changed. "I agree" in the notice waits for that second too, and every other button or box takes no
+  click for 0.6 s after it came or moved: so a second click or key never reaches what came up in the place of
+  the first. Enter presses them only when the person went to them, and nothing says yes after a time. In the
+  list of characters a tick allows nobody in the first second after a question came or went above it; taking a
+  tick away always counts.
 - **Each click belongs to what was seen.** It carries the number of its button, the character that the button
   is about, and the mark of the page: on Status, Characters and Settings the id of the link's key, at the last
   question the number of the attempt to link. When the page does not have that button or that mark any more,
   the click does nothing. Only "Cancel" and "Quit CCOmem" always count.
 - **The X hides the window** and ends nothing. The first time a small window says so and offers "Quit CCOmem".
-  Escape does nothing in the window. In a question and in the notice, the X and Escape mean the answer that
-  changes nothing.
+  As long as nothing can be sent, because the notice is not agreed to or this PC is not linked, it says that
+  instead, once in each run. Escape does nothing in the window. In a question and in the notice, the X and
+  Escape mean the answer that changes nothing.
 - **A key that is typed shows as dots.** It is in no event and no message of an error, and its field is
   emptied when the person leaves the page or closes the window. One that is pasted into the field for the
   address is moved into its own at once.
@@ -384,8 +392,10 @@ the screen is made anew after each click, when another thread has something new,
   is a new taskbar.
 - **Two messages beside the clock.** One says that the last question waits, when the window is closed; when it
   is open, its button in the taskbar blinks. The other says that a new character was found, once for each,
-  unless the person switched that off. A click on a message opens the window and answers nothing. The names of
-  characters are never in a message, in the icon or in its menu.
+  unless the person switched that off. A message that Windows holds back, as it does over a game that fills
+  the screen, is given once more when Windows shows messages again, unless nobody waits any more. A click on a
+  message opens the window and answers nothing. The names of characters are never in a message, in the icon or
+  in its menu.
 
 ### 4.3 The program that stays
 
@@ -411,9 +421,9 @@ Where there is no desktop, it does its work without a window.
 **The end.** A command that wants the app to end writes `run.stop`, and the thread `end` looks for that file
 four times a second. "Quit CCOmem" goes the same way from there on. The window closes with whatever stands
 open in front of it, and nothing of that counts as a yes; a link that is being made is given up; the loop
-ends. What has not ended after 8 s is cut off: the program ends itself, and `app.log` says `run cut-short`. So
-`ccomem stop`, which waits for 10 s, succeeds also while the notice or a question stands open, or while a site
-does not answer. Windows is never held up when the person signs out.
+ends. What has not ended after 6 s is cut off: the program takes its icon away and ends itself, and `app.log`
+says `run cut-short`. So `ccomem stop`, which waits for 10 s, succeeds also while the notice or a question
+stands open, or while a site does not answer. Windows is never held up when the person signs out.
 
 **The log** has one line for each change, with counts and without names: that the loop works or why it does
 not (`loop`), what the reader sees of the game (`game`), how many characters wait for an answer (`waiting`),
@@ -432,17 +442,20 @@ make their own ways to the reader and to the web, and before the notice is agree
   character counts, and an answer that was given to another link changes nothing.
 - **One thread tells a site that a link is off.** In the window the link is gone from this PC first, so
   nothing more is sent; then the site is told, and then the key is deleted, whatever the site said. (The
-  command `ccomem unlink` tells the site first.) What the end of the program cuts short, the next start
-  finishes.
+  command `ccomem unlink` tells the site first.) When the program ends before the site was told, the key and
+  its name in `new-key.json` stay, and the next start tells the site. As long as a site is being told, the
+  window says so.
 - **One worker does the rest,** one job at a time, and only after the answers that were given before it are
   written.
+- **One thread waits for setup,** which has windows of its own. It opens one setup at a time, and the other
+  jobs go on meanwhile.
 
 **What the app opens and starts.** In the browser it opens only pages of the site in use, and in Windows the
 page for the time. The programs that it starts are a closed list, each by its full path and with fixed words
 (`crates/win-user/src/programs.rs`): the reader with the Windows prompt, `ccomemw.exe run`, and setup with
-ordinary rights. "Repair CCOmem" and "Remove CCOmem from this PC" open setup's window and end the app, whose
-file setup replaces or removes. After a "Cancel" in setup the app does not come back by itself. "Let other
-programs read it" opens setup's question and waits for the answer, or for the end of the app.
+ordinary rights. "Repair CCOmem", "Remove CCOmem from this PC" and "Let other programs read it" open setup's
+window, and the app goes on beside it. Setup itself ends the app when it comes to the step that needs that. So
+after a "Cancel" in setup everything is as before.
 
 **What was typed** (an address, a key, a code) prints as `<secret>`, and no job and no result prints a name,
 an id, an account or an address. What a report holds stands in `PRIVACY.md`.
@@ -678,7 +691,9 @@ programs. 18: not everything could be removed. 19: whether other programs may re
 changed. 20: Windows could not start the step with administrator rights. 21 to 51: only from the removal step
 with those rights, which says so what is left: 20, and 1 for a program that goes at the next restart, 2 for
 the data folder, 4 for the service, 8 for an entry, the switch for other programs or the folder in the search
-path, 16 for the program folder. A removal that a person goes through ends with 18 then.
+path, 16 for the program folder. A removal that a person goes through ends with 18 then. 52: the switch for
+other programs holds from the next start of the reader on, for there is no service that could be started
+again.
 
 When a call of Windows failed while setup installed, or changed what other programs may do, with administrator
 rights, that step ends with a longer number, and the window of setup shows Windows' number after its sentence.
@@ -699,7 +714,7 @@ It counts for the whole PC: for every person who uses it, each with the windows 
 it" comes the Windows prompt. "Do not allow it any more", or `ccomem raw off`, leads to the Windows prompt
 alone. The reader looks at the number when it starts, so a service that runs is started again, and that ends
 every connection to it. When this fails, the number is set to off, and the service is started once more. A
-reader that runs without a service goes on as it began until it ends.
+reader that runs without a service goes on as it began until it ends. Setup says so then, and ends with 52.
 
 Either way (service or prompt, section 2) the reader only ever runs with its high rights from
 `%ProgramFiles%\CCOmem\`, where an ordinary program cannot change it: there is no "run the reader from a

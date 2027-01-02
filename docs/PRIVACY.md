@@ -60,9 +60,9 @@ The game is read only while a program of yours asks:
 
 - **To a site: nothing of your characters** until you agreed to the notice for that site, linked this PC to
   your account there, and said yes for a character. After that, the lists of that character go there at most
-  once a minute while something changes. "See first what would be sent" shows what would go, and "See it",
-  beside the last upload, what went. "Send new characters without asking me" is off until you tick it. It is
-  your yes beforehand, to every character that CCOmem finds after that.
+  once a minute while something changes. "See first what would be sent of ..." shows what would go, and "See
+  it", beside the last upload, what went. "Send new characters without asking me" is off until you tick it. It
+  is your yes beforehand, to every character that CCOmem finds after that.
 - **To your own Home Assistant: nothing** until you set it up. Then it gets the names, levels and silver of
   all your characters, who is online, and your totals. In your own network this may travel without
   encryption.

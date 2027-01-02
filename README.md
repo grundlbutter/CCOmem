@@ -82,8 +82,8 @@ who gave you CCOmem.
    question and names an account: if it is yours, click "Yes". If the window does not ask, wait a minute. Then
    it has a field for the long code that the page shows.
 8. **Start the game and enter the world** with a character. Then go back to the CCOmem window. Within about 15
-   seconds it asks on the page "Characters" whether this character may be sent. "See first what would be
-   sent" shows you all of it. "Send it" sends the character from now on, and "Do not send it" keeps it from
+   seconds it asks on the page "Characters" whether this character may be sent. "See first what would be sent
+   of ..." shows you all of it. "Send it" sends the character from now on, and "Do not send it" keeps it from
    the site. You are asked once for each character.
 9. **Open each warehouse and each bank once** in the game, when the page "Status" asks you to. CCOmem sees
    what is in them only then. After the start of the game it may need a minute or two to get ready for that.
@@ -104,7 +104,7 @@ it", beside the last upload, shows exactly what was sent.
 | "First read what happens with your data" | "Read the notice", then "I agree". |
 | "This PC is not linked to your account yet" | "Link this PC": step 7 above. |
 | "The link of this PC was ended on the site", "This PC has to be linked again" | "Link this PC again". Then choose your characters once more. |
-| "Nothing is sent yet: choose your characters", "A new character waits for your answer", "None of your characters is sent" | "Choose characters": step 8 above. |
+| "Nothing goes to the site yet: choose your characters", "A new character waits for your answer", "2 new characters wait for your answer", "None of your characters goes to the site" | "Choose characters": step 8 above. |
 | "The game reader is not running" | "Start it". The game reader is the part of CCOmem that looks at the game. |
 | "The game reader does not start", "The game reader gives no answer that CCOmem can use" | Restart the PC. If that does not help: "Repair CCOmem". Your link stays. |
 | "A part of CCOmem is missing: the game reader" | "Repair CCOmem". A virus scanner may have removed that part. |

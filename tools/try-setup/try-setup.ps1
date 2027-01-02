@@ -726,6 +726,8 @@ Invoke-Part 'Installed again, without a service' {
     Test-SearchPath
     Test-StartMenu
     Test-That 'there is no service' (-not (Get-Reader))
+    # Nobody can start a reader again that the person starts, and setup's number says so.
+    Invoke-Setup $Installed @('raw', 'off') 52
     $shown = Invoke-Program (Join-Path $Programs 'ccomem.exe') @('status') $one
     Test-That 'the app says how to start the reader' ($shown.Said -match 'The reader is not running') $shown.Said
     $asReader = Start-Program (Join-Path $Programs 'ccomem-reader.exe') @('prompt')
@@ -808,7 +810,7 @@ Invoke-Part 'A person installs it through the windows' {
     $said = Push-Button $running 'I agree'
     Test-That 'the notice comes again' ($said -ne '')
     [void] (Push-Button $running 'Install')
-    $said = Wait-Said $running 'Installing CCOmem\. This takes up to a minute\.' 20
+    $said = Wait-Said $running 'Installing CCOmem\. .*takes up to a minute\.' 20
     Test-That 'a window stands there during the work' ($said -ne '') $said
     $said = Push-Button $running 'Close' 120
     Test-That 'then the last window' ($said -match 'CCOmem is installed\.' -and `
@@ -883,17 +885,18 @@ Invoke-Part 'The window of CCOmem' {
 
     Close-App $app
     $said = Push-Button $app.Program 'OK' 20
-    Test-That 'the first X tells how to end it' ($said -match 'CCOmem goes on without its window\. .*To end it, ') $said
+    Test-That 'the first X says that a step is missing' `
+        ($said -match 'CCOmem is not ready yet\. .*agreed to the notice and linked this PC\.') $said
     $again = Open-App $person
     Test-That 'the entry in the Start menu brings the same window back' ($again.Window -eq $app.Window)
     Test-Background 'and the second app that it started has ended' @('show')
-    Test-Stop $app.Program $person 'while its window is open'
-
-    $app = Open-App $person
     Close-App $app
     Start-Sleep -Seconds 2
     $said = Get-Said $app.Program
-    Test-That 'the second X tells nothing, also in a new app' (-not $said) $said
+    Test-That 'the second X tells nothing' (-not $said) $said
+    $app = Open-App $person
+    Test-Stop $app.Program $person 'while its window is open'
+
     $app = Open-App $person
     Open-Page $app 4
     [void] (Push-Button $app.Program 'Quit CCOmem' 20)
@@ -905,7 +908,7 @@ Invoke-Part 'The window where nobody agreed' {
     Test-Page $app 'the page Status asks to read the notice first' `
         'First read what happens with your data \| Read the notice \| CCOmem reads and sends nothing before'
     Close-App $app
-    $said = Wait-Said $app.Program 'CCOmem goes on without its window\.' 20
+    $said = Wait-Said $app.Program 'CCOmem is not ready yet\.' 20
     Test-That 'every account is told at its own first X' ($said -ne '') $said
     Test-Stop $app.Program $two 'while that stands open'
     $app = Open-App $two
@@ -937,13 +940,21 @@ Invoke-Part 'Removed through its window' {
     Test-Ended $running 1
     Test-Background 'after Cancel the app is still there' @('show')
 
-    $said = Push-Once $app.Program 'Remove CCOmem from this PC' 'CCOmem was not removed' 20
+    $opens = 'Nothing is removed before you click Remove there\.'
+    $said = Push-Once $app.Program 'Remove CCOmem from this PC' $opens 20
+    Test-That 'the button under Settings opens setup' ($said -ne '')
     $running = Wait-Setup
-    Test-That 'the button under Settings opens setup, and the app ends' ($app.Program.WaitForExit(20000)) $said
+    [void] (Push-Button $running 'Cancel')
+    Test-Ended $running 1
+    Test-Page $app 'after Cancel the page says that nothing was changed' 'Nothing was changed\.'
+    Test-Background 'and the app goes on' @('show')
+    [void] (Push-Once $app.Program 'Remove CCOmem from this PC' $opens 20)
+    $running = Wait-Setup
     $said = Push-Button $running 'Remove'
     Test-That 'setup asks there too' ($said -match 'Remove CCOmem from this PC\?') $said
     $said = Push-Button $running 'Close' 120
-    Test-That 'then it is removed' ($said -match 'CCOmem is removed from this PC\.') $said
+    Test-That 'then it is removed, and setup has ended the app' `
+        ($app.Program.HasExited -and $said -match 'CCOmem is removed from this PC\.') $said
     Test-Ended $running 0
     Test-That 'and no service runs and nothing is listed' (-not (Test-Anything $Data, $Entry, $Switch))
     Test-Background 'nor does the app run any more' @()

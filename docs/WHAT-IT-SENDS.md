@@ -19,13 +19,15 @@ No data of your characters goes to a site before all three of these happened on 
 3. you said yes for the character in question. One that waits for your answer is not sent.
 
 **How you say yes for a character.** When CCOmem finds a new one, the page Characters in its window asks:
-"Send it" or "Do not send it". "See first what would be sent" shows all of it before you answer. Later you
-change your answer with the tick in the list on that page. In a console, `ccomem characters` asks the same.
+"Send it" or "Do not send it". "See first what would be sent of ..." shows all of it before you answer. Later
+you change your answer with the tick "Send this character" in the list on that page. In a console,
+`ccomem characters` asks the same.
 
 **"Send new characters without asking me"** is a box on that page. It is off until you tick it, and off again
 after each new link. The tick is your yes to every character that CCOmem finds for the first time after it.
 That can also be a friend's character that is played here under your Windows account. It is no yes to one that
-waited already, that you refused, or that a site told this PC to leave out.
+waited already, that you refused, or that a site told this PC to leave out. After a new link, CCOmem first has
+to know everybody who was there before. Until then it asks for each all the same.
 
 **Linking itself** sends a few things to the site, and none of them is about your characters: the one-time
 code, the public half of a new key, a name for the PC ("My PC" unless you change it, never the computer's own
@@ -39,7 +41,8 @@ Settings, or `ccomem unlink` in a console does this, in this order:
    moment before can still arrive.
 2. It tells the site, unless the site ended the link itself. That can take up to a minute. If the site cannot
    be told, the window says so: then unlink the PC there as well, under My data, then Options.
-3. It deletes this PC's key, whatever the site said, and the copies of what was sent.
+3. It deletes this PC's key, whatever the site said, and the copies of what was sent. If CCOmem ends before
+   the site could be told, the key stays until the next start, which tells the site and then deletes it.
 
 Unlinking in your account on the site works from the next upload on: that one still leaves the PC, the site
 refuses it without storing anything of it, and the program then stops. What the site already has stays there
@@ -218,8 +221,8 @@ rules are in [PROTOCOL.md](PROTOCOL.md), section 6.
 
 **See for yourself**, in the CCOmem window:
 
-- Page Characters, "See first what would be sent" beside a new character: everything that would be sent of it
-  after your yes. Nothing of it is sent then.
+- Page Characters, "See first what would be sent of ..." below a new character: everything that would be sent
+  of it after your yes. Nothing of it is sent then.
 - Page Status, "See it" beside the last upload: what was sent last. Only line breaks and blanks are added.
 
 Or in a console: `ccomem preview` prints the next batch, exactly as it would be sent, and sends nothing. The

@@ -642,6 +642,34 @@ fn the_table_of_headlines() {
     }
 }
 
+/// The README says of every headline what to do. It names each with the window's own words.
+#[test]
+fn the_readme_names_every_headline() {
+    let readme = include_str!("../../../README.md");
+    let from = readme.find("| The large line | What you do |").unwrap();
+    let rows = readme[from..]
+        .lines()
+        .take_while(|line| line.starts_with('|'));
+    let cells = rows.filter_map(|row| row.split('|').nth(1));
+    let named: Vec<&str> = cells
+        .flat_map(|cell| cell.split('"').skip(1).step_by(2))
+        .map(|words| words.trim_end_matches("...").trim_end())
+        .collect();
+    let bare = |text: &str| -> String {
+        text.trim_start_matches(|sign: char| sign.is_ascii_digit())
+            .to_owned()
+    };
+    let begins = |text: &str, words: &str| bare(text).starts_with(&bare(words));
+    for (shown, ..) in table() {
+        let text = fits(&shown).text;
+        assert!(named.iter().any(|words| begins(&text, words)), "{text}");
+    }
+    for words in named {
+        let mut all = table().into_iter().map(|(shown, ..)| fits(&shown).text);
+        assert!(all.any(|text| begins(&text, words)), "{words}");
+    }
+}
+
 /// Every mixture of what can be known has a sentence, and "All good" is earned.
 #[test]
 fn no_state_is_without_a_headline() {
