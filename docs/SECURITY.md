@@ -104,7 +104,8 @@ nothing there, but it can put data in, until the member unlinks it.
   you leave.
 - **An administrator of the PC** can read all of it, and can change the programs.
 - **The numbers per game build are compiled in.** A new build of the game needs a new version of CCOmem.
-  Until then it reads none of your data from that build and says so.
+  Until then it reads none of your data from that build and says so. Other programs that you allowed to read
+  the game itself can read such a build too.
 
 ## 4. What the program will not do, whoever asks
 
