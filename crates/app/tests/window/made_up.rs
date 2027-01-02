@@ -100,6 +100,7 @@ pub fn agreed() -> Shown {
         label: "My PC".to_owned(),
         sign_in: Some(SignIn::On),
         reader_starts: Some(Starts::WithWindows),
+        others_read: Some(false),
         tell_of_new: true,
         ..Shown::default()
     }

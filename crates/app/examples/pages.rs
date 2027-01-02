@@ -301,6 +301,7 @@ fn others() -> Vec<(&'static str, usize, Shown, Did)> {
         })
     };
     let logged = with(|shown| shown.log = log());
+    let read = || with(|shown| shown.others_read = Some(true));
     let nothing = Did::Nothing;
     vec![
         ("characters-new", CHARACTERS, two(), nothing.clone()),
@@ -394,8 +395,16 @@ fn others() -> Vec<(&'static str, usize, Shown, Did)> {
                 shown.link = None;
                 shown.sign_in = Some(SignIn::OffInTaskManager);
             }),
-            nothing,
+            nothing.clone(),
         ),
+        (
+            "settings-others-asked",
+            SETTINGS,
+            good(),
+            Did::Presses("Let other programs read it"),
+        ),
+        ("settings-others-read", SETTINGS, read(), nothing.clone()),
+        ("status-others-read", STATUS, read(), nothing),
     ]
 }
 

@@ -20,6 +20,7 @@ pub const WHERE_TO_GET: u16 = 8;
 pub const TIME_SETTINGS: u16 = 9;
 pub const LOOK_AT_HOME_ASSISTANT: u16 = 10;
 pub const QUIT: u16 = 11;
+pub const LOOK_AT_SETTINGS: u16 = 12;
 
 // Status, below the headline.
 pub const SEE_SENT: u16 = 20;
@@ -69,6 +70,8 @@ pub const TELL_OF_NEW: u16 = 81;
 pub const SHARE: u16 = 82;
 pub const UNLINK: u16 = 83;
 pub const REMOVE: u16 = 84;
+pub const LET_OTHERS_READ: u16 = 85;
+pub const STOP_OTHERS: u16 = 86;
 
 // The menu of the icon has numbers of its own.
 pub const MENU_OPEN: u16 = 1;

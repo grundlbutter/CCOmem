@@ -197,6 +197,9 @@ pub struct Shown {
     pub sign_in: Option<SignIn>,
     /// How the game reader starts. `None` when nobody asked yet.
     pub reader_starts: Option<Starts>,
+    /// Whether the person let other programs of this PC read the game through the reader.
+    /// `None` when Windows did not say.
+    pub others_read: Option<bool>,
     /// Whether the person wants to be told of a new character.
     pub tell_of_new: bool,
     /// Whether the person was told that the program goes on when its window is closed.

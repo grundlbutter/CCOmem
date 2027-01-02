@@ -130,6 +130,9 @@ pub enum Job {
     Repair,
     /// Have setup remove the program.
     Remove,
+    /// Have setup let other programs of this PC read the game, or end that. Setup asks the
+    /// person first, and says in a window of its own what came of it.
+    OthersRead(bool),
     /// Make the text of a report.
     Report,
     /// Open something outside of the program.
@@ -189,6 +192,8 @@ pub enum Done {
     /// The game reader answers, or why not.
     Reader(Result<(), NoReader>),
     Setup(Setup),
+    /// What setup ended with that was to let other programs read the game, or to end that.
+    OthersRead(Setup),
     /// A report: no names, no addresses, no ids and no keys.
     Report(String),
     /// Windows refused something.
@@ -268,6 +273,7 @@ impl fmt::Debug for Job {
             Job::StartReader => "StartReader",
             Job::Repair => "Repair",
             Job::Remove => "Remove",
+            Job::OthersRead(_) => "OthersRead",
             Job::Report => "Report",
             Job::Open(_) => "Open",
         })
@@ -294,6 +300,7 @@ impl fmt::Debug for Done {
             Done::HomeAssistantOff(came) => with("HomeAssistantOff", came),
             Done::Reader(came) => with("Reader", came),
             Done::Setup(came) => with("Setup", came),
+            Done::OthersRead(came) => with("OthersRead", came),
             Done::Report(_) => f.write_str("Report"),
             Done::Windows(error) => with("Windows", error),
         }
@@ -537,6 +544,7 @@ impl Jobs {
             | Job::StartReader
             | Job::Repair
             | Job::Remove
+            | Job::OthersRead(_)
             | Job::Report
             | Job::Open(_) => {
                 let free = self.inside.change(|now| {

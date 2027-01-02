@@ -45,6 +45,7 @@ mod tests {
     use std::process::Command;
     use std::ptr::{null, null_mut};
 
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::DataExchange::GetClipboardData;
     use windows_sys::Win32::System::StationsAndDesktops::{
         CreateWindowStationW, SetProcessWindowStation,
@@ -69,6 +70,19 @@ mod tests {
             GlobalUnlock(memory);
             CloseClipboard();
             text
+        }
+    }
+
+    /// Whether Windows refuses to open the clipboard, as it does while nobody is at the PC.
+    fn pc_is_locked() -> bool {
+        // SAFETY: both calls take no pointer, and what was opened is closed again.
+        unsafe {
+            let opened = OpenClipboard(null_mut()) != 0;
+            let refused = !opened && GetLastError() == ERROR_ACCESS_DENIED;
+            if opened {
+                CloseClipboard();
+            }
+            refused
         }
     }
 
@@ -98,6 +112,12 @@ mod tests {
             assert_ne!(SetProcessWindowStation(station), 0);
         }
         on_a_desk(|| {
+            if pc_is_locked() {
+                // Windows gives the clipboard to nobody then, and it was not wanted here.
+                assert!(!copy(null_mut(), "First"));
+                assert!(std::env::var_os("CI").is_none(), "this was not tried");
+                return println!("This PC is locked: unlock it, and run this test again.");
+            }
             assert!(copy(null_mut(), "First"));
             assert_eq!(read(), "First");
             assert!(copy(null_mut(), "One & two\nThree\r\nFo\0ur"));

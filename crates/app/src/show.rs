@@ -344,6 +344,7 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
         nobody: None,
         running: home.running_app().is_some(),
         home_assistant: home_assistant::target(home).map(|_| home.tried()),
+        others_read: overview::others_read(outside),
         now: seconds(outside),
     };
     say(facts.reader_line().to_owned());
@@ -454,6 +455,9 @@ pub fn status(outside: &Outside, home: &Home) -> bool {
     });
     say(facts.running_line().to_owned());
     say(facts.home_assistant_line());
+    if facts.others_read {
+        say(overview::OTHERS_READ.to_owned());
+    }
     if let Some(link) = &link {
         say(Characters::of(link, known.as_deref()).line());
     }

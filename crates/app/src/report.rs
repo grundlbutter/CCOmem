@@ -41,6 +41,11 @@ pub fn text(shown: &Shown, log: &str) -> String {
     line("Starts at sign-in", start.unwrap_or("not known".into()));
     let starts = shown.reader_starts.map(|starts| format!("{starts:?}"));
     line("Game reader starts", starts.unwrap_or("not known".into()));
+    let others = shown.others_read.map(yes);
+    line(
+        "Other programs may read the game",
+        others.unwrap_or("not known".into()),
+    );
     line("Game reader", format!("{:?}", shown.facts.reader));
     line(
         "Windows of the game",

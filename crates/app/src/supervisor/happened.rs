@@ -49,6 +49,16 @@ impl Happened {
     /// Takes down who is new and what was answered for whom. `met` are the characters that the
     /// link knew before this start.
     pub(super) fn compare(&mut self, before: &Shown, after: &Shown, met: &[u64]) {
+        if let (Some(before), Some(now)) = (before.others_read, after.others_read) {
+            let text = match now {
+                true => "Other programs on this PC may read the game through CCOmem now.",
+                false => "Other programs may not read the game through CCOmem any more.",
+            };
+            self.seen.extend((before != now).then(|| Entry {
+                time: after.now,
+                text: text.to_owned(),
+            }));
+        }
         let key_id = |shown: &Shown| shown.link.as_ref().map(|link| link.key_id.clone());
         let link = key_id(after);
         if link != self.link {
@@ -258,6 +268,24 @@ mod tests {
                 bravo
             ]
         );
+    }
+
+    #[test]
+    fn who_may_read_is_told_when_it_changes() {
+        let mut happened = Happened::since(5);
+        let is = |others_read| Shown {
+            others_read,
+            ..Shown::default()
+        };
+        let all = [None, Some(true), Some(true), None, Some(true), Some(false)].map(is);
+        for two in all.windows(2) {
+            happened.compare(&two[0], &two[1], &[]);
+        }
+        let ended = "Other programs may not read the game through CCOmem any more.";
+        assert_eq!(texts(&happened), [ended]);
+        happened.compare(&is(Some(false)), &is(Some(true)), &[]);
+        let begun = "Other programs on this PC may read the game through CCOmem now.";
+        assert_eq!(texts(&happened), [begun, ended]);
     }
 
     #[test]

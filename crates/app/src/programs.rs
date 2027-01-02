@@ -4,7 +4,7 @@
 
 use crate::reader::{installed_reader, FOLDER};
 use ccomem_win_user::{
-    program_files, service_state, set_sign_in, sign_in_entry, start_in_background,
+    others_may_read, program_files, service_state, set_sign_in, sign_in_entry, start_in_background,
     start_reader_with_prompt, start_service, start_setup, starts_with_windows, Error, Line,
     ServiceState, SetupStep, SignIn,
 };
@@ -42,12 +42,22 @@ pub trait Programs {
     fn start_app(&self) -> Result<(), Error>;
     /// Has the installed setup program do a step.
     fn setup(&self, step: SetupStep) -> Result<Setup, Error>;
+    /// The same for somebody who may stop waiting for it: `stop` says so, and this gives
+    /// [`Setup::Opened`] then.
+    fn setup_unless(&self, step: SetupStep, _stop: &dyn Fn() -> bool) -> Result<Setup, Error> {
+        self.setup(step)
+    }
     /// Whether the app starts when this person signs in to Windows. `None` when Windows did
     /// not say.
     fn sign_in(&self) -> Option<SignIn> {
         None
     }
-    /// Writes the entry for that, or removes it.
+    /// Whether the person let other programs of this PC read the game through the reader.
+    /// `None` when Windows did not say.
+    fn others_read(&self) -> Option<bool> {
+        None
+    }
+    /// Writes the entry for the sign-in, or removes it.
     fn set_sign_in(&self, _on: bool) -> Result<(), Error> {
         Err(Error::Input {
             call: "the entry for the sign-in",
@@ -95,15 +105,23 @@ impl Programs for InstalledPrograms {
     }
 
     fn setup(&self, step: SetupStep) -> Result<Setup, Error> {
+        self.setup_unless(step, &|| false)
+    }
+
+    fn setup_unless(&self, step: SetupStep, stop: &dyn Fn() -> bool) -> Result<Setup, Error> {
         let files = program_files()?;
         if !Line::setup(&files, step)?.is_there() {
             return Ok(Setup::NotThere);
         }
-        Ok(start_setup(&files, step)?.map_or(Setup::Opened, Setup::Ended))
+        Ok(start_setup(&files, step, stop)?.map_or(Setup::Opened, Setup::Ended))
     }
 
     fn sign_in(&self) -> Option<SignIn> {
         sign_in_entry().ok()
+    }
+
+    fn others_read(&self) -> Option<bool> {
+        others_may_read().ok()
     }
 
     fn set_sign_in(&self, on: bool) -> Result<(), Error> {

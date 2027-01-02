@@ -51,6 +51,8 @@ pub struct Facts {
     pub running: bool,
     /// Whether Home Assistant is on, and what came of the last message.
     pub home_assistant: Option<Option<Tried>>,
+    /// Whether the person let other programs read the game through the reader.
+    pub others_read: bool,
     /// This PC's clock in Unix seconds.
     pub now: u64,
 }
@@ -147,6 +149,10 @@ impl Facts {
     }
 }
 
+/// Stands there only while it is so.
+pub(crate) const OTHERS_READ: &str =
+    "Other programs on this PC can read the game through CCOmem. To end that: ccomem raw off";
+
 /// The whole screen.
 pub fn screen(facts: &Facts) -> String {
     let mut lines = vec![
@@ -171,6 +177,7 @@ pub fn screen(facts: &Facts) -> String {
     lines.extend(facts.nobody.map(|why| why.to_string()));
     lines.push(facts.running_line().to_owned());
     lines.push(facts.home_assistant_line());
+    lines.extend(facts.others_read.then(|| OTHERS_READ.to_owned()));
     lines.push(facts.next().to_owned());
     lines.join("\n")
 }
@@ -210,8 +217,14 @@ pub(crate) fn facts(
         nobody: None,
         running: home.running_app().is_some(),
         home_assistant: home_assistant::target(home).map(|_| home.tried()),
+        others_read: others_read(outside),
         now: seconds(outside),
     })
+}
+
+/// Whether other programs may read the game. Where Windows does not say, nothing is said of it.
+pub(crate) fn others_read(outside: &Outside) -> bool {
+    outside.programs.others_read() == Some(true)
 }
 
 /// `ccomem`. A reader that runs is asked who is in its book. None is started.
@@ -265,6 +278,7 @@ mod tests {
             nobody: None,
             running: true,
             home_assistant: Some(Tried::read(NOW - 300, "taken")),
+            others_read: false,
             now: NOW,
         }
     }
@@ -308,6 +322,12 @@ mod tests {
             assert!(text.lines().any(|one| one == line), "{text}");
         }
         assert!(!text.contains("Characters:"));
+        facts.others_read = true;
+        let with = screen(&facts);
+        assert!(
+            with.contains(OTHERS_READ) && !text.contains(OTHERS_READ),
+            "{with}"
+        );
     }
 
     #[test]

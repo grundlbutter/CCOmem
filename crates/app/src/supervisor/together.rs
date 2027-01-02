@@ -53,6 +53,7 @@ pub(super) struct Together<'a> {
     files: Option<[Stamp; FILES.len()]>,
     only_shown: Option<[Stamp; ONLY_SHOWN.len()]>,
     sign_in: Option<SignIn>,
+    others_read: Option<bool>,
     starts: Option<(Duration, Starts)>,
     /// The characters in the order in which this program saw them first.
     order: Vec<u64>,
@@ -69,6 +70,7 @@ impl<'a> Together<'a> {
             files: None,
             only_shown: None,
             sign_in: None,
+            others_read: None,
             starts: None,
             order: Vec::new(),
             happened: Happened::since(seconds(outside)),
@@ -81,8 +83,9 @@ impl<'a> Together<'a> {
         let mut look = Look::Same;
         let programs = self.outside.programs;
         let sign_in = programs.sign_in();
-        if sign_in != self.sign_in {
-            self.sign_in = sign_in;
+        let others_read = programs.others_read();
+        if (sign_in, others_read) != (self.sign_in, self.others_read) {
+            (self.sign_in, self.others_read) = (sign_in, others_read);
             look = Look::Shown;
         }
         let now = self.outside.clock.running();
@@ -118,7 +121,7 @@ impl<'a> Together<'a> {
             },
         };
         (shown.now, shown.life) = (now, life);
-        shown.sign_in = self.sign_in;
+        (shown.sign_in, shown.others_read) = (self.sign_in, self.others_read);
         shown.reader_starts = self.starts.map(|(_, starts)| starts);
         // Whoever the file names at the first look was there before this start.
         let met = match self.home.link() {

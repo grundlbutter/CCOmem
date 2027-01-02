@@ -302,6 +302,10 @@ impl MainWindow {
                 // Setup changes the file of this program, and waits for its end.
                 None => return ui.end(),
             },
+            Done::OthersRead(came) => {
+                self.note = outcome::others_read(came).map(|part| (SETTINGS, part));
+                return;
+            }
             Done::Report(text) => (self.report_on, outcome::copied(ui.copy(&text))),
         };
         self.note = Some((page, part));
@@ -370,6 +374,7 @@ impl MainWindow {
             }
             CHOOSE => self.go(CHARACTERS, ui),
             LOOK_AT_HOME_ASSISTANT => self.go(HOME_ASSISTANT, ui),
+            LOOK_AT_SETTINGS => self.go(SETTINGS, ui),
             MY_DATA => self.open_place(Place::MyData),
             OPTIONS => self.open_place(Place::Options),
             WHERE_TO_GET => self.open_place(Place::HowToLink),
@@ -385,6 +390,12 @@ impl MainWindow {
             REMOVE => {
                 self.removes = true;
                 self.ask(Job::Remove);
+            }
+            LET_OTHERS_READ | STOP_OTHERS => {
+                let on = control == LET_OTHERS_READ;
+                if self.ask(Job::OthersRead(on)) {
+                    self.note = Some((SETTINGS, outcome::setup_asks(on)));
+                }
             }
             START_READER => _ = self.ask(Job::StartReader),
             QUIT => ui.end(),

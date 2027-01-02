@@ -435,7 +435,7 @@ fn table() -> Vec<(Shown, State, Sign, &'static str, &'static str, &'static str)
             "Nothing is sent. Get the new CCOmem and install it over this one. Your link stays.", "Where to get it"),
         (game(&|counts| counts.unknown_build = 1), State::UnknownBuild, Stop,
             "CCOmem does not know this version of the game yet",
-            "The game was updated. Nothing new is read until there is a new CCOmem. A report helps to make it.", "Copy for a report"),
+            "The game was updated. Nothing new is sent until there is a new CCOmem. A report helps to make it.", "Copy for a report"),
         ({
             let mut shown = game(&|counts| counts.unknown_build = 1);
             shown.facts.newest = Some("0.3.0".into());
@@ -732,10 +732,13 @@ fn everywhere(look: &mut dyn FnMut(&Person)) {
     most.link.as_mut().unwrap().account = "ac&count".to_owned();
     most.characters[3].seen.as_mut().unwrap().banks = false;
     states.push(most.clone());
-    states.push(Shown {
-        sign_in: None,
-        ..most.clone()
-    });
+    for others_read in [Some(true), None] {
+        states.push(Shown {
+            sign_in: None,
+            others_read,
+            ..most.clone()
+        });
+    }
     for shown in states {
         for which in 0..5 {
             look(&Person::at(which, shown.clone()));
@@ -1664,6 +1667,76 @@ fn the_page_of_the_settings() {
     assert!(person.read().contains("CCOmem was not removed.") && !person.screen.ended.get());
     person.press("Quit CCOmem");
     assert!(person.screen.ended.get());
+}
+
+#[test]
+fn other_programs_may_read_when_the_person_wants_it() {
+    let row = "Other programs on this PC can read the game through CCOmem";
+    let may = "Programs that you run on this PC can read the game itself through CCOmem";
+    let ends = "Within a minute the game is not read any more.";
+    let mut person = Person::at(SETTINGS, good());
+    let read = person.read();
+    assert!(read.contains("Only for a tool you trust that asks for it, such as an overlay."));
+    assert!(read.contains(ends) && !read.contains(may), "{read}");
+    assert!(!Person::at(STATUS, good()).read().contains(row));
+
+    person.press("Let other programs read it");
+    assert_eq!(person.jobs(), [Job::OthersRead(true)]);
+    assert!(person
+        .read()
+        .contains("CCOmem asks you now in a window of its own"));
+    for (came, text) in [
+        (Setup::Ended(1), "Nothing was changed."),
+        (Setup::Ended(15), "That did not go as it should."),
+        (
+            Setup::NotThere,
+            "Setup is not on this PC any more, so nothing was changed.",
+        ),
+    ] {
+        person.done(Done::OthersRead(came));
+        assert!(person.read().contains(text), "{}", person.read());
+        person.button("Let other programs read it");
+    }
+    // Setup has said itself that it worked. The page shows how it stands.
+    person.change(|shown| shown.others_read = Some(true));
+    person.done(Done::OthersRead(Setup::Ended(0)));
+    assert!(!person.screen.ended.get());
+    let read = person.read();
+    assert!(
+        read.contains(may) && !read.contains("asks you now"),
+        "{read}"
+    );
+    assert!(read.contains("The game is still read while another program") && !read.contains(ends));
+
+    let mut shown = good();
+    shown.others_read = Some(true);
+    let mut status = Person::at(STATUS, shown);
+    assert!(status.read().contains(row));
+    status.press("Settings");
+    status.press("Do not allow it any more");
+    assert_eq!(status.jobs(), [Job::OthersRead(false)]);
+    assert!(status.read().contains("Windows asks you now"));
+
+    person.change(|shown| shown.others_read = None);
+    let read = person.read();
+    assert!(read.contains("Windows did not say whether they can read the game itself"));
+    assert!(!read.contains("Let other programs read it") && !read.contains("any more\""));
+}
+
+/// What another program reads is not hidden from a person who has agreed to nothing yet.
+#[test]
+fn nobody_is_told_that_nothing_is_read_when_it_may_be() {
+    let mut shown = Shown {
+        agreed: false,
+        ..agreed()
+    };
+    let line = |shown: &Shown| fits(shown).line;
+    assert!(line(&shown).contains("CCOmem reads and sends nothing before you have read"));
+    shown.others_read = Some(true);
+    let text = line(&shown);
+    assert!(
+        text.contains("may already read the game") && !text.contains("reads and sends nothing")
+    );
 }
 
 #[test]

@@ -57,6 +57,12 @@ pub fn page(shown: &Shown, clock: Clock, note: Option<Part>) -> Vec<Part> {
         parts.push(upload(shown, &offer));
     }
     parts.extend(home_assistant(shown, &offer));
+    if shown.others_read == Some(true) {
+        // No fault, and nothing that is still to come: the person wanted it so.
+        let text = "Other programs on this PC can read the game through CCOmem";
+        let button = offer(LOOK_AT_SETTINGS, "Settings");
+        parts.push(row(mark(Sign::Nothing, "On"), text, button));
+    }
     if matches!(shown.sign_in, Some(SignIn::Off | SignIn::OffInTaskManager)) {
         let text = "CCOmem does not start with Windows. Open it before you play, or change that \
                     under Settings.";

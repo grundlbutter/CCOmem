@@ -263,8 +263,17 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
         State::NotAgreed => (
             needs_you(),
             "First read what happens with your data".into(),
-            "CCOmem reads and sends nothing before you have read the notice and clicked I agree."
-                .into(),
+            match shown.others_read {
+                Some(true) => {
+                    "CCOmem sends nothing before that. Another program on this PC may already read \
+                     the game through it."
+                }
+                Some(false) | None => {
+                    "CCOmem reads and sends nothing before you have read the notice and clicked I \
+                     agree."
+                }
+            }
+            .into(),
             Some(main_button(READ_NOTICE, "Read the notice")),
         ),
         State::ReaderMissing => (
@@ -338,7 +347,7 @@ pub fn headline(shown: &Shown, clock: Clock) -> Headline {
         State::UnknownBuild => (
             needs_you(),
             UNKNOWN_BUILD.into(),
-            "The game was updated. Nothing new is read until there is a new CCOmem. A report \
+            "The game was updated. Nothing new is sent until there is a new CCOmem. A report \
              helps to make it."
                 .into(),
             report(),

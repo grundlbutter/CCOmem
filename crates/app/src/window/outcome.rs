@@ -151,6 +151,42 @@ pub fn setup(came: Setup, removes: bool) -> Option<Part> {
     })
 }
 
+/// Setup is at work on what other programs may read. Its question stands in front of all
+/// windows, but Windows' own question may wait on the taskbar.
+pub fn setup_asks(on: bool) -> Part {
+    let text = match on {
+        true => {
+            "CCOmem asks you now in a window of its own, and after that Windows does. If you see \
+             neither, look for a flashing shield on the taskbar."
+        }
+        false => {
+            "Windows asks you now whether CCOmem may change this. If you do not see it, look for a \
+             flashing shield on the taskbar."
+        }
+    };
+    row(waits(), text, None)
+}
+
+/// What came of that. Setup says it in a window of its own, and the page shows how it stands
+/// now, so there is nothing more to say when it went well.
+pub fn others_read(came: Setup) -> Option<Part> {
+    Some(match came {
+        Setup::Ended(0) | Setup::Opened => return None,
+        Setup::Ended(CANCELLED) => well("Nothing was changed."),
+        Setup::Ended(_) => to_do(
+            "That did not go as it should. What stands below is how it is now. If that is not \
+             what you want, restart this PC and try again.",
+        ),
+        Setup::NotThere => to_do(
+            "Setup is not on this PC any more, so nothing was changed. Start the setup file with \
+             which you installed CCOmem once more. Your link stays.",
+        ),
+    })
+}
+
+/// Setup's number for a person who did not want it after all.
+const CANCELLED: u32 = 1;
+
 pub fn windows(_: Error) -> Part {
     to_do("Windows did not do that. Nothing was changed. Try again, or restart the PC first.")
 }

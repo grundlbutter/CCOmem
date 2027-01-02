@@ -19,7 +19,7 @@ use ccomem_app::web::{Web, WebError, WinHttp};
 use ccomem_ha::{OffOutcome, SetupOutcome};
 use ccomem_notice::Answer;
 use ccomem_ports::{KeyFile, Store, WebFailure};
-use ccomem_win_user::{sha256, Error, ServiceState, SetupStep};
+use ccomem_win_user::{sha256, Error, ServiceState, SetupStep, SignIn};
 use common::pc::{character, test_name, ALPHA, BRAVO, CHARLIE};
 use common::{agreed_to, random_text, set, Door, NoWindow, Server, CODE, NOW};
 use serde_json::json;
@@ -56,6 +56,8 @@ struct Plays {
     unskipped: Vec<u64>,
     messages: usize,
     setup: Setup,
+    /// Setup's question stays open until nobody waits for it.
+    setup_asks: bool,
     steps: Vec<SetupStep>,
     sign_in: Vec<bool>,
     windows_refuses: bool,
@@ -115,6 +117,7 @@ impl World {
                 unskipped: vec![],
                 messages: 0,
                 setup: Setup::Opened,
+                setup_asks: false,
                 steps: vec![],
                 sign_in: vec![],
                 windows_refuses: false,
@@ -495,6 +498,34 @@ impl Programs for Mine<'_> {
         plays.steps.push(step);
         Ok(plays.setup)
     }
+
+    fn setup_unless(&self, step: SetupStep, stop: &dyn Fn() -> bool) -> Result<Setup, Error> {
+        if !self.world.plays().setup_asks {
+            return self.setup(step);
+        }
+        self.world.plays().steps.push(step);
+        until("nobody waits for setup", stop);
+        self.world.plays().setup_asks = false;
+        Ok(Setup::Opened)
+    }
+
+    fn sign_in(&self) -> Option<SignIn> {
+        let on = self.world.plays().sign_in.last().copied();
+        Some(if on == Some(true) {
+            SignIn::On
+        } else {
+            SignIn::Off
+        })
+    }
+
+    fn set_sign_in(&self, on: bool) -> Result<(), Error> {
+        let mut plays = self.world.plays();
+        if plays.windows_refuses {
+            return Err(Error::Input { call: "the entry" });
+        }
+        plays.sign_in.push(on);
+        Ok(())
+    }
 }
 
 struct Here(Arc<World>);
@@ -523,15 +554,6 @@ impl Around for Here {
 
     fn end_program(&self) {
         self.0.plays().ended = true;
-    }
-
-    fn set_sign_in(&self, on: bool) -> Result<(), Error> {
-        let mut plays = self.0.plays();
-        if plays.windows_refuses {
-            return Err(Error::Input { call: "the entry" });
-        }
-        plays.sign_in.push(on);
-        Ok(())
     }
 
     fn open_time_settings(&self) -> Result<(), Error> {
@@ -1127,6 +1149,27 @@ fn the_program_ends_when_setup_works() {
         at_once("the program ends", || room.world.plays().ended);
         assert_eq!(room.world.plays().steps, [step, step]);
     }
+}
+
+/// That step replaces no file of this program, so the program goes on.
+#[test]
+fn other_programs_may_read_and_this_one_goes_on() {
+    let room = Room::new();
+    for (on, step) in [(true, SetupStep::RawOn), (false, SetupStep::RawOff)] {
+        for came in [Setup::NotThere, Setup::Ended(1), Setup::Ended(0)] {
+            room.world.plays().setup = came;
+            assert_eq!(room.does(Job::OthersRead(on)), Done::OthersRead(came));
+            assert_eq!(room.world.plays().steps.pop(), Some(step));
+        }
+    }
+    assert!(!room.world.plays().ended);
+    // The person leaves setup's question where it is, and ends the program.
+    room.world.plays().setup_asks = true;
+    room.ask(Job::OthersRead(true));
+    at_once("setup asks", || !room.world.plays().steps.is_empty());
+    assert!(room.jobs.busy());
+    room.jobs.end();
+    at_once("nobody waits any more", || !room.jobs.busy());
 }
 
 #[test]

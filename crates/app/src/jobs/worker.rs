@@ -7,16 +7,16 @@ use crate::ensure;
 use crate::gate;
 use crate::home_assistant::HaWay;
 use crate::outside::Outside;
-use crate::ports::{keep_setting, Asking, HaKeyFile};
+use crate::ports::{Asking, HaKeyFile};
 use crate::program::Silent;
 use crate::programs::Setup;
 use crate::report;
 use crate::show;
-use crate::state::{Home, StateError};
+use crate::startstop::{set_starts_with_windows, NotSet};
+use crate::state::Home;
 use ccomem_ha::{connect, ha_test, SetupOutcome};
 use ccomem_ports::WebFailure;
 use ccomem_win_user::SetupStep;
-use serde_json::json;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -65,14 +65,27 @@ impl Inside {
             Job::LastSent => show::last_sent(home).map_or_else(Done::File, Done::LastSent),
             Job::Connect { address, key } => self.connect(outside, home, &address, &key),
             Job::TestMessage => self.test_message(outside, home),
-            Job::SignIn(on) => match self.sign_in(home, on) {
-                Ok(done) => done,
-                Err(error) => Done::File(error),
+            Job::SignIn(on) => match set_starts_with_windows(outside, home, on) {
+                Ok(()) => Done::Kept,
+                Err(NotSet::Windows(error)) => Done::Windows(error),
+                Err(NotSet::File(error)) => Done::File(error),
             },
             Job::StartReader if !gate::is_open(home) => Done::NotAgreed,
             Job::StartReader => Done::Reader(ensure::reader(outside, true).map(|_| ())),
             Job::Repair => setup(outside, SetupStep::Install),
             Job::Remove => setup(outside, SetupStep::Uninstall),
+            Job::OthersRead(on) => {
+                let step = if on {
+                    SetupStep::RawOn
+                } else {
+                    SetupStep::RawOff
+                };
+                // The person may leave setup's question open for as long as they like. The end
+                // of this program does not wait for that.
+                let ends = || self.lock().ending;
+                let came = outside.programs.setup_unless(step, &ends);
+                came.map_or_else(Done::Windows, Done::OthersRead)
+            }
             Job::Report => Done::Report(report::text(&self.loops.shown(), &home.log())),
             Job::Open(place) => self.open(outside, home, place),
             // No other job comes this way.
@@ -132,17 +145,6 @@ impl Inside {
         };
         let mut console = Asking(&Silent);
         Done::Tested(ha_test(&mut console, &web, &store, &HaKeyFile(home)))
-    }
-
-    /// The entry of Windows comes first. The setting says what the person chose, for setup and
-    /// for `ccomem link`.
-    fn sign_in(&self, home: &Home, on: bool) -> Result<Done, StateError> {
-        if let Err(error) = self.around.set_sign_in(on) {
-            return Ok(Done::Windows(error));
-        }
-        let start = if on { "windows" } else { "ask" };
-        keep_setting(home, "start", json!(start))?;
-        Ok(Done::Kept)
     }
 
     fn open(&self, outside: &Outside, home: &Home, place: Place) -> Done {

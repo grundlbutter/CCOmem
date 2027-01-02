@@ -9,15 +9,11 @@ use crate::outside::Outside;
 use crate::ports::{keep_setting, Asking, HaKeyFile};
 use crate::program::Silent;
 use crate::show::{self, Chosen};
-use crate::state::{Home, Link, StateError};
+use crate::state::{Home, Link, StateError, TELL_OF_NEW, TOLD_OF_CLOSING};
 use ccomem_ha::{ha_off, OffOutcome};
 use ccomem_ports::{Store, StoreError};
 use serde_json::{json, Value};
 use std::sync::mpsc::{Receiver, Sender};
-
-/// The keys of `settings.json` for what the window asks.
-const TELL_OF_NEW: &str = "tell_of_new";
-const TOLD_OF_CLOSING: &str = "told_of_closing";
 
 /// A job for this thread. For an answer about a character, `turn` tells which of the person's
 /// answers about that one it is.

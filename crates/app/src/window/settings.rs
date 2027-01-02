@@ -16,6 +16,32 @@ fn tick(control: u16, words: &str, ticked: bool, on: bool) -> Part {
     }
 }
 
+/// Whether other programs may read the game through the reader, and the way to change that.
+/// Without them they still get the lists of the person's characters that the reader makes, so
+/// it says "the game itself".
+fn others(read: Option<bool>) -> Vec<Part> {
+    let mut parts = vec![bold("Other programs on this PC")];
+    match read {
+        Some(false) => parts.extend([
+            plain("Other programs cannot read the game itself through CCOmem."),
+            Part::Buttons(vec![button(LET_OTHERS_READ, "Let other programs read it")]),
+            dim("Only for a tool you trust that asks for it, such as an overlay."),
+        ]),
+        Some(true) => parts.extend([
+            plain(
+                "Programs that you run on this PC can read the game itself through CCOmem, \
+                 received chat included.",
+            ),
+            Part::Buttons(vec![button(STOP_OTHERS, "Do not allow it any more")]),
+            dim("What such a program keeps or sends is not CCOmem's doing."),
+        ]),
+        None => parts.push(dim(
+            "Windows did not say whether they can read the game itself through CCOmem.",
+        )),
+    }
+    parts
+}
+
 pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
     let mut parts = vec![title("Settings")];
     parts.extend(note);
@@ -53,8 +79,9 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
             true => "This version keeps your choice and sends nothing of this yet.",
             false => "You choose this in the notice, which you have not agreed to yet.",
         }),
-        bold("This PC and your account"),
     ]);
+    parts.extend(others(shown.others_read));
+    parts.push(bold("This PC and your account"));
     let notice = button(READ_NOTICE, "Read the notice");
     match &shown.link {
         Some(link) => parts.extend([
@@ -78,10 +105,17 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
     parts.push(bold(format!("CCOmem {}", crate::version())));
     parts.extend(crate::DEVELOPMENT.map(plain));
     parts.extend([
-        dim(
-            "Quit ends it until you open it again, or until you sign in, if it starts with \
-             Windows. Within a minute the game is not read any more.",
-        ),
+        dim(match shown.others_read {
+            Some(true) => {
+                "Quit ends the sending until you open CCOmem again, or until you sign in, if it \
+                 starts with Windows. The game is still read while another program, such as an \
+                 overlay, asks for it."
+            }
+            Some(false) | None => {
+                "Quit ends it until you open it again, or until you sign in, if it starts with \
+                 Windows. Within a minute the game is not read any more."
+            }
+        }),
         Part::Buttons(vec![
             button(QUIT, "Quit CCOmem"),
             button(REMOVE, "Remove CCOmem from this PC"),

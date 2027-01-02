@@ -14,10 +14,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
-    DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
+    DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
@@ -168,12 +168,18 @@ pub fn start_in_background(folder: &Path) -> Result<()> {
 /// access is waited for, and this gives the status that setup ended with.
 ///
 /// An install and a removal are only started, and give `None`: they replace or
-/// remove this program's own file, which is in use for as long as it runs.
-pub fn start_setup(program_files: &Path, step: SetupStep) -> Result<Option<u32>> {
+/// remove this program's own file, which is in use for as long as it runs. The
+/// same `None` comes as soon as `stop` says that nobody waits any more: setup
+/// goes on by itself then.
+pub fn start_setup(
+    program_files: &Path,
+    step: SetupStep,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<u32>> {
     let setup = start(&Line::setup(program_files, step)?, 0)?;
     match step {
         SetupStep::Install | SetupStep::Uninstall => Ok(None),
-        SetupStep::RawOn | SetupStep::RawOff => ended(&setup).map(Some),
+        SetupStep::RawOn | SetupStep::RawOff => ended(&setup, stop),
     }
 }
 
@@ -215,18 +221,26 @@ fn start(line: &Line, flags: u32) -> Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(started.hProcess) })
 }
 
-/// Waits until a program has ended, and gives its status.
-fn ended(process: &OwnedHandle) -> Result<u32> {
-    // SAFETY: the handle is open for as long as `process` lives.
-    if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
-        return Err(last_error("WaitForSingleObject"));
+/// How often somebody who waits for a program is asked whether they still do, in milliseconds.
+const ASK_AGAIN: u32 = 200;
+
+/// Waits until a program has ended, and gives its status. `None` when `stop` came first.
+fn ended(process: &OwnedHandle, stop: &dyn Fn() -> bool) -> Result<Option<u32>> {
+    loop {
+        // SAFETY: the handle is open for as long as `process` lives.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), ASK_AGAIN) } {
+            WAIT_OBJECT_0 => break,
+            WAIT_TIMEOUT if stop() => return Ok(None),
+            WAIT_TIMEOUT => {}
+            _ => return Err(last_error("WaitForSingleObject")),
+        }
     }
     let mut status = 0;
     // SAFETY: the handle is open, and `status` is a place for one number.
     if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut status) } == 0 {
         return Err(last_error("GetExitCodeProcess"));
     }
-    Ok(status)
+    Ok(Some(status))
 }
 
 #[cfg(test)]
@@ -289,8 +303,20 @@ mod tests {
     fn a_started_program_tells_its_status() {
         for (words, status) in [("/logonid", 0), ("made-up", 1)] {
             let started = start(&whoami(words), DETACHED_PROCESS).unwrap();
-            assert_eq!(ended(&started), Ok(status), "{words}");
+            assert_eq!(ended(&started, &|| false), Ok(Some(status)), "{words}");
         }
+    }
+
+    /// The program that waits may end, and the other one goes on.
+    #[test]
+    fn nobody_has_to_wait_to_the_end() {
+        let ping = system_folder().unwrap().join("ping.exe");
+        let line = Line::new(ping, "-n 4 127.0.0.1").unwrap();
+        let began = std::time::Instant::now();
+        let started = start(&line, DETACHED_PROCESS).unwrap();
+        assert_eq!(ended(&started, &|| true), Ok(None));
+        assert!(began.elapsed().as_millis() < 2_500);
+        assert_eq!(ended(&started, &|| false), Ok(Some(0)));
     }
 
     #[test]
