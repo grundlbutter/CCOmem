@@ -110,6 +110,7 @@ whatever you chose.** Your answer is only kept. You can change it under Settings
 | the log: times, the program's own words, and numbers. No names | `app.log` there |
 | this PC's key | Windows' own key store, for your account |
 | that CCOmem starts when you sign in, if you chose that | your own list of sign-in programs in Windows |
+| whether other programs may read the game, for everybody who uses this PC | Windows' registry, `HKLM\SOFTWARE\CCOmem`; everybody can read it, and only administrators can change it |
 
 **The page Log** in the CCOmem window is made from that log and from what the running program saw itself. So
 names of characters can stand there. They are in the memory of the program only, and gone when it ends.
