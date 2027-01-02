@@ -20,7 +20,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) const SETTINGS: &str = "settings.json";
@@ -187,6 +187,23 @@ impl Settings {
     /// control character.
     pub fn label(&self) -> &str {
         &self.label
+    }
+}
+
+/// Opens a file to read it. Windows refuses that for a moment while the file is replaced or
+/// removed, and that is no trouble to tell a person about: a moment later it is the new file,
+/// or none.
+fn open(file: &Path) -> std::io::Result<File> {
+    const REFUSED: i32 = 5;
+    let mut tries = 5;
+    loop {
+        match File::open(file) {
+            Err(error) if error.raw_os_error() == Some(REFUSED) && tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            opened => return opened,
+        }
     }
 }
 
@@ -776,7 +793,7 @@ impl Home {
     /// Reads a file as one JSON object. `None` when there is no such file.
     pub(crate) fn read(&self, name: &'static str) -> Result<Option<Keys>, StateError> {
         let failed = failed(name, Trouble::Read);
-        let file = match File::open(self.folder.join(name)) {
+        let file = match open(&self.folder.join(name)) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error)),
@@ -1024,6 +1041,28 @@ mod tests {
         old["met"] = json!([]);
         assert_eq!(folder.json(LINK), old);
         assert_eq!(home.link(), Ok(Some(link)));
+    }
+
+    /// While somebody still has a removed file open, Windows refuses to open it once more: it is
+    /// there, and it is not. A moment later it is gone, and that is what the person is told.
+    #[test]
+    fn a_file_that_goes_is_no_trouble() {
+        const DELETE: u32 = 0x0001_0000;
+        const GOES_WITH_THE_LAST: u32 = 0x0400_0000;
+        let folder = Folder::new();
+        folder.put(LINK, "{}");
+        let place = folder.0.join(LINK);
+        let held = File::open(&place).unwrap();
+        let mut options = OpenOptions::new();
+        options.access_mode(DELETE).custom_flags(GOES_WITH_THE_LAST);
+        drop(options.open(&place).unwrap());
+        assert_eq!(File::open(&place).unwrap_err().raw_os_error(), Some(5));
+        let soon = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            drop(held);
+        });
+        assert_eq!(folder.home().link(), Ok(None));
+        soon.join().unwrap();
     }
 
     #[test]
