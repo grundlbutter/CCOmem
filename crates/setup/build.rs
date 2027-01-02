@@ -1,6 +1,7 @@
-//! The build script of the setup program. It does two things. It puts the program's manifest
-//! into the program file. And it makes the list of the program files that this build carries,
-//! from the folder that the variable `CCOMEM_PAYLOAD` names while setup is built.
+//! The build script of the setup program. It does two things. It puts into the program file what
+//! Windows reads there: the manifest, the picture, the name and the version. And it makes the
+//! list of the program files that this build carries, from the folder that the variable
+//! `CCOMEM_PAYLOAD` names while setup is built.
 
 #![forbid(unsafe_code)]
 
@@ -8,6 +9,10 @@
 mod names;
 #[path = "src/carried/payload.rs"]
 mod payload;
+#[path = "../app/build/picture.rs"]
+mod picture;
+#[path = "../app/build/resources.rs"]
+mod resources;
 #[path = "src/sha256.rs"]
 mod sha256;
 
@@ -25,6 +30,7 @@ const PAYLOAD: &str = "CCOMEM_PAYLOAD";
 
 fn main() -> ExitCode {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../app/build");
     println!("cargo:rerun-if-env-changed={PAYLOAD}");
 
     match build() {
@@ -49,8 +55,14 @@ fn build() -> Result<(), String> {
             .supported_os(SupportedOS::Windows10..=SupportedOS::Windows10)
             .dpi_awareness(DpiAwareness::PerMonitorV2Only)
             .requested_execution_level(ExecutionLevel::AsInvoker);
-        embed_manifest(manifest)
-            .map_err(|error| format!("The manifest of the program could not be made: {error}"))?;
+        let about = |name: &str| env::var(format!("CARGO_CFG_TARGET_{name}"));
+        if about("ENV").as_deref() == Ok("gnu") && about("ARCH").as_deref() == Ok("x86_64") {
+            describe(&manifest.to_string(), &out)?;
+        } else {
+            // No release is built with these.
+            embed_manifest(manifest)
+                .map_err(|error| format!("The manifest could not be made: {error}"))?;
+        }
     }
 
     let carried = match env::var_os(PAYLOAD) {
@@ -59,6 +71,31 @@ fn build() -> Result<(), String> {
     };
     fs::write(out.join("carried.rs"), payload::code(&carried))
         .map_err(|error| format!("The list of carried files could not be written: {error}"))
+}
+
+/// The name that Windows shows for the file, in its properties and in the Task Manager.
+const NAME: &str = "CCOmem setup";
+
+/// Makes the one object with all that Windows reads in the program file, and has the linker take
+/// it. The linker of the build may take the first of several such objects only, so the manifest
+/// stands in this one too.
+fn describe(manifest: &str, out: &Path) -> Result<(), String> {
+    let part = |name: &str| {
+        let value = env::var(format!("CARGO_PKG_VERSION_{name}")).ok();
+        value
+            .and_then(|value| value.parse().ok())
+            .ok_or("Cargo named no version.")
+    };
+    let numbers = [part("MAJOR")?, part("MINOR")?, part("PATCH")?];
+    let pictures = picture::SIZES.map(|size| (size, picture::picture(size)));
+    let mut all = resources::icon(&pictures);
+    all.push(resources::version(NAME, env!("CARGO_PKG_VERSION"), numbers));
+    all.push(resources::manifest(manifest));
+    let file = out.join("resources.o");
+    fs::write(&file, resources::object(all))
+        .map_err(|error| format!("What Windows reads in the file could not be written: {error}"))?;
+    println!("cargo:rustc-link-arg-bins={}", file.display());
+    Ok(())
 }
 
 /// Reads the three program files, puts a copy of each beside the list for the library to

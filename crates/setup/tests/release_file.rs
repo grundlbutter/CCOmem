@@ -551,6 +551,33 @@ fn a_release_build_leaves_paths_out() {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// Windows itself finds the name, the version and the picture in the file, as somebody sees them
+/// who looks for it in a folder.
+#[test]
+fn windows_reads_its_name_and_its_picture() {
+    if !cfg!(all(target_env = "gnu", target_arch = "x86_64")) {
+        println!("skipped: only a build for a release has them");
+        return;
+    }
+    let script = "$v = (Get-Item -LiteralPath $env:CCOMEM_TEST_FILE).VersionInfo; \
+                  $v.FileDescription + '|' + $v.ProductVersion + '|' + $v.FileMajorPart + \
+                  '.' + $v.FileMinorPart + '.' + $v.FileBuildPart; \
+                  Add-Type -AssemblyName System.Drawing; \
+                  [System.Drawing.Icon]::ExtractAssociatedIcon($env:CCOMEM_TEST_FILE).\
+                  ToBitmap().GetPixel(16, 4).Name";
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("CCOMEM_TEST_FILE", release_path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("PowerShell starts");
+    let said = String::from_utf8_lossy(&output.stdout);
+    let version = env!("CARGO_PKG_VERSION");
+    let said: Vec<&str> = said.lines().collect();
+    let name = format!("CCOmem setup|{version}|{version}");
+    assert_eq!(said, [name.as_str(), "ff107c41"]);
+}
+
 /// The manifest says that the program runs with the rights of the person who starts it, that
 /// it is made for Windows 10 and 11, and that its windows come out at the scale of the screen
 /// themselves. It says nothing else: it has no part but the ones that say these three things.
