@@ -126,7 +126,7 @@ switch ($Do) {
         Test-Refused 'rename a program' { [System.IO.File]::Move($app, "$app.moved") }
         Test-Refused 'change the entry in the Start menu' { [System.IO.File]::OpenWrite($inStart).Dispose() }
         Test-Refused 'look into the data folder' { [System.IO.Directory]::GetFileSystemEntries((Join-Path $env:ProgramData 'CCOmem')) }
-        Test-Refused 'switch raw access on' { New-Item -Path 'HKLM:\SOFTWARE\CCOmem' -Force | New-ItemProperty -Name 'RawApi' -Value 1 }
+        Test-Refused 'let other programs read the game' { New-Item -Path 'HKLM:\SOFTWARE\CCOmem' -Force | New-ItemProperty -Name 'RawApi' -Value 1 }
         Test-Refused 'make a pipe of the same name' { (New-Object IO.Pipes.NamedPipeServerStream 'ccomem-data', 'InOut', 32).Dispose() }
     }
     'kept' {
