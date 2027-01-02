@@ -23,8 +23,14 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const SETTINGS: &str = "settings.json";
-const LINK: &str = "link.json";
+pub(crate) const SETTINGS: &str = "settings.json";
+pub(crate) const LINK: &str = "link.json";
+
+/// The keys of `settings.json` for what the window asks: whether the person wants to be told of a
+/// new character, which is so until they say no, and whether they were told that the program goes
+/// on when its window is closed.
+pub const TELL_OF_NEW: &str = "tell_of_new";
+pub const TOLD_OF_CLOSING: &str = "told_of_closing";
 
 /// The folder of the bodies that were sent.
 pub(crate) const SENT: &str = "sent";
@@ -37,7 +43,7 @@ const NEW_KEY: &str = "new-key.json";
 
 /// The skip list of the links that were here before. The reader still keeps those
 /// characters away, and only the person's yes brings one back.
-const SKIPPED: &str = "skipped.json";
+pub(crate) const SKIPPED: &str = "skipped.json";
 
 /// The file that is open while a program changes `link.json`.
 const LOCK: &str = "link.lock";
@@ -485,6 +491,30 @@ impl Home {
         self.write(NEW_KEY, &keys)
     }
 
+    /// The same for a key that the site may take for a link of this PC, with where the site can
+    /// be told that it is none.
+    pub(crate) fn name_known_key(
+        &self,
+        name: &str,
+        site: &Site,
+        upload: &Door,
+    ) -> Result<(), StateError> {
+        let keys = Keys::from_iter([
+            (String::from("key_name"), Value::from(name)),
+            (String::from("site"), Value::from(site.to_string())),
+            (String::from("upload"), Value::from(upload.to_string())),
+        ]);
+        self.write(NEW_KEY, &keys)
+    }
+
+    /// Where the site of such a key is told, if that was kept.
+    pub(crate) fn new_key_door(&self) -> Option<Door> {
+        let keys = self.read(NEW_KEY).ok()??;
+        let text = |key: &str| keys.get(key).and_then(Value::as_str);
+        let site = site_address(text("site")?).ok()?;
+        upload_address(text("upload")?, &site).ok()
+    }
+
     /// The name of such a key, if one was kept.
     pub(crate) fn new_key(&self) -> Result<Option<String>, StateError> {
         let Some(keys) = self.read(NEW_KEY)? else {
@@ -918,6 +948,16 @@ mod tests {
         let name = "ccomem-device-0123abcd";
         home.name_new_key(name).unwrap();
         assert_eq!(home.new_key(), Ok(Some(name.to_owned())));
+        assert!(home.new_key_door().is_none());
+        // Where the site is told is kept with it, and only an address that this site may name.
+        let site = site_address("https://example.com").unwrap();
+        let upload = upload_address("https://up.example.com", &site).unwrap();
+        home.name_known_key(name, &site, &upload).unwrap();
+        assert_eq!(home.new_key(), Ok(Some(name.to_owned())));
+        assert_eq!(home.new_key_door(), Some(upload));
+        let kept = fs::read_to_string(folder.0.join(NEW_KEY)).unwrap();
+        folder.put(NEW_KEY, &kept.replace("up.example.com", "up.example.org"));
+        assert!(home.new_key_door().is_none());
         home.forget_new_key().unwrap();
         assert_eq!(home.new_key(), Ok(None));
         // A name that is not this program's could name somebody else's key.

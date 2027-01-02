@@ -9,7 +9,7 @@ use ccomem_app::address::{site_address, Address, Page, Site};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::gate::Shut;
 use ccomem_app::kept::Last;
-use ccomem_app::link::{link, unlink, NotLinked};
+use ccomem_app::link::{link, link_with, unlink, unlink_held, NotLinked, Person};
 use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
     WindowsRandom,
@@ -217,7 +217,10 @@ impl Pc {
         let (door, signed_in) = (Arc::clone(&self.door), self.signed_in);
         let browser = std::thread::spawn(move || {
             let mut answer = Vec::new();
-            stream.read_to_end(&mut answer).unwrap();
+            if stream.read_to_end(&mut answer).is_err() {
+                // The program stopped listening at that moment: the person gave the link up.
+                return String::new();
+            }
             let answer = String::from_utf8(answer).unwrap();
             let to = answer
                 .split("\r\n")
@@ -938,7 +941,8 @@ fn runs_until_asked(home: Home, background: bool) -> JoinHandle<()> {
 fn only_a_link_starts_the_app_again() {
     for (ran, chosen, answer, starts) in [
         (Some(true), None, "yes", 1),
-        (Some(true), None, "no", 0),
+        // Whatever came of it: who ended a program in the background starts it again.
+        (Some(true), None, "no", 1),
         (Some(false), None, "yes", 0),
         (None, None, "yes", 0),
         // What the person chose in setup counts where none ran: after the first link CCOmem does
@@ -980,12 +984,12 @@ fn only_a_link_starts_the_app_again() {
         if !linked {
             continue;
         }
-        // Unlinking ends it too, and starts nothing.
+        // Unlinking ends it too, and starts it again.
         drop(programs.app.take());
         let app = runs_until_asked(pc.home(), true);
         assert!(commands::run(Command::Unlink, &outside, &pc.home()));
         app.join().unwrap();
-        assert_eq!(programs.starts.get(), starts);
+        assert_eq!(programs.starts.get(), starts + 1);
     }
 }
 
@@ -1171,4 +1175,415 @@ fn no_browser_shows_the_address_alone() {
     assert!(done.is_err());
     assert!(pc.opened.borrow().is_empty() && !pc.said("back="));
     pc.check_nothing_left();
+}
+
+// ---- Linking through a window: another person, one flag, no console ----
+
+/// The person in front of the window, and the web as it is for them: what runs is broken off
+/// when they give the link up. At the step `at` they cancel, or the whole program is to end.
+struct Try<'a> {
+    pc: &'a Pc,
+    at: &'static str,
+    /// Whether it is the program that ends there.
+    ends: bool,
+    /// What they type for the code, one after the other.
+    codes: RefCell<VecDeque<&'static str>>,
+    answer: Option<bool>,
+    given_up: Cell<bool>,
+    said_yes: Cell<bool>,
+    /// When they gave it up, by the PC's own clock.
+    when: Cell<Duration>,
+    steps: RefCell<Vec<String>>,
+}
+
+impl<'a> Try<'a> {
+    fn new(pc: &'a Pc, at: &'static str) -> Try<'a> {
+        Try {
+            pc,
+            at,
+            ends: false,
+            codes: RefCell::default(),
+            answer: Some(true),
+            given_up: Cell::new(false),
+            said_yes: Cell::new(false),
+            when: Cell::new(Duration::MAX),
+            steps: RefCell::default(),
+        }
+    }
+
+    fn step(&self, step: &str) {
+        self.steps.borrow_mut().push(step.to_owned());
+        if step == self.at && !self.given_up.replace(true) {
+            self.when.set(self.pc.running());
+        }
+    }
+
+    /// Whether a request is broken off: after their yes only when the program ends.
+    fn broken(&self) -> bool {
+        self.given_up.get() && (self.ends || !self.said_yes.get())
+    }
+
+    fn had(&self, step: &str) -> bool {
+        self.steps.borrow().iter().any(|had| had == step)
+    }
+
+    fn link(&self) -> Result<(), NotLinked> {
+        let held = self.pc.home().keep_apps_out().unwrap().unwrap();
+        let mut outside = self.pc.outside();
+        (outside.web, outside.stop) = (self, self);
+        let (home, site) = (self.pc.home(), self.pc.site());
+        let done = link_with(&outside, &home, &held, self, &site, "My PC");
+        self.pc.browser_is_done();
+        done
+    }
+
+    /// That nobody listens for the browser any more.
+    fn check_door_is_shut(&self) {
+        let opened = self.pc.opened.borrow();
+        let Some(page) = opened.first() else {
+            return;
+        };
+        let port = page.split_once("&port=").unwrap().1;
+        let port = port.split('&').next().unwrap();
+        let address = format!("127.0.0.1:{port}").parse().unwrap();
+        let limit = Duration::from_secs(5);
+        assert!(TcpStream::connect_timeout(&address, limit).is_err());
+    }
+}
+
+impl Person for Try<'_> {
+    fn found(&self, name: &str, site: &str, goes_to: &str) {
+        assert_eq!((name, site), ("Example", goes_to));
+        self.step("found");
+    }
+
+    fn about_to_open(&self, code: &str) {
+        // The browser of this test wants to see it said.
+        self.pc.say(&format!("Check code: {code}"));
+        self.step("about to open");
+    }
+
+    fn check_code(&self, code: &str, goes_to: &str, address: &str, opened: bool) {
+        assert!(self.pc.said(code) && self.pc.site().to_string() == goes_to);
+        assert!(opened && address.contains("/link#"));
+        self.step("opened");
+    }
+
+    fn may_type(&self) {
+        self.step("may type");
+    }
+
+    fn typed(&self) -> Option<String> {
+        self.pc.wait(Duration::from_millis(200));
+        let code = self.codes.borrow_mut().pop_front()?;
+        self.step("typed");
+        Some(code.to_owned())
+    }
+
+    fn not_a_code(&self) {
+        self.step("not a code");
+    }
+
+    fn says_yes(&self, account: &str, site: &str) -> Option<bool> {
+        assert_eq!((account, site), ("alpha", "Example"));
+        self.pc.browser_is_done();
+        self.step("question");
+        if self.broken() {
+            return None;
+        }
+        self.said_yes.set(self.answer == Some(true));
+        self.step("answered");
+        self.answer
+    }
+
+    fn finishing(&self, waits_for_browser: bool) {
+        self.step(if waits_for_browser { "waits" } else { "yes" });
+    }
+
+    fn cancelled(&self) -> bool {
+        assert!(!self.said_yes.get(), "nobody cancels after the yes");
+        self.given_up.get()
+    }
+
+    fn taking_back(&self) {
+        self.step("taking back");
+    }
+
+    fn not_told(&self) {
+        self.step("not told");
+    }
+}
+
+impl Stop for Try<'_> {
+    fn asked(&self) -> bool {
+        self.ends && self.given_up.get()
+    }
+}
+
+impl Web for Try<'_> {
+    fn send(
+        &self,
+        method: &str,
+        to: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        self.step(&format!("before {}", to.path()));
+        if self.broken() {
+            return Err(WebError::Stopped);
+        }
+        let answer = WinHttp.send(method, to, headers, body);
+        self.step(&format!("lost {}", to.path()));
+        if self.broken() {
+            return Err(WebError::Stopped);
+        }
+        self.step(&format!("after {}", to.path()));
+        answer
+    }
+
+    fn send_to_the_end(
+        &self,
+        method: &str,
+        to: &Address,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), WebError> {
+        WinHttp.send(method, to, headers, body)
+    }
+}
+
+/// The steps at which a link is given up before the yes, and the requests that the site got.
+const GIVEN_UP: [(&str, &[&str]); 12] = [
+    ("before /.well-known/ccomem.json", &[]),
+    ("lost /.well-known/ccomem.json", &[]),
+    ("after /.well-known/ccomem.json", &[]),
+    ("found", &[]),
+    ("about to open", &[]),
+    ("opened", &[]),
+    ("may type", &[]),
+    ("typed", &[]),
+    // A request that was broken off may have reached the site, so it is told.
+    ("before /v1/link", &["/v1/link/undo"]),
+    ("lost /v1/link", &["/v1/link", "/v1/link/undo"]),
+    ("after /v1/link", &["/v1/link", "/v1/link/undo"]),
+    ("question", &["/v1/link", "/v1/link/undo"]),
+];
+
+#[test]
+fn a_link_can_be_given_up_at_every_step() {
+    for (at, paths) in GIVEN_UP {
+        for (ends, plays) in [
+            (false, Plays::HandOver),
+            (true, Plays::HandOver),
+            (false, Plays::ApproveOnly),
+        ] {
+            let types = ["may type", "typed"].contains(&at);
+            if types && plays == Plays::HandOver {
+                continue;
+            }
+            let case = format!("{at}, by hand: {}, ends: {ends}", plays != Plays::HandOver);
+            let pc = Pc::new(plays, &[]);
+            let mut person = Try::new(&pc, at);
+            person.ends = ends;
+            person.codes.borrow_mut().push_back(CODE);
+            assert_eq!(person.link(), Err(NotLinked::Cancelled), "{case}");
+            // The site never heard of a key that was not sent, and so nothing is wrong with that.
+            let problems = std::mem::take(&mut pc.door.lock().unwrap().problems);
+            assert!(problems.is_empty(), "{case}: {problems:?}");
+            assert_eq!(pc.paths(), paths, "{case}");
+            assert_eq!(person.had("taking back"), !paths.is_empty(), "{case}");
+            assert!(!person.had("not told"), "{case}");
+            assert!(!person.had("answered"), "{case}");
+            // It ends at the next look.
+            let gone = pc.running() - person.when.get();
+            assert!(gone <= Duration::from_millis(400), "{case}: {gone:?}");
+            pc.check_nothing_left();
+            assert!(!pc.folder.join(NEW_KEY).exists(), "{case}");
+            person.check_door_is_shut();
+            // The browser is not left waiting, and is not sent to the site.
+            let landed = pc.landed.borrow();
+            if !landed.is_empty() && at != "question" {
+                assert!(!landed.contains("Location"), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cancel_after_the_yes_comes_too_late() {
+    for at in ["answered", "yes", "before /v1/link/confirm"] {
+        let pc = Pc::new(Plays::HandOver, &[]);
+        assert_eq!(Try::new(&pc, at).link(), Ok(()), "{at}");
+        assert_eq!(pc.paths(), LINK_THEN_YES);
+        assert!(pc.home().link().unwrap().is_some_and(|link| !link.send_new));
+        assert!(!pc.folder.join(NEW_KEY).exists());
+    }
+}
+
+/// The program ends after the yes. Where the site may have made a link of it, that is ended too.
+#[test]
+fn the_end_of_the_program_takes_a_yes_back() {
+    for (at, seen, paths) in [
+        ("yes", true, &["/v1/link", "/v1/link/undo"][..]),
+        (
+            "before /v1/link/confirm",
+            true,
+            &["/v1/link", "/v1/link/undo"],
+        ),
+        (
+            "waits",
+            false,
+            &["/v1/link", "/v1/link/confirm", "/v1/link/undo"],
+        ),
+        (
+            "lost /v1/link/confirm",
+            true,
+            &[
+                "/v1/link",
+                "/v1/link/confirm",
+                "/v1/link/undo",
+                "/v1/unlink",
+            ],
+        ),
+    ] {
+        let mut pc = Pc::new(Plays::HandOver, &[]);
+        pc.signed_in = seen;
+        let linked = at.starts_with("lost");
+        if linked {
+            // Here the site is one that takes no undo for a link that stands.
+            let refusal = json!({"ok": false, "error": "not-confirmed"});
+            let refusal = ("/v1/link/undo", 403, refusal);
+            pc.door.lock().unwrap().instead.push_back(refusal);
+        }
+        let mut person = Try::new(&pc, at);
+        person.ends = true;
+        assert_eq!(person.link(), Err(NotLinked::Cancelled), "{at}");
+        assert_eq!(pc.paths(), paths, "{at}");
+        assert!(!pc.door.lock().unwrap().linked);
+        assert!(pc.running() - person.when.get() <= Duration::from_millis(200));
+        pc.check_nothing_left();
+        assert!(!pc.folder.join(NEW_KEY).exists());
+    }
+}
+
+#[test]
+fn the_window_hears_of_a_site_not_told() {
+    let mut pc = Pc::new(Plays::HandOver, &[]);
+    let odd = ("/v1/link/undo", 503, json!({"ok": false}));
+    pc.door.lock().unwrap().instead.push_back(odd);
+    let mut person = Try::new(&pc, "");
+    person.answer = None;
+    assert_eq!(person.link(), Err(NotLinked::NoAnswer));
+    assert!(person.had("not told"));
+    drop(person);
+    pc.check_nothing_left();
+    pc.server.take();
+}
+
+#[test]
+fn a_code_is_typed_after_a_quiet_minute() {
+    let pc = Pc::new(Plays::ApproveOnly, &[]);
+    let person = Try::new(&pc, "");
+    let typed = ["  ", "0123", " 0123-4567-89ab-cdef "];
+    person.codes.borrow_mut().extend(typed);
+    assert_eq!(person.link(), Ok(()));
+    let steps = person.steps.borrow();
+    let at = |step: &str| steps.iter().position(|had| had == step).unwrap();
+    assert!(at("may type") < at("typed") && at("typed") < at("not a code"));
+    assert_eq!(steps.iter().filter(|had| *had == "not a code").count(), 1);
+    assert!((60..62).contains(&pc.running().as_secs()));
+}
+
+/// The key may be taken for a link when the power goes off after the yes, or while a link is
+/// being ended. The next start tells the site, and deletes the key.
+#[test]
+fn a_power_cut_after_the_yes_links_nothing() {
+    let pc = Pc::new(Plays::HandOver, &[]);
+    assert_eq!(Try::new(&pc, "").link(), Ok(()));
+    let link = pc.home().link().unwrap().unwrap();
+    let kept = json!({"key_name": link.key_name, "site": link.site.to_string(),
+        "upload": link.upload.to_string()});
+    std::fs::write(pc.folder.join(NEW_KEY), kept.to_string()).unwrap();
+    std::fs::remove_file(pc.folder.join("link.json")).unwrap();
+    pc.agree();
+    pc.home().save_site(&pc.site()).unwrap();
+    let refusal = json!({"ok": false, "error": "not-confirmed"});
+    // The PC was off for a while.
+    pc.wait(Duration::from_secs(60));
+    let refusal = ("/v1/link/undo", 403, refusal);
+    pc.door.lock().unwrap().instead.push_back(refusal);
+    commands::run(Command::Run, &pc.outside(), &pc.home());
+    assert_eq!(pc.paths()[2..], ["/v1/link/undo", "/v1/unlink"]);
+    assert!(!pc.door.lock().unwrap().linked && !pc.has_key());
+    assert!(!pc.folder.join(NEW_KEY).exists());
+}
+
+/// While the site is told, this PC has no link any more, and knows which key has to go.
+#[test]
+fn unlinking_stops_this_pc_first() {
+    struct Looks<'a>(&'a Pc, Cell<bool>);
+    impl Web for Looks<'_> {
+        fn send(
+            &self,
+            method: &str,
+            to: &Address,
+            headers: &[(&str, &str)],
+            body: &[u8],
+        ) -> Result<(u16, Vec<u8>), WebError> {
+            assert_eq!(to.path(), "/v1/unlink");
+            assert_eq!(self.0.home().link(), Ok(None));
+            assert!(self.0.folder.join(NEW_KEY).exists());
+            self.1.set(true);
+            WinHttp.send(method, to, headers, body)
+        }
+    }
+    for down in [false, true] {
+        let mut pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+        assert_eq!(pc.link(), Ok(()));
+        std::fs::create_dir(pc.home().sent()).unwrap();
+        std::fs::write(pc.home().sent().join("1.json"), "{}").unwrap();
+        if down {
+            pc.server.take();
+        }
+        let held = pc.home().keep_apps_out().unwrap().unwrap();
+        let web = Looks(&pc, Cell::new(false));
+        let mut outside = pc.outside();
+        outside.web = &web;
+        let came = unlink_held(&outside, &pc.home(), &held);
+        assert_eq!((came.told, came.left), (!down, None));
+        assert!(web.1.get() && !pc.has_key() && !pc.home().sent().exists());
+        assert!(!pc.folder.join(NEW_KEY).exists());
+        // Once more there is nothing to do, and nobody is told.
+        let came = unlink_held(&pc.outside(), &pc.home(), &held);
+        assert_eq!((came.told, came.left), (true, None));
+        assert_eq!(pc.paths().len(), if down { 2 } else { 3 });
+    }
+}
+
+/// Another program holds `link.json` all the time: the key goes all the same, and what is left
+/// is said.
+#[test]
+fn unlinking_says_what_is_left() {
+    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
+    assert_eq!(pc.link(), Ok(()));
+    let held = pc.home().keep_apps_out().unwrap().unwrap();
+    let in_the_way = File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(pc.folder.join("link.lock"))
+        .unwrap();
+    let came = unlink_held(&pc.outside(), &pc.home(), &held);
+    assert!(came.told && came.left.is_some_and(|left| left.name == "link.json"));
+    assert!(!pc.has_key());
+    drop(in_the_way);
+    std::fs::remove_file(pc.folder.join("link.lock")).unwrap();
+    std::fs::write(pc.folder.join("link.json"), "{").unwrap();
+    let came = unlink_held(&pc.outside(), &pc.home(), &held);
+    assert!(
+        !came.told
+            && came
+                .left
+                .is_some_and(|left| left.trouble == Trouble::Broken)
+    );
 }

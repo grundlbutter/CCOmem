@@ -69,6 +69,16 @@ pub fn open_browser(address: &str) -> Result<()> {
     if !is_web_address(address) {
         return Err(Error::Input { call: CALL });
     }
+    open(address)
+}
+
+/// Opens the page of Windows' own settings where a person sets the clock.
+pub fn open_time_settings() -> Result<()> {
+    open("ms-settings:dateandtime")
+}
+
+/// Has Windows open this. Only what the two above give it gets here.
+fn open(address: &str) -> Result<()> {
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
     let (verb, file) = (wide("open"), wide(address));
     let _com = Com::start();

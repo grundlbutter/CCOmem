@@ -9,13 +9,13 @@
 
 use crate::address::{Address, Site};
 use crate::outside::{Outside, Window};
-use crate::ports::{Asking, Seconds};
+use crate::ports::{keep_setting, settings_failed, Asking, Seconds};
 use crate::reader::{Reader, ReaderError, Readers};
 use crate::state::{Home, Link, StateError};
 use crate::web::{Web, WebError};
 use ccomem_notice::{
-    needs_notice, run_notice, stored_decision, Answer, ConsoleForm, Notice, NoticeError, NoticeUi,
-    Outcome,
+    needs_notice, run_notice, stored_decision, Answer, ConsoleForm, Decision, Notice, NoticeError,
+    NoticeUi, Outcome, CONSENT_KEY,
 };
 use ccomem_ports::{Store, WebFailure};
 
@@ -39,10 +39,53 @@ pub(crate) fn shares(home: &Home, site: &Site) -> bool {
 /// Changes the choice about sharing in an answer that stands. `false` when there is none for the
 /// site in use: this never makes one.
 ///
-/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+/// It waits for nothing but the lock of a file.
 pub fn set_share(home: &Home, on: bool) -> Result<bool, StateError> {
-    let _package_c = (home, on);
-    Ok(false)
+    let (site, store) = (home.site_in_use()?, home.store()?);
+    let Some(decision) = stored_decision(&store).filter(|_| agreed(&store, &site)) else {
+        return Ok(false);
+    };
+    let changed = Decision {
+        share: on,
+        ..decision
+    };
+    keep_setting(home, CONSENT_KEY, changed.to_json())?;
+    copy_choice(home, &site, on)?;
+    Ok(true)
+}
+
+/// An answer that the person gave to a notice that a page of this program showed.
+struct Given(Answer);
+
+impl NoticeUi for Given {
+    fn show(&mut self, _: &Notice, _: bool, _: bool) -> Option<Answer> {
+        Some(self.0)
+    }
+}
+
+/// Keeps the answer to the notice for the site with this host, which a page showed. Whether the
+/// person agreed, and nothing is kept when they did not. `None` when the site in use is another
+/// one by now: an answer counts only for the site that the notice named.
+///
+/// It waits for nothing but the lock of a file.
+pub fn answered(
+    outside: &Outside,
+    home: &Home,
+    host: &str,
+    answer: Answer,
+) -> Result<Option<bool>, StateError> {
+    let (site, mut store) = (home.site_in_use()?, home.store()?);
+    if site.host() != host {
+        return Ok(None);
+    }
+    let clock = Seconds(outside.clock);
+    match run_notice(&mut Given(answer), &mut store, &clock, host) {
+        Ok(Outcome::Agreed { share }) => copy_choice(home, &site, share).map(|()| Some(true)),
+        Ok(Outcome::Cancelled | Outcome::Unchanged) => Ok(Some(false)),
+        Err(NoticeError::NotStored(error)) => Err(settings_failed(error)),
+        // No notice can name such a site, so nobody was asked.
+        Err(NoticeError::BadSite | NoticeError::NotShown) => Ok(None),
+    }
 }
 
 /// Whether the gate is open for the site in use. Files that cannot be read
@@ -86,22 +129,22 @@ fn show(
         shown => shown,
     }?;
     if let Outcome::Agreed { share } = outcome {
-        copy_choice(outside, home, site, share);
+        if let Err(error) = copy_choice(home, site, share) {
+            outside.console.say(&format!("{error}."));
+        }
     }
     Ok(outcome)
 }
 
 /// Writes the choice about other players into the link as well, where it is
 /// kept only to be seen.
-fn copy_choice(outside: &Outside, home: &Home, site: &Site, share: bool) {
+fn copy_choice(home: &Home, site: &Site, share: bool) -> Result<(), StateError> {
     let link = home.link().ok().flatten();
     let Some(link) = link.filter(|link| link.site == *site && link.sightings != share) else {
-        return;
+        return Ok(());
     };
-    let copied = home.change_link(&link.key_id, |link: &mut Link| link.sightings = share);
-    if let Err(error) = copied {
-        outside.console.say(&format!("{error}."));
-    }
+    home.change_link(&link.key_id, |link: &mut Link| link.sightings = share)
+        .map(|_| ())
 }
 
 /// Lets a command through when the person agreed to the notice for this site.

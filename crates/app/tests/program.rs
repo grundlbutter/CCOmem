@@ -13,6 +13,12 @@ fn run(words: &[&str]) -> (Option<i32>, String) {
 }
 
 fn run_file(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    // With one of these it would stay, and do its work in the person's own folder.
+    let stays = matches!(words, [] | ["run"] | ["show"]);
+    assert!(
+        program != WINDOWLESS || !stays,
+        "no test starts the real app"
+    );
     let output = Command::new(program)
         .args(words)
         .stdin(Stdio::null())
@@ -56,13 +62,100 @@ fn both_run_with_ordinary_rights() {
     }
 }
 
+/// The bytes of a resource of a program's file: the first of this kind with this number. They are
+/// found by the way that Windows goes: by the kind, the number, and the first language.
+fn resource(file: &[u8], kind: u32, number: u32) -> Option<&[u8]> {
+    let two = |at: usize| u16::from_le_bytes(file[at..at + 2].try_into().unwrap()) as usize;
+    let four = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let start = four(0x3c) as usize;
+    let header = start + 24;
+    let sections = (0..two(start + 6)).map(|one| header + two(start + 20) + one * 40);
+    // The third table of a program of 64 bits is the one of its resources.
+    let table = four(header + 112 + 2 * 8);
+    let section = sections.into_iter().find(|&at| four(at + 12) == table)?;
+    let in_file = four(section + 20) as usize;
+    let rows = |at: usize| {
+        let table = in_file + at;
+        let count = two(table + 12) + two(table + 14);
+        (0..count).map(move |row| (four(table + 16 + row * 8), four(table + 20 + row * 8)))
+    };
+    let below = |place: u32| (place & 0x7fff_ffff) as usize;
+    let (_, numbers) = rows(0).find(|(one, _)| *one == kind)?;
+    let (_, languages) = rows(below(numbers)).find(|(one, _)| *one == number)?;
+    let (_, entry) = rows(below(languages)).next()?;
+    let entry = in_file + entry as usize;
+    let from = (four(entry) - table) as usize + in_file;
+    Some(&file[from..from + four(entry + 4) as usize])
+}
+
+/// What Windows shows of a program in the Start menu, in the taskbar and in Task Manager.
 #[test]
-fn the_one_without_a_window_takes_one_word() {
+fn both_carry_picture_name_and_version() {
+    const SIZES: [u8; 7] = [16, 20, 24, 28, 32, 40, 48];
+    for program in [env!("CARGO_BIN_EXE_ccomem"), WINDOWLESS] {
+        let file = std::fs::read(program).unwrap();
+        let list = resource(&file, 14, 1).unwrap();
+        assert_eq!(list[..6], [0, 0, 1, 0, SIZES.len() as u8, 0]);
+        for (row, size) in list[6..].chunks(14).zip(SIZES) {
+            assert_eq!(row[..2], [size, size]);
+            let length = u32::from_le_bytes(row[8..12].try_into().unwrap());
+            let picture = resource(&file, 3, row[12].into()).unwrap();
+            assert_eq!(picture.len(), length as usize);
+            assert_eq!(picture[..8], [40, 0, 0, 0, size, 0, 0, 0]);
+        }
+        let about = resource(&file, 16, 1).unwrap();
+        let says = |key: &str, value: &str| {
+            let text: String = [key, "\0", value, "\0"].concat();
+            let plain = |text: &str| -> Vec<u8> {
+                text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+            };
+            // Between the two stands nothing or one more zero.
+            let other = plain(&text.replacen('\0', "\0\0", 1));
+            [plain(&text), other]
+                .iter()
+                .any(|bytes| about.windows(bytes.len()).any(|part| part == bytes))
+        };
+        let version = ccomem_app::version();
+        assert!(says("FileDescription", "CCOmem") && says("ProductName", "CCOmem"));
+        assert!(says("FileVersion", version) && says("ProductVersion", version));
+        let manifest = resource(&file, 24, 1).unwrap();
+        let manifest = std::str::from_utf8(manifest).unwrap();
+        assert!(manifest.contains("Microsoft.Windows.Common-Controls"));
+    }
+}
+
+/// Windows itself finds the name and the version in the file.
+#[test]
+fn windows_reads_the_name_and_the_version() {
+    for program in [env!("CARGO_BIN_EXE_ccomem"), WINDOWLESS] {
+        let script = "$v = (Get-Item -LiteralPath $env:CCOMEM_TEST_FILE).VersionInfo; \
+                      $v.FileDescription + '|' + $v.ProductVersion + '|' + $v.FileMajorPart + \
+                      '.' + $v.FileMinorPart + '.' + $v.FileBuildPart; \
+                      Add-Type -AssemblyName System.Drawing; \
+                      [System.Drawing.Icon]::ExtractAssociatedIcon($env:CCOMEM_TEST_FILE).\
+                      ToBitmap().GetPixel(16, 4).Name";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("CCOMEM_TEST_FILE", program)
+            .stdin(Stdio::null())
+            .creation_flags(NO_WINDOW)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let version = ccomem_app::version();
+        let expected = format!("CCOmem|{version}|{version}");
+        let said: Vec<&str> = said.lines().collect();
+        assert_eq!(said, [expected.as_str(), "ff107c41"]);
+    }
+}
+
+#[test]
+fn the_one_that_stays_takes_two_words_only() {
     // The real folder is not touched: a wrong word ends the program before that.
     for words in [
-        &[][..],
-        &["status"],
+        &["status"][..],
         &["run", "now"],
+        &["show", "run"],
         &["help"],
         &["--version"],
     ] {

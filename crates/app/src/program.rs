@@ -1,6 +1,9 @@
 //! The two programs: `ccomem`, which a person runs in a console, and
-//! `ccomemw`, the same reading and sending without a console window. Here
-//! the real things of this PC and the logic are put together.
+//! `ccomemw`, which stays with its icon and its window and does the same
+//! reading and sending. Here the real things of this PC and the logic are put
+//! together.
+
+mod stay;
 
 use crate::commands::{self, parse, Command};
 use crate::outside::{
@@ -35,6 +38,10 @@ const LOOK: Duration = Duration::from_millis(500);
 pub struct Start {
     /// The folder of the program's files.
     home: PathBuf,
+    /// The number of the window that a question of Windows stands in front of, or 0. A
+    /// development build has Windows ask nothing.
+    #[cfg_attr(feature = "stand-in", allow(dead_code))]
+    window: usize,
     /// What a development build was told.
     #[cfg(feature = "stand-in")]
     options: crate::stand_in::Options,
@@ -76,6 +83,24 @@ impl Start {
         work(&outside, &Home::new(self.home.clone()))
     }
 
+    /// The same, with this window in front: a question of Windows for administrator rights, which
+    /// starting the reader can lead to, then stands before it and not behind it. The number is
+    /// the one of [`Wake::window`](ccomem_win_ui::Wake::window).
+    pub fn in_front_of(&self, window: usize) -> Start {
+        Start {
+            window,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the program lives without its window and shows no message, as tests need it.
+    fn no_window(&self) -> bool {
+        #[cfg(feature = "stand-in")]
+        return self.options.no_window;
+        #[cfg(not(feature = "stand-in"))]
+        false
+    }
+
     /// A build for a release: the installed reader and the person's usual
     /// browser.
     #[cfg(not(feature = "stand-in"))]
@@ -83,7 +108,9 @@ impl Start {
         Build {
             readers: Box::new(crate::reader::InstalledReader),
             browser: Box::new(UsualBrowser),
-            programs: Box::new(crate::programs::InstalledPrograms),
+            programs: Box::new(crate::programs::InstalledPrograms {
+                window: self.window,
+            }),
         }
     }
 
@@ -105,11 +132,48 @@ impl Start {
     }
 }
 
+#[cfg(test)]
+impl Start {
+    /// For a test that runs threads of the program: the same as in the program, with the files
+    /// in this folder.
+    pub(crate) fn in_folder(folder: PathBuf) -> Start {
+        Start::with_options(folder, &[])
+    }
+
+    /// The same, with a stand-in for the reader that this test program plays at the pipe.
+    #[cfg(feature = "stand-in")]
+    pub(crate) fn with_stand_in(folder: PathBuf, pipe: &str) -> Start {
+        let own = std::env::current_exe().unwrap();
+        Start::with_options(folder, &["--stand-in", pipe, own.to_str().unwrap()])
+    }
+
+    fn with_options(folder: PathBuf, options: &[&str]) -> Start {
+        let text = folder.to_str().unwrap();
+        let more: &[&str] = match cfg!(feature = "stand-in") {
+            true => &["--home", text, "--no-browser", "--no-window"],
+            false => &[],
+        };
+        let words = [options, more].concat();
+        let real = match cfg!(feature = "stand-in") {
+            true => PathBuf::from("C:\\real"),
+            false => folder.clone(),
+        };
+        let started = begin(&words, real).unwrap();
+        started.0
+    }
+}
+
 /// A build for a release takes every word as one of the command, and has its
 /// files in the person's own folder.
 #[cfg(not(feature = "stand-in"))]
 fn begin<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Start, &'a [&'a str]), String> {
-    Ok((Start { home: real }, words))
+    Ok((
+        Start {
+            home: real,
+            window: 0,
+        },
+        words,
+    ))
 }
 
 /// A development build has its options before the command.
@@ -120,7 +184,14 @@ fn begin<'a>(words: &'a [&'a str], real: PathBuf) -> Result<(Start, &'a [&'a str
     let elevated = ccomem_win_user::is_elevated().unwrap_or(true);
     let (options, words) = options(words, &real, elevated).map_err(|why| why.to_string())?;
     let home = options.home.clone();
-    Ok((Start { home, options }, words))
+    Ok((
+        Start {
+            home,
+            window: 0,
+            options,
+        },
+        words,
+    ))
 }
 
 /// The console of the program that has none. What would be said is dropped:
@@ -175,9 +246,7 @@ impl Ended {
 /// The program `ccomem`.
 pub fn console() -> ExitCode {
     let terminal = Terminal::default();
-    let ended = start(&terminal, &NoticeWindow, |words| {
-        parse(words).map_err(|why| why.to_string())
-    });
+    let ended = start(&terminal, |start, words| command(&terminal, start, words));
     // Setup opens such a window for linking, and so does a double click.
     if ended.to_read && ccomem_win_user::window_closes_with_program() {
         wait_for_enter(&terminal, &ccomem_win_user::stop_asked);
@@ -201,20 +270,14 @@ fn wait_for_enter(console: &dyn Console, stop: &dyn Fn() -> bool) {
     }
 }
 
-/// The program `ccomemw`. It takes the one word `run`.
+/// The program `ccomemw`. It takes the word `run`, the word `show`, or none.
 pub fn windowless() -> ExitCode {
-    let ended = start(&Silent, &NoWindow, |words| match words {
-        ["run"] => Ok(Command::RunInBackground),
-        _ => Err(String::new()),
-    });
+    let ended = start(&Silent, stay::stay);
     ended.code
 }
 
-fn start(
-    console: &dyn Console,
-    window: &dyn Window,
-    read: impl Fn(&[&str]) -> Result<Command, String>,
-) -> Ended {
+/// Begins either of the two: `go` is given what it was started with, and its words.
+fn start(console: &dyn Console, go: impl FnOnce(Start, &[&str]) -> Ended) -> Ended {
     // Before anything else, for it decides where Windows takes libraries from.
     let limited = ccomem_win_user::limit_library_search();
     // And before the program holds anything of a person. Without it the program does its
@@ -239,11 +302,21 @@ fn start(
             return Ended::early(ExitCode::FAILURE);
         }
     };
-    let read = begin(&words, real).and_then(|(start, words)| Ok((start, read(words)?)));
-    let (start, command) = match read {
-        Ok(read) => read,
+    match begin(&words, real) {
+        Ok((start, words)) => go(start, words),
         Err(why) => {
             console.say(&why);
+            Ended::early(ExitCode::from(WRONG_WORDS))
+        }
+    }
+}
+
+/// Does one command of a person in a console.
+fn command(console: &dyn Console, start: Start, words: &[&str]) -> Ended {
+    let command = match parse(words) {
+        Ok(command) => command,
+        Err(why) => {
+            console.say(&why.to_string());
             return Ended::early(ExitCode::from(WRONG_WORDS));
         }
     };
@@ -259,13 +332,13 @@ fn start(
         random: &WindowsRandom,
         readers: &*build.readers,
         programs: &*build.programs,
-        window,
+        window: &NoticeWindow,
         stop: &CtrlC,
     };
     // Any other command ends at once with Ctrl+C, as a person expects.
     let stop = CtrlCOrCommand::new(&home);
     let web = WinHttpUntil(&stop);
-    if matches!(command, Command::Run | Command::RunInBackground) {
+    if command == Command::Run {
         (outside.stop, outside.web) = (&stop, &web);
         if let Err(error) = ccomem_win_user::listen_for_stop() {
             console.say(&format!("Ctrl+C will end the program at once: {error}."));

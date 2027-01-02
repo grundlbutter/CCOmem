@@ -5,7 +5,8 @@ use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{from_mut, null_mut};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    GetTokenInformation, TokenElevation, TokenElevationType, TokenElevationTypeFull,
+    TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -51,17 +52,31 @@ pub(crate) fn own_token(access: u32) -> Result<OwnedHandle> {
 
 /// Whether this program runs with administrator rights.
 pub fn is_elevated() -> Result<bool> {
+    const { assert!(size_of::<TOKEN_ELEVATION>() == size_of::<u32>()) };
+    Ok(own_number(TokenElevation)? != 0)
+}
+
+/// Whether this program runs with administrator rights that Windows gave after a question: the
+/// person has ordinary rights otherwise. It is `false` where Windows does not ask at all, for
+/// every program of an administrator has those rights there.
+pub fn rights_were_asked_for() -> Result<bool> {
+    const { assert!(size_of::<TOKEN_ELEVATION_TYPE>() == size_of::<u32>()) };
+    Ok(own_number(TokenElevationType)? == TokenElevationTypeFull as u32)
+}
+
+/// What Windows' record of this process says of `what`, which is one number.
+fn own_number(what: TOKEN_INFORMATION_CLASS) -> Result<u32> {
     const CALL: &str = "GetTokenInformation";
     let token = own_token(TOKEN_QUERY)?;
-    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let length = len32(CALL, size_of::<TOKEN_ELEVATION>())?;
+    let mut number: u32 = 0;
+    let length = len32(CALL, size_of::<u32>())?;
     let mut filled = 0;
-    // SAFETY: the token is open, `elevation` is writable for the length given, and `filled` is a place for one number.
+    // SAFETY: the token is open, `number` is writable for the length given, and `filled` is a place for one number.
     let told = unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenElevation,
-            from_mut(&mut elevation).cast(),
+            what,
+            from_mut(&mut number).cast(),
             length,
             &mut filled,
         )
@@ -69,7 +84,7 @@ pub fn is_elevated() -> Result<bool> {
     if told == 0 {
         return Err(last_error(CALL));
     }
-    Ok(elevation.TokenIsElevated != 0)
+    Ok(number)
 }
 
 #[cfg(test)]
@@ -100,5 +115,7 @@ mod tests {
     fn the_rights_are_told() {
         // Which it is depends on who runs the tests, and it does not change.
         assert_eq!(is_elevated().unwrap(), is_elevated().unwrap());
+        // Who was asked for rights has them.
+        assert!(is_elevated().unwrap() || !rights_were_asked_for().unwrap());
     }
 }

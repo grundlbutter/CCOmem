@@ -4,9 +4,10 @@
 //! settings file is [`Home::store`], and the web is [`crate::web::HaWeb`].
 
 use crate::outside::{Clock, Console, Heard};
-use crate::state::{gone, Home};
-use ccomem_ports::{KeyFile, StoreError};
+use crate::state::{broken, gone, Home, StateError, Trouble, SETTINGS};
+use ccomem_ports::{KeyFile, Store, StoreError};
 use ccomem_win_user::{protect, unprotect};
+use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10 * 60);
 
 /// The file of the key for Home Assistant.
-const KEY_FILE: &str = "ha.bin";
+pub(crate) const KEY_FILE: &str = "ha.bin";
 
 /// The most bytes of that file. A real one has a few hundred.
 const KEY_FILE_MOST: u64 = 64 * 1024;
@@ -59,6 +60,23 @@ pub struct Seconds<'a>(pub &'a dyn Clock);
 impl ccomem_ports::Clock for Seconds<'_> {
     fn now(&self) -> u64 {
         self.0.unix_ms() / 1000
+    }
+}
+
+/// Keeps one thing in the settings file, where the others stay as they are.
+pub(crate) fn keep_setting(home: &Home, key: &str, value: Value) -> Result<(), StateError> {
+    home.store()?.set(key, Some(value)).map_err(settings_failed)
+}
+
+/// What went wrong with that file, as the files of this program say it.
+pub(crate) fn settings_failed(error: StoreError) -> StateError {
+    match error {
+        StoreError::CouldNotRead => broken(SETTINGS),
+        StoreError::CouldNotWrite => StateError {
+            name: SETTINGS,
+            trouble: Trouble::Write,
+            code: 0,
+        },
     }
 }
 

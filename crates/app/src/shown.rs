@@ -37,6 +37,8 @@ pub struct Facts {
     /// Whether the site knows newer data of the game's versions than the reader has. Then a
     /// newer program may know a game that this one does not.
     pub newer_builds: bool,
+    /// Why nothing goes to the site with the link any more, as far as the loop came to it.
+    pub link_ended: Option<LinkEnd>,
     /// A file of this program that the loop could not use. Nothing is sent then.
     pub trouble: Option<StateError>,
 }
@@ -71,12 +73,24 @@ pub struct Seen {
     /// is: in no button, no box, no menu, no title and no message of Windows.
     pub name: String,
     pub level: u64,
-    /// When it was last read.
+    /// When it was last read. While it is in the world, it is read all the time, and this may be
+    /// older: nobody is woken for a second that went by.
     pub time: u64,
     /// Whether anything of its warehouses is known.
     pub warehouses: bool,
     /// Whether anything of its banks is known.
     pub banks: bool,
+}
+
+impl Seen {
+    /// Whether nothing but the time differs.
+    pub(crate) fn same_but_for_time(&self, other: &Seen) -> bool {
+        let time = other.time;
+        Seen {
+            time,
+            ..self.clone()
+        } == *other
+    }
 }
 
 /// How it stands with sending to the site.
@@ -88,12 +102,16 @@ pub struct Upload {
     pub came: Came,
     /// How many characters were in it.
     pub characters: usize,
-    /// Before this moment nothing is sent again. `None` when nothing holds it back.
+    /// Before this moment nothing is sent again. `None` when nothing holds it back. It stays
+    /// when it has gone by.
     pub next: Option<u64>,
     /// Whether an upload was taken with this link.
     pub taken_before: bool,
-    /// The latest time in what was read that is still to come by this PC's clock. The clock was
-    /// ahead when that was read, and the site takes it only from then on.
+    /// When the site last took one with this link.
+    pub taken: Option<u64>,
+    /// The latest time in what was read that is still to come by this PC's clock, by more than
+    /// the five minutes that the site takes. The clock was ahead when that was read, and the
+    /// site takes it only later.
     pub later: Option<u64>,
 }
 

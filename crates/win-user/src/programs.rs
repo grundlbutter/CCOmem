@@ -14,7 +14,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
     DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
@@ -112,13 +112,14 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 /// Has Windows start the installed reader with administrator rights. Windows
-/// asks the person first: `false` when they said no.
+/// asks the person first: `false` when they said no. The question stands in front of the window
+/// with the number `window`, or 0 where there is none.
 ///
 /// This is the one function of the app that makes Windows ask for such rights,
 /// and what it starts is always [`Line::reader`].
-pub fn start_reader_with_prompt(program_files: &Path) -> Result<bool> {
+pub fn start_reader_with_prompt(program_files: &Path, window: usize) -> Result<bool> {
     let line = Line::reader(program_files)?;
-    match open_with(&line, "runas") {
+    match open_with(&line, "runas", window) {
         Ok(()) => Ok(true),
         Err(Error::Windows {
             code: ERROR_CANCELLED,
@@ -130,7 +131,7 @@ pub fn start_reader_with_prompt(program_files: &Path) -> Result<bool> {
 
 /// Asks Windows to start a program without a window, in the way that `verb`
 /// says.
-fn open_with(line: &Line, verb: &str) -> Result<()> {
+fn open_with(line: &Line, verb: &str, window: usize) -> Result<()> {
     const CALL: &str = "ShellExecuteExW";
     if !line.is_there() {
         return Err(Error::Input { call: CALL });
@@ -141,6 +142,7 @@ fn open_with(line: &Line, verb: &str) -> Result<()> {
     let mut order = SHELLEXECUTEINFOW {
         cbSize: len32(CALL, size_of::<SHELLEXECUTEINFOW>())?,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: window as HWND,
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
         lpParameters: words.as_ptr(),
@@ -148,7 +150,7 @@ fn open_with(line: &Line, verb: &str) -> Result<()> {
         nShow: SW_HIDE,
         ..Default::default()
     };
-    // SAFETY: `order` has its own size in it, every text ends with a zero and lives until after the call, and every other pointer is null.
+    // SAFETY: `order` has its own size in it, every text ends with a zero and lives until after the call, `hwnd` is only the number of a window and may be one that is gone, and every other pointer is null.
     if unsafe { ShellExecuteExW(&mut order) } == 0 {
         return Err(last_error(CALL));
     }
@@ -294,7 +296,7 @@ mod tests {
     #[test]
     fn windows_takes_the_path_between_quotes() {
         // "open" stands here for the word that makes Windows ask for rights.
-        assert_eq!(open_with(&whoami("made-up"), "open"), Ok(()));
+        assert_eq!(open_with(&whoami("made-up"), "open", 0), Ok(()));
     }
 
     #[test]
@@ -303,7 +305,7 @@ mod tests {
         for path in [system.join("ccomem-no-such-file.exe"), system] {
             let line = Line::new(path, "").unwrap();
             assert!(!line.is_there());
-            assert!(start(&line, 0).is_err() && open_with(&line, "open").is_err());
+            assert!(start(&line, 0).is_err() && open_with(&line, "open", 0).is_err());
         }
         assert!(whoami("").is_there());
     }

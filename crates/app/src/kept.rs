@@ -14,10 +14,10 @@ use std::io::Write;
 /// How many of the bodies that were sent are kept.
 const SENT_KEPT: usize = 10;
 
-const LOG: &str = "app.log";
+pub(crate) const LOG: &str = "app.log";
 
 /// What came of the last message to Home Assistant.
-const HA_LAST: &str = "ha-last.json";
+pub(crate) const HA_LAST: &str = "ha-last.json";
 
 /// The most bytes of the log. Past that the older half is dropped.
 const LOG_MOST: u64 = 1024 * 1024;
@@ -36,6 +36,13 @@ pub struct Last {
     pub time: u64,
     /// What came of it, as one of the program's own words.
     pub result: String,
+    /// How many characters were in it.
+    pub characters: u64,
+    /// Whether the site was reached and no secure connection came about.
+    pub not_secure: bool,
+    /// When the door last took a batch, in Unix seconds, or 0 when nobody knows.
+    /// This one and the two before it are only shown to the person.
+    pub taken_at: u64,
     /// Seconds to wait after it before the next one.
     pub wait: u64,
     /// The sections that the door has.
@@ -72,6 +79,10 @@ impl Last {
             key_id: text("key_id")?,
             time: number("time")?,
             result: text("result")?,
+            // Version 0.1 wrote none of these three.
+            characters: number("characters").unwrap_or(0),
+            not_secure: keys.get("not_secure") == Some(&json!(true)),
+            taken_at: number("taken_at").unwrap_or(0),
             wait: number("wait")?,
             accepted: hashes(keys.get("accepted")?)?,
             refused,
@@ -106,6 +117,9 @@ impl Last {
         keys.insert(String::from("program"), json!(crate::version()));
         keys.insert(String::from("time"), json!(self.time));
         keys.insert(String::from("result"), json!(self.result));
+        keys.insert(String::from("characters"), json!(self.characters));
+        keys.insert(String::from("not_secure"), json!(self.not_secure));
+        keys.insert(String::from("taken_at"), json!(self.taken_at));
         keys.insert(String::from("wait"), json!(self.wait));
         keys.insert(String::from("accepted"), hashes(&self.accepted));
         keys.insert(String::from("refused"), hashes(&self.refused));
@@ -217,6 +231,12 @@ impl Home {
         }
     }
 
+    /// What the log holds, or nothing where it cannot be read.
+    pub(crate) fn log(&self) -> String {
+        let log = fs::read(self.place(LOG)).unwrap_or_default();
+        String::from_utf8_lossy(&log).into_owned()
+    }
+
     /// Writes one line into the log: the time, what happened, and a number.
     /// That both words are the program's own is held by their type. A log
     /// that cannot be written stops nothing.
@@ -274,6 +294,9 @@ mod tests {
             key_id: String::from("one"),
             time: 5,
             result: String::from("accepted"),
+            characters: 2,
+            not_secure: true,
+            taken_at: 4,
             wait: 60,
             accepted: some_hashes(1),
             refused: some_hashes(2),

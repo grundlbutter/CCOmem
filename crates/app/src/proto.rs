@@ -206,7 +206,7 @@ pub fn next_number(last: u64, clock_ms: u64) -> u64 {
 /// Whether a character may be shown as it is: no control character, no mark
 /// that is invisible or turns the direction of writing, and none that has no
 /// agreed look.
-fn printable(character: char) -> bool {
+pub(crate) fn printable(character: char) -> bool {
     let hidden = matches!(
         u32::from(character),
         0xad | 0x34f

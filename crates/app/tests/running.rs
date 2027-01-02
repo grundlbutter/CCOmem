@@ -8,14 +8,17 @@ use ccomem_app::address::Address;
 use ccomem_app::commands::{self, Command};
 use ccomem_app::outside::{CtrlCOrCommand, Stop};
 use ccomem_app::programs::Setup;
+use ccomem_app::run::{CannotStart, Over};
+use ccomem_app::startstop::{set_starts_with_windows, NotSet};
 use ccomem_app::state::App;
 use ccomem_app::web::{Step, Web, WebError};
-use ccomem_ports::WebFailure;
-use ccomem_win_user::{ServiceState, SetupStep};
+use ccomem_ports::{Store, WebFailure};
+use ccomem_win_user::{ServiceState, SetupStep, SignIn};
 use common::pc::{hold_as_app, HaDoes, Pc, AWAY};
 use common::{random_text, set};
 use serde_json::json;
 use std::cell::RefCell;
+use std::os::windows::fs::OpenOptionsExt;
 use std::process::{Command as Program, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -74,12 +77,16 @@ fn with_both_each_hears_in_its_own_time() {
 fn with_neither_it_says_what_to_do() {
     let pc = Pc::new();
     pc.without_link();
-    for command in [Command::Run, Command::RunInBackground, Command::Start] {
+    for command in [Command::Run, Command::Start] {
         assert!(!pc.command(command));
     }
-    assert_eq!(pc.said(NOTHING_TO_DO), 3);
+    assert_eq!(
+        pc.run_held(100),
+        Over::CannotStart(CannotStart::NothingToDo)
+    );
+    assert_eq!(pc.said(NOTHING_TO_DO), 2);
     assert_eq!(pc.has.borrow().connects, 0);
-    assert_eq!(pc.log().matches("not-started nothing-to-do").count(), 2);
+    assert_eq!(pc.log().matches("not-started nothing-to-do").count(), 1);
 }
 
 #[test]
@@ -241,13 +248,12 @@ fn a_reader_that_is_away_ends_no_message() {
 fn a_second_one_says_so() {
     let pc = Pc::new();
     pc.at(100, |pc| assert!(pc.command(Command::Run)));
-    pc.at(110, |pc| assert!(pc.command(Command::RunInBackground)));
     pc.at(120, |pc| assert!(pc.command(Command::Start)));
     pc.at(130, |pc| {
         assert_eq!(pc.home().running_app(), Some(App::Console));
     });
     assert!(pc.run(200));
-    assert_eq!(pc.said(RUNS_ALREADY), 3);
+    assert_eq!(pc.said(RUNS_ALREADY), 2);
     assert_eq!(pc.plays.borrow().app_starts, 0);
     assert_eq!(pc.home().running_app(), None);
     assert!(!pc.folder.join("run.lock").exists());
@@ -382,7 +388,6 @@ fn windows_asks_only_when_it_may() {
         (Command::Start, false, true),
         (Command::Run, true, true),
         (Command::Run, false, false),
-        (Command::RunInBackground, true, false),
         (Command::Status, true, false),
         (Command::Characters, true, false),
         (Command::Preview, true, false),
@@ -392,7 +397,7 @@ fn windows_asks_only_when_it_may() {
         pc.attended.set(attended);
         pc.until.set(100);
         let done = pc.command(command.clone());
-        let waits = matches!(command, Command::Run | Command::RunInBackground) && !asks;
+        let waits = command == Command::Run && !asks;
         assert_eq!(done, waits || command == Command::Status, "{command:?}");
         assert_eq!(pc.plays.borrow().asked, usize::from(asks), "{command:?}");
         assert_eq!(pc.said(WILL_ASK), usize::from(asks));
@@ -404,6 +409,12 @@ fn windows_asks_only_when_it_may() {
         let how = pc.said("not running. Start it with: ccomem start");
         assert_eq!(how, usize::from(!asks), "{command:?}");
     }
+    // The program that stays has no such question at its start, also with a person there.
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.attended.set(true);
+    assert_eq!(pc.run_held(100), Over::Asked);
+    assert_eq!(pc.plays.borrow().asked, 0);
     // After a yes it goes on.
     let pc = Pc::new();
     pc.has.borrow_mut().error = Some(AWAY);
@@ -417,7 +428,6 @@ fn windows_asks_only_when_it_may() {
 fn a_stopped_service_is_started() {
     for command in [
         Command::Run,
-        Command::RunInBackground,
         Command::Status,
         Command::Characters,
         Command::Preview,
@@ -446,7 +456,6 @@ fn a_stopped_service_is_started() {
 fn without_a_reader_nothing_is_started() {
     for command in [
         Command::Run,
-        Command::RunInBackground,
         Command::Start,
         Command::Characters,
         Command::Preview,
@@ -462,6 +471,52 @@ fn without_a_reader_nothing_is_started() {
         assert_eq!(pc.plays.borrow().service_starts, 0);
         assert!(pc.running.get() < Duration::from_secs(1));
     }
+}
+
+/// What Windows goes by and what the program keeps of the choice say the same, or neither is
+/// changed.
+#[test]
+fn the_start_is_set_in_both_places() {
+    let pc = Pc::new();
+    let start = |pc: &Pc| pc.home().store().unwrap().get("start");
+    for (on, entry, word) in [
+        (true, SignIn::On, "windows"),
+        (true, SignIn::On, "windows"),
+        (false, SignIn::Off, "ask"),
+    ] {
+        let set = set_starts_with_windows(&pc.outside(), &pc.home(), on);
+        assert_eq!(set, Ok(()));
+        assert_eq!(pc.plays.borrow().sign_in, entry);
+        assert_eq!(start(&pc), Some(json!(word)));
+    }
+    // Windows says no.
+    pc.plays.borrow_mut().sign_in_kept = false;
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    assert!(matches!(set, Err(NotSet::Windows(_))), "{set:?}");
+    assert_eq!(start(&pc), Some(json!("ask")));
+    // The settings cannot be used.
+    pc.plays.borrow_mut().sign_in_kept = true;
+    std::fs::write(pc.folder.join("settings.json"), "{").unwrap();
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    assert!(matches!(set, Err(NotSet::File(_))), "{set:?}");
+    assert_eq!(pc.plays.borrow().sign_in, SignIn::Off);
+}
+
+/// The settings can be read and not be written: another program holds the file.
+#[test]
+fn an_entry_alone_is_taken_back() {
+    let pc = Pc::new();
+    set(&pc.home(), "start", json!("ask"));
+    let file = pc.folder.join("settings.json");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    let set = set_starts_with_windows(&pc.outside(), &pc.home(), true);
+    drop(held);
+    assert!(matches!(set, Err(NotSet::File(_))), "{set:?}");
+    assert_eq!(pc.plays.borrow().sign_in, SignIn::Off);
 }
 
 // ---- Setup, the overview and the status ----

@@ -2,10 +2,11 @@
 //! for them. The trait stands between the logic and everything that starts
 //! something, so a test can see what would be started.
 
-use crate::reader::installed_reader;
+use crate::reader::{installed_reader, FOLDER};
 use ccomem_win_user::{
-    program_files, service_state, start_in_background, start_reader_with_prompt, start_service,
-    start_setup, starts_with_windows, Error, Line, ServiceState, SetupStep,
+    program_files, service_state, set_sign_in, sign_in_entry, start_in_background,
+    start_reader_with_prompt, start_service, start_setup, starts_with_windows, Error, Line,
+    ServiceState, SetupStep, SignIn,
 };
 use std::fs::symlink_metadata;
 
@@ -41,10 +42,25 @@ pub trait Programs {
     fn start_app(&self) -> Result<(), Error>;
     /// Has the installed setup program do a step.
     fn setup(&self, step: SetupStep) -> Result<Setup, Error>;
+    /// Whether the app starts when this person signs in to Windows. `None` when Windows did
+    /// not say.
+    fn sign_in(&self) -> Option<SignIn> {
+        None
+    }
+    /// Writes the entry for that, or removes it.
+    fn set_sign_in(&self, _on: bool) -> Result<(), Error> {
+        Err(Error::Input {
+            call: "the entry for the sign-in",
+        })
+    }
 }
 
 /// The programs that are installed on this PC.
-pub struct InstalledPrograms;
+#[derive(Default)]
+pub struct InstalledPrograms {
+    /// The number of the window that a question of Windows stands in front of, or 0.
+    pub window: usize,
+}
 
 impl Programs for InstalledPrograms {
     fn reader_there(&self) -> bool {
@@ -67,7 +83,7 @@ impl Programs for InstalledPrograms {
     }
 
     fn ask_for_reader(&self) -> Result<bool, Error> {
-        start_reader_with_prompt(&program_files()?)
+        start_reader_with_prompt(&program_files()?, self.window)
     }
 
     fn start_app(&self) -> Result<(), Error> {
@@ -84,5 +100,23 @@ impl Programs for InstalledPrograms {
             return Ok(Setup::NotThere);
         }
         Ok(start_setup(&files, step)?.map_or(Setup::Opened, Setup::Ended))
+    }
+
+    fn sign_in(&self) -> Option<SignIn> {
+        sign_in_entry().ok()
+    }
+
+    fn set_sign_in(&self, on: bool) -> Result<(), Error> {
+        if !on {
+            return set_sign_in(None);
+        }
+        // The installed one, wherever this one was started from: the same entry as setup's.
+        let app = Line::background(&program_files()?.join(FOLDER))?;
+        match app.is_there() {
+            true => set_sign_in(Some(&app.text())),
+            false => Err(Error::Input {
+                call: "the entry for the sign-in",
+            }),
+        }
     }
 }

@@ -5,11 +5,12 @@ use crate::batch::{self, Broken, BODY_MOST};
 use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::home_assistant;
+use crate::kept::Last;
 use crate::looking::{self, Nobody};
 use crate::outside::{forget_typed, Heard, Outside};
 use crate::overview::{self, Characters, Facts};
 use crate::proto::shown;
-use crate::reader::{Book, Reader};
+use crate::reader::{Book, Reader, ReaderError};
 use crate::send::{left, seconds, End};
 use crate::state::{Choice, Home, Link, StateError};
 use ccomem_win_user::sha256;
@@ -78,29 +79,113 @@ pub enum NoPreview {
 /// that character alone, as if it were allowed and nothing of it was sent before. Nothing is
 /// sent and no file is changed.
 ///
-/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+/// It asks the reader, which can take some seconds while that one starts. Before the person
+/// agreed to the notice it asks nobody.
 pub fn preview_of(
     outside: &Outside,
     home: &Home,
     uid: Option<u64>,
 ) -> Result<Option<Vec<u8>>, NoPreview> {
-    let _package_c = (outside, home, uid);
-    Err(NoPreview::NotLinked)
+    let Some(mut link) = home.link().map_err(NoPreview::File)? else {
+        return Err(NoPreview::NotLinked);
+    };
+    if !gate::is_open(home) {
+        return Err(NoPreview::Reader(NoReader::Failed(ReaderError::NotAgreed)));
+    }
+    let (_, book) = ask_reader(outside).map_err(NoPreview::Reader)?;
+    let last = match uid {
+        None => home.last(&link.key_id).map_err(NoPreview::File)?,
+        Some(uid) => {
+            if !book.characters.iter().any(|one| one.uid == uid) {
+                return Err(NoPreview::NotKnown);
+            }
+            // Only this copy in memory allows it, and nobody else.
+            (link.allowed, link.refused, link.skip) = (vec![uid], Vec::new(), Vec::new());
+            Last::default()
+        }
+    };
+    match batch::next(&book, &link, &last, true, BODY_MOST, &sha256) {
+        Ok(batch) => Ok(batch.map(|batch| batch.body(seconds(outside)))),
+        Err(broken) => Err(NoPreview::NotFit(broken)),
+    }
 }
 
-/// Keeps the person's yes or never for a character, in the link with this key. `false` when that
-/// link is not there any more: then nothing was changed.
+/// The exact bytes of the body that was sent last, or `None` when nothing was sent yet.
+pub fn last_sent(home: &Home) -> Result<Option<Vec<u8>>, StateError> {
+    match home.sent_numbers().first() {
+        Some(&number) => home.sent_body(number).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What came of an answer about a character: see [`choose`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chosen {
+    /// It is kept.
+    Kept,
+    /// The link that it was given for is not there any more. Nothing was changed.
+    OtherLink,
+    /// The person gave another answer for that character since, which stands.
+    Outdated,
+    /// A yes to one that the reader keeps away, and the reader could not be told to read it
+    /// again. Nothing was changed.
+    NoReader(NoReader),
+}
+
+/// Whether the reader keeps this character away, because this site said so or the one of a link
+/// that is gone. A yes to such a one has to ask the reader, and so may take some seconds.
+pub(crate) fn is_kept_away(home: &Home, uid: u64) -> Result<bool, StateError> {
+    let link = home.link()?;
+    let now = link.is_some_and(|link| link.choice(uid) == Choice::Skipped);
+    Ok(now || home.old_skips()?.contains(&uid))
+}
+
+/// Keeps the person's yes or never for a character, in the link with this key and in no other.
 ///
-/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+/// It waits for a file, and for the reader where [`is_kept_away`] says so. The person may answer
+/// again meanwhile: `stands` says whether this is still their last answer. It is asked at the
+/// moment when the file is changed, so that a yes never undoes a later never.
 pub fn choose(
     outside: &Outside,
     home: &Home,
     key_id: &str,
     uid: u64,
     send: bool,
-) -> Result<bool, StateError> {
-    let _package_c = (outside, home, key_id, uid, send);
-    Ok(false)
+    stands: &dyn Fn() -> bool,
+) -> Result<Chosen, StateError> {
+    let Some(link) = home.link()?.filter(|link| link.key_id == key_id) else {
+        return Ok(Chosen::OtherLink);
+    };
+    let skipped_now = link.choice(uid) == Choice::Skipped;
+    if skipped_now && !send {
+        // It stays on the list of the skipped ones, which is as good as never.
+        return Ok(Chosen::Kept);
+    }
+    let kept_away = send && (skipped_now || home.old_skips()?.contains(&uid));
+    if kept_away {
+        let told = ensure::reader(outside, false)
+            .and_then(|mut reader| reader.unskip(uid).map_err(NoReader::Failed));
+        if let Err(why) = told {
+            return Ok(Chosen::NoReader(why));
+        }
+    }
+    let change = |link: &mut Link| {
+        let stands = stands();
+        if stands {
+            link.choose(uid, send);
+        }
+        stands
+    };
+    Ok(match home.change_link(key_id, change)? {
+        None => Chosen::OtherLink,
+        Some(false) => Chosen::Outdated,
+        Some(true) => {
+            if kept_away {
+                home.lift_old_skip(uid)?;
+            }
+            Chosen::Kept
+        }
+    })
 }
 
 /// `ccomem preview`: writes the exact bytes of the next batch, and nothing
@@ -187,7 +272,7 @@ pub(crate) fn ago(now: u64, then: u64) -> String {
 }
 
 /// A moment as a date and a time in UTC.
-fn moment(seconds: u64) -> String {
+pub(crate) fn moment(seconds: u64) -> String {
     let (day, rest) = (seconds / 86400, seconds % 86400);
     // The days are counted from 1 March of the year 0, so that a leap day is
     // the last day of its year. 400 years always have 146,097 days.
