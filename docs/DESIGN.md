@@ -222,94 +222,105 @@ built on.
 
 ## 4. The app
 
-1. **Nothing is sent to a site before three things happened on this PC:** the person agreed to the notice
-   for that site (section 6), linked the PC to it (`PROTOCOL.md` 3), and said yes for the character in
-   question. Started at sign-in, the app does nothing (it opens no pipe and sends nothing) until this
-   Windows user has agreed to the notice. The person's own Home Assistant needs no link (point 9).
+What stands here holds for both programs of the app. Where a click and a command do the same, both are named.
+
+1. **Nothing is sent to a site before three things happened on this PC:** the person agreed to the notice for
+   that site (section 6), linked the PC to it (`PROTOCOL.md` 3), and allowed the character in question (point
+   4). Before the yes to the notice the app asks no reader and opens no connection, however it was started.
+   The person's own Home Assistant needs that yes too, but no link (point 9).
 2. **The key.** Made at linking in Windows' own key store, for this Windows user, not exportable. Its name in
    the key store is `ccomem-device-<8 random hex characters>`. The site only ever gets the public half.
-   `ccomem unlink` deletes it.
-3. **Linking.** `ccomem link` does what `PROTOCOL.md` 3 says. A PC that is linked must be unlinked first. Only
-   when the site itself has said that this PC is not linked any more, `ccomem link` clears the old link on
-   this PC by itself (its key, `link.json` and the copies of what was sent), says so, and goes on. A site has
-   a name: an address in square brackets is refused. Before a link to a site the app shows the notice, unless
-   this Windows user has already agreed to it for that site (section 6). In the person's terms:
-   - The app shows the address that uploads will go to, opens the person's browser at the site, and shows a
-     check code of six characters. The start address is not printed unless the browser could not be opened.
-   - In the browser the person signs in to the site, if they are not signed in. The page shows the name of
-     their account, the label of the PC and the same check code. The person compares the two codes and
-     chooses Link. By default the label is "My PC", never the computer's name.
-   - The page hands a code to the app, which waits for it on a loopback address (one that only programs on
-     this PC can reach), for 5 minutes at most. A code works once, and only for the key this app just made,
-     so a code read off a screen links nothing. Pasting a code by hand is offered only after a minute in
-     which nothing reached the loopback address.
-   - **The way back.** The app sends the browser on this PC to the site once more, with a value that it made
-     for this one attempt and that is shown to nobody. The link counts as seen only when the browser that
-     brought that value is signed in to the account that approved. If it is not signed in, the person signs
-     in first. If it is signed in to another account, the attempt ends, and both accounts get a line about
-     it under "what happened".
-   - **A plain yes or no.** The app asks:
-     `This PC will send your characters to the account <name> at <site name>. Start?`
-     After a yes it confirms the link with the site. The site takes that only once the link is seen; until
-     then the app tries again every 2 s, for up to 2 minutes. An answer that is lost on the way, or that says
-     that the site cannot take anything now, is asked for again within the same 2 minutes, and the site
-     answers a repeated yes as it did the first one. After a no, after 10 minutes without an answer,
-     or when the link is not seen after those 2 minutes, the app undoes the link: the key is deleted on both
-     sides. In the last case it says that the browser did not come back signed in to the account that
-     approved. Nothing but the requests of linking is sent before that yes.
-   - An approval given in a browser somewhere else links nothing, whatever the person at the PC is told to
-     paste or to answer. So a PC cannot be linked from a browser on another device.
-   - `ccomem unlink` ends the link: the site forgets the key, and all sending to the site stops. What was
-     sent stays in the account until the person deletes it there (My data, then Options); the app says so.
-     A PC that is unlinked on the site, alone or because the person deleted everything there, is not told. It
+   Unlinking deletes it.
+3. **Linking.** "Link this PC" on the page Status, or `ccomem link`, does what `PROTOCOL.md` 3 says. What the
+   app adds to that, or decides where it is left open:
+   - A PC that is linked must be unlinked first. Only a link that the site itself has ended is cleared away by
+     the app when a new one is made: its key, `link.json` and the copies of what was sent. In the window that
+     also counts for a link that cannot send any more, because its key is gone from Windows' key store or
+     because the site does not take its numbers.
+   - A site has a name: an address in square brackets is refused. The PC is called "My PC" there until the
+     person types another name in the window, and never by the computer's name.
+   - The app shows the check code and the address that uploads will go to. It shows the address of the page
+     only where the browser could not be opened. A code can be typed by hand only after a minute in which
+     nothing came back from the browser. It works once, and only for the key that this app just made, so a
+     code read off a screen links nothing.
+   - The last question is `This PC will send your characters to the account <name> at <site name>. Start?` It
+     waits for 10 minutes, and no answer is a no. In a closed window nobody sees it, so a message beside the
+     clock says that it is there.
+   - The app passes the yes on to the site, every 2 s for up to 2 minutes while the site has not seen the
+     browser come back. An answer that is lost on the way, or that says that the site cannot take anything
+     now, is asked for again within the same 2 minutes, and the site answers a repeated yes as it did the
+     first one. Nothing but the requests of linking is sent before the yes.
+   - Until the yes the person can give the link up: "Cancel" in the window, or Ctrl+C in a console, which ends
+     the command at once. Nothing of it is kept. The new key is deleted also where the site cannot be told;
+     the app then says that the site may still list this PC. The name of that key stands in `new-key.json`
+     until the link is made, so the next start of the app, or the next `ccomem link`, finishes what Ctrl+C or
+     a power cut broke off.
+   - Each new link asks about every character again.
+   - Unlinking ("Unlink this PC" under Settings, or `ccomem unlink`) works also when the site cannot be
+     reached. What was sent stays in the account until the person deletes it there, and the app says so. The
+     person's own Home Assistant goes on getting its messages (point 9).
+   - A PC that is unlinked on the site, alone or because the person deleted everything there, is not told. It
      learns it from the answer to its next upload, which the site refuses without storing anything of it. The
-     app then sends nothing more there. It keeps the key and the copies of what was sent until `ccomem unlink`
-     or `ccomem link`, for no answer deletes a key (point 6).
-     Unlinking does not switch off sending to the person's own Home Assistant: where they set that up, the
-     app goes on sending there whenever it runs (point 9), until they switch it off with `ccomem ha off`.
-4. **Characters.** For each character the reader knows, the person says once: send, or never. Only "send"
-   ones are ever in a batch. A character the site told the app to skip is never sent again until the person
-   says so here. (If they deleted it on the site, the site takes it again only after "Take again" there.) The
-   reader looks at the game only while a program is connected, so its first answer may hold
-   nobody. `ccomem characters`, and `ccomem link` at its end, then ask again every half second for at most 8
-   seconds. If still no character is there, they say why, as far as the reader knows it. `ccomem status` waits
-   in the same way until the reader has looked at every game client that it sees. `preview` and the overview
-   do not wait.
-5. **Sending.** `ccomem run` (or `ccomemw`, at sign-in) asks the reader for the book, and at most once a
-   minute sends the sections that changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6).
-   `ccomem preview` prints the exact bytes the next batch would be, and sends nothing: one function builds a
-   batch's bytes for `preview` and for sending. The last ten sent bodies are kept in
-   `%LOCALAPPDATA%\CCOmem\sent\`; `ccomem sent` lists them, and `ccomem unlink` removes them.
+     app then sends nothing more there. It keeps the key and the copies of what was sent until this PC is
+     unlinked or linked again, for no answer deletes a key (point 6).
+
+   An approval given in a browser somewhere else links nothing, whatever the person at the PC is told to paste
+   or to answer. So a PC cannot be linked from a browser on another device.
+4. **Characters.** For each character that the reader knows, the person says once whether it is sent: "Send
+   it" or "Do not send it" on the page Characters, or `ccomem characters`. Only those with a yes are ever in a
+   batch.
+   - "Send new characters without asking me" on that page is a yes that is given beforehand. It belongs to the
+     link and is off in each new one. It counts only for a character that this link never met. Whoever is
+     known at the moment of the tick is met already: so nobody who waits for an answer, was refused, or was
+     kept away by a site, also on an earlier link, is sent because of it. A link remembers 1,000 characters
+     that it met; with more than that, each new one waits for its own answer.
+   - A character that the site told the app to skip is never sent again until the person says so here. (If
+     they deleted it on the site, the site takes it again only after "Take again" there.)
+   - The reader looks at the game only while a program is connected, so its first answer may hold nobody.
+     `ccomem characters`, and `ccomem link` at its end, then ask again every half second for at most 8
+     seconds. If still no character is there, they say why, as far as the reader knows it. `ccomem status`
+     waits in the same way until the reader has looked at every game client that it sees. `preview` and the
+     overview do not wait.
+5. **Sending.** The app asks the reader every 10 s, and at most once a minute it sends the sections that
+   changed since the last batch the site accepted (`PROTOCOL.md` 4 to 6). `ccomem preview` prints the exact
+   bytes the next batch would be, and sends nothing: one function builds a batch's bytes for `preview` and for
+   sending. "See first what would be sent" on the page Characters shows them for one character, with line
+   breaks and blanks added. The last ten sent bodies are kept in `%LOCALAPPDATA%\CCOmem\sent\`: "See it" on
+   the page Status shows the newest one, `ccomem sent` lists them all, and unlinking removes them.
 6. **The narrowing rule.** An answer of the site can make the app send less (skip a character, wait longer,
    stop). It can have the app skip only characters of the batch that it answers; every other id in it is
    ignored, for the reader deletes what it keeps of a skipped character. Nothing in an answer makes it send
    more, changes its numbers, or deletes its key. Of an answer's text only the account's name and the site's
    name are ever shown, and only cleaned: printable characters, at most 64 of them.
-7. **Files.** `%LOCALAPPDATA%\CCOmem\`: `settings.json` (the site's address, the person's choices),
-   `link.json` (`PROTOCOL.md` 9), `last.json` (what came of the last batch, and hashes of what the site
-   has), `skipped.json` (the ids that a site said to skip on a link that is gone; each leaves the file by the
-   person's yes), `ha.bin` (section 7), `ha-last.json` (the time and the result of the last message to Home
-   Assistant), `sent\`, `app.log` (event words and numbers; at most 1 MiB, then the older half is dropped).
-   For a short time also `new-key.json` (the name of the key while a link is being made), `run.lock`,
-   `link.lock` and `run.stop` (so that one app runs, and can be asked to end). The person's yes or no about
-   other players is kept once, with the answer to the notice, in `settings.json`. Where `link.json` has a
-   field for it, it is written from there and never read. Version 0.1 sends nothing of other players,
-   whatever it says.
-8. **One running app per Windows user.** `ccomem run` reads and sends in the console until it is closed.
-   `ccomem start` does the same in the background: it makes sure the reader runs (section 2) and starts
-   `ccomemw.exe run` from its own folder. A second `run` for the same Windows user says that one is running
-   already and ends. `ccomem stop` asks this user's running app to end and waits for it; the reader then
-   ends by itself ("Start when I ask", and the prompt way) or stays ready and reads nothing ("Start with
-   Windows"). `ccomem link` and `ccomem unlink` end a running app first and say so. After a link the app is
-   started in the background when it ran there before, or when none ran and the person chose "Start with
-   Windows". Else `ccomem link` says how to start it.
-9. **Home Assistant needs no link.** With Home Assistant set up (section 7) and no link, `run` reads the book
-   and sends to Home Assistant only. With neither, `run` says what to do first and ends. So when `ccomem ha
-   setup` has connected it and no app runs, the app is started in the background if the person chose "Start
-   with Windows". Else the command says how to start it.
-10. **Without a window.** `ccomemw.exe` takes the one word `run`. It shows no window, also not the notice:
-    before this Windows user has agreed to the notice it ends at once. What it would say goes to `app.log`
-    as event words and numbers.
+7. **Files.** In `%LOCALAPPDATA%\CCOmem\`:
+   - `settings.json`: the site's address, this PC's name for it, the answer to the notice with the choice
+     about other players, whether CCOmem starts with Windows, Home Assistant's address, whether the person
+     wants to be told of new characters, and that the words about the first X were shown;
+   - `link.json`: what `PROTOCOL.md` 9 names, and the site's name, the time of the link, the tick of point 4
+     and the characters that the link met. Its field for the choice about other players is written from
+     `settings.json` and never read;
+   - `last.json`: what came of the last batch, hashes of what the site has and of what it refused, when each
+     character was sent last, and the site's standing instructions;
+   - `skipped.json`: the ids that a site said to skip on a link that is gone; each leaves the file by the
+     person's yes;
+   - `ha.bin` (section 7) and `ha-last.json` (when a message last went to Home Assistant, and what came of
+     it);
+   - `sent\` (point 5), and `app.log`: event words and numbers, never a name or an id; at most 1 MiB, then the
+     older half is dropped;
+   - for a short time `new-key.json` (point 3), `link.lock`, `run.lock` and `run.stop` (point 8).
+8. **One running app per Windows user.** The running app holds `run.lock` from its start to its end. It is
+   either `ccomemw` (section 4.3), or `ccomem run` in a console, which reads and sends there until it is
+   closed. `ccomem start` makes sure that the reader runs (section 2) and starts `ccomemw.exe run` from its
+   own folder. "Quit CCOmem" and `ccomem stop` end the app. The reader then ends by itself ("Start when I
+   ask", and the prompt way) or stays ready ("Start with Windows"); while another program holds a connection,
+   it goes on reading for that one. `ccomem link` and `ccomem unlink` end a running app first and say so. One
+   that ran in the background is started again after them, whatever came of them. After a link, and after
+   `ccomem ha setup`, it is also started where none ran and the person chose "Start with Windows". Else the
+   command says how to start it. In the window linking and unlinking go on beside the loop that reads and
+   sends.
+9. **Home Assistant needs no link.** With Home Assistant set up (section 7) and no link, the app reads the
+   book and sends to Home Assistant only. With neither, `ccomem run` and `ccomem start` say what to do first
+   and end; `ccomemw` stays and asks no reader.
 
 ### 4.1 Commands
 
@@ -323,7 +334,8 @@ built on.
     ccomem ha setup        connect your Home Assistant           ccomem ha test | ha off
     ccomem start | stop    read and send in the background | ask the running app to end (section 4, point 8)
     ccomem install | uninstall | raw on | raw off      only start the installed setup program, or say where
-                                                       to get it (section 9)
+                                                       to get it (section 9). raw: let other programs on this
+                                                       PC read the game, or end that
     ccomem help | version  the list of commands | the version of the program
 
 `ccomem install` and `ccomem uninstall` start setup and end at once, for setup replaces or removes the
@@ -333,35 +345,107 @@ for setup and end with its number. Setup says in its own window how the switch e
 Setup adds the install folder to the machine's search path (section 9), so a console window that is opened
 from the Start menu after the install finds `ccomem` by its name. (A console inside a program that ran before
 the install, such as an editor, finds it only after that program was started again.) When Windows opened a
-console window for `ccomem` alone, as it does for setup's "Link this PC now", the window stays open at the end
-until the person presses Enter, for ten minutes at most: so its last words can be read. It does not wait when
-setup goes on with a window of its own, when the app was ended by another command, or after Ctrl+C.
+console window for `ccomem` alone, as it does after a double click on its file, the window stays open at the
+end until the person presses Enter, for ten minutes at most: so its last words can be read. It does not wait
+when setup goes on with a window of its own, when the app was ended by another command, or after Ctrl+C.
 
 ### 4.2 The window and its icon
 
-The window has a list of pages on the left and one page on the right. Its parts are Windows' own controls,
-with the letters, colours, contrast themes, scaling and text size that the person set in Windows. What a page
-shows is plain data; where everything stands is worked out by functions that call nothing.
+The window has five pages, in a list on the left: Status, Characters, Home Assistant, Log and Settings.
+Linking stands in the place of Status until the person is done with it. "Status (1)" in the list says that the
+last question waits there, "Characters (2)" that two characters wait for an answer.
 
-- **Nothing moves under the hand.** A page that is drawn again changes only what differs. The keyboard, the
+Its parts are Windows' own controls, with the letters, colours, contrast themes, scaling and text size that
+the person set in Windows. What a page shows is plain data, made of a copy of the facts that holds no key
+(`crates/app/src/shown.rs`); where everything stands is worked out by functions that call nothing. The page on
+the screen is made anew after each click, when another thread has something new, and once a second.
+
+- **Nothing moves under the hand.** A page that is made anew changes only what differs. The keyboard, the
   caret, what was typed and the place that was scrolled to stay. A new row comes below the others, and in the
-  log, where the newest stands first, the lines that a person reads stay where they are.
-- **A yes is never an accident.** A button that says yes to a question, such as "Send it", takes no click and
-  no key in the first second in which its question is on the screen and the window is in front. Enter never
-  presses it unless the person went to it, and nothing says yes after a time.
-- **Each click belongs to what was seen.** It carries the mark of the page that was on the screen, so that
-  the program can leave out a click that was meant for something that is gone.
-- **The X hides the window** and ends nothing. Escape does nothing in it. In a question and in the notice,
-  the X and Escape mean the answer that changes nothing.
+  log, where the newest stands first, the lines that a person reads stay where they are. What came of a click
+  stands on its page until the next click, or until the person leaves the page.
+- **A yes is never an accident.** "Send it" and the "Yes" of the last question take no click and no key in the
+  first second in which they are on the screen and the window is in front, and again after they moved or their
+  question changed. Enter presses them only when the person went to them, and nothing says yes after a time.
+  In the list of characters a tick allows nobody in the first second after a question came or went above it;
+  taking a tick away always counts.
+- **Each click belongs to what was seen.** It carries the number of its button, the character that the button
+  is about, and the mark of the page: on Status, Characters and Settings the id of the link's key, at the last
+  question the number of the attempt to link. When the page does not have that button or that mark any more,
+  the click does nothing. Only "Cancel" and "Quit CCOmem" always count.
+- **The X hides the window** and ends nothing. The first time a small window says so and offers "Quit CCOmem".
+  Escape does nothing in the window. In a question and in the notice, the X and Escape mean the answer that
+  changes nothing.
 - **A key that is typed shows as dots.** It is in no event and no message of an error, and its field is
-  emptied when the person leaves the page or closes the window.
+  emptied when the person leaves the page or closes the window. One that is pasted into the field for the
+  address is moved into its own at once.
 - **The icon** tells how it stands by its shape and by its words, not only by its colour. Where Windows does
   not take it, the program goes on without it and tries again for some minutes, and it comes back when there
-  is a new taskbar. The names of characters are never in it, in its menu or in a message beside the clock.
-- **One way to end.** The program can end the window from any thread, also while a question, the notice or
-  the menu stands open. None of them counts as a yes then. Windows is never held up when the person signs
-  out.
-- **A second start** finds the window by the name of its class, on the same desktop, and asks it to open.
+  is a new taskbar.
+- **Two messages beside the clock.** One says that the last question waits, when the window is closed; when it
+  is open, its button in the taskbar blinks. The other says that a new character was found, once for each,
+  unless the person switched that off. A click on a message opens the window and answers nothing. The names of
+  characters are never in a message, in the icon or in its menu.
+
+### 4.3 The program that stays
+
+`ccomemw` is the one app of its Windows account from its start to its end, also before the notice is agreed,
+and with nobody to send to. With the word `run` it comes up with its icon alone: the entry for the sign-in,
+`ccomem start`, and "Close" in setup's last window start it like that. With `show`, or without a word, its
+window opens too: the entry in the Start menu and "Open CCOmem" in setup do that.
+
+A second one leaves the work to the first. With `show` it finds the window of the first by the name of its
+class, on the same desktop, asks it to come to the front, and ends; with `run` it ends at once. Beside a
+`ccomem run` in a console it says that CCOmem runs there. With administrator rights that Windows gave it after
+a question, it says one sentence and ends before it opens a file: what it wrote would not be the person's own.
+Where there is no desktop, it does its work without a window.
+
+| Thread | What it does |
+|---|---|
+| the window, on the program's first thread | draws, hears clicks, and hands on what they ask for. It never waits for a file, another program or a network |
+| `loop` | reads and sends, while the notice is agreed and there is somebody to send to; else it sleeps and asks nobody. After trouble with a file it begins again after 15 s, with a key that cannot be used after 5 minutes, and sooner when a file of the app changed. Messages to Home Assistant go out beside it, so an address that does not answer holds nothing up |
+| `shown` | puts together what the window shows, and looks at the app's own files every 2 s: so what was done in a console is noticed. It wakes the window only when something that is shown is different |
+| `end` | looks for the wish to end, and sees to it |
+| the jobs | section 4.4 |
+
+**The end.** A command that wants the app to end writes `run.stop`, and the thread `end` looks for that file
+four times a second. "Quit CCOmem" goes the same way from there on. The window closes with whatever stands
+open in front of it, and nothing of that counts as a yes; a link that is being made is given up; the loop
+ends. What has not ended after 8 s is cut off: the program ends itself, and `app.log` says `run cut-short`. So
+`ccomem stop`, which waits for 10 s, succeeds also while the notice or a question stands open, or while a site
+does not answer. Windows is never held up when the person signs out.
+
+**The log** has one line for each change, with counts and without names: that the loop works or why it does
+not (`loop`), what the reader sees of the game (`game`), how many characters wait for an answer (`waiting`),
+how many are sent because of the tick (`new sent`). When something in the program fails, `run failed` names
+the line of the source.
+
+### 4.4 The jobs
+
+The window hands over as a job what may take time, and shows the result when it comes. The threads for that
+make their own ways to the reader and to the web, and before the notice is agreed there is no such way.
+
+- **One thread makes a link.** A "Yes" and a "Cancel" count at the moment of the click, and the first of them
+  stands. A new link waits until the site of the old one was told of its end.
+- **One thread writes answers,** and every wish to stop, into the files, in their order. It asks no reader and
+  no site, so "Unlink this PC", "Do not send it" and "Turn off" wait for nobody. The last answer about a
+  character counts, and an answer that was given to another link changes nothing.
+- **One thread tells a site that a link is off.** In the window the link is gone from this PC first, so
+  nothing more is sent; then the site is told, and then the key is deleted, whatever the site said. (The
+  command `ccomem unlink` tells the site first.) What the end of the program cuts short, the next start
+  finishes.
+- **One worker does the rest,** one job at a time, and only after the answers that were given before it are
+  written.
+
+**What the app opens and starts.** In the browser it opens only pages of the site in use, and in Windows the
+page for the time. The programs that it starts are a closed list, each by its full path and with fixed words
+(`crates/win-user/src/programs.rs`): the reader with the Windows prompt, `ccomemw.exe run`, and setup with
+ordinary rights. "Repair CCOmem" and "Remove CCOmem from this PC" open setup's window and end the app, whose
+file setup replaces or removes. After a "Cancel" in setup the app does not come back by itself. "Let other
+programs read it" opens setup's question and waits for the answer, or for the end of the app.
+
+**What was typed** (an address, a key, a code) prints as `<secret>`, and no job and no result prints a name,
+an id, an account or an address. What a report holds stands in `SECURITY.md`.
 
 ## 5. The built-in site
 
