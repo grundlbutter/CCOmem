@@ -477,6 +477,7 @@ fn the_stop_flag_ends_accept() {
     let (mut server, name) = server();
     let stop = StopFlag::new().unwrap();
     assert!(!stop.is_set().unwrap());
+    let started = Instant::now();
     let setter = {
         let stop = stop.clone();
         thread::spawn(move || {
@@ -484,7 +485,6 @@ fn the_stop_flag_ends_accept() {
             stop.set().unwrap();
         })
     };
-    let started = Instant::now();
     assert!(server.accept(&stop).unwrap().is_none());
     let took = started.elapsed();
     assert!(took >= SHORT && took < Duration::from_secs(1), "{took:?}");
@@ -525,6 +525,7 @@ fn the_stop_flag_ends_a_read() {
     let stop = StopFlag::new().unwrap();
     let _client = Client::open(&name);
     let mut connection = server.accept(&stop).unwrap().unwrap();
+    let started = Instant::now();
     let setter = {
         let stop = stop.clone();
         thread::spawn(move || {
@@ -532,7 +533,6 @@ fn the_stop_flag_ends_a_read() {
             stop.set().unwrap();
         })
     };
-    let started = Instant::now();
     assert_eq!(
         connection.read_request(SOON).unwrap_err(),
         PipeError::Stopped
@@ -549,6 +549,7 @@ fn the_stop_flag_ends_a_write() {
     let stop = StopFlag::new().unwrap();
     let _client = Client::open(&name);
     let mut connection = server.accept(&stop).unwrap().unwrap();
+    let started = Instant::now();
     let setter = {
         let stop = stop.clone();
         thread::spawn(move || {
@@ -556,7 +557,6 @@ fn the_stop_flag_ends_a_write() {
             stop.set().unwrap();
         })
     };
-    let started = Instant::now();
     assert_eq!(
         connection
             .write_answer(Kind::Bytes, &vec![7; 1 << 20], SOON)

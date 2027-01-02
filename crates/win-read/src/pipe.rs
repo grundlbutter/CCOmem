@@ -222,14 +222,19 @@ impl StopFlag {
     }
 
     /// Waits until the flag is set, or until this much time has passed. Says whether the
-    /// flag is set. A time longer than Windows counts, about 49 days, is cut to that.
+    /// flag is set.
     pub fn wait(&self, time: Duration) -> Result<bool> {
-        let millis = Until::after(time).millis().min(INFINITE - 1);
-        // SAFETY: the event is open for as long as this value lives. The time is a number.
-        match unsafe { WaitForSingleObject(self.0.raw(), millis) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(last_error("WaitForSingleObject")),
+        let until = Until::after(time);
+        loop {
+            // SAFETY: the event is open for as long as this value lives. The time is a number.
+            match unsafe { WaitForSingleObject(self.0.raw(), until.millis()) } {
+                WAIT_OBJECT_0 => return Ok(true),
+                WAIT_TIMEOUT if until.passed() => return Ok(false),
+                // Windows' clock for waits is up to 16 ms coarse, so a wait can end a little too
+                // early. And a limit longer than it counts in one wait is waited for in parts.
+                WAIT_TIMEOUT => {}
+                _ => return Err(last_error("WaitForSingleObject")),
+            }
         }
     }
 }
@@ -290,7 +295,7 @@ fn wait(stop: &StopFlag, event: &Event, until: Until) -> Result<Woke> {
             WAIT_OBJECT_0 => return Ok(Woke::Stop),
             SECOND_IS_SET => return Ok(Woke::Done),
             WAIT_TIMEOUT if until.passed() => return Ok(Woke::TimeUp),
-            // A limit longer than Windows counts in one wait is waited for in parts.
+            // As in [`StopFlag::wait`]: it ended too early, or this was one part of it.
             WAIT_TIMEOUT => {}
             _ => return Err(last_error("WaitForMultipleObjects")),
         }
