@@ -522,6 +522,12 @@ impl App {
         true
     }
 
+    /// Whether a guarded button of the page still takes nothing.
+    pub(crate) fn guards(&self) -> bool {
+        let view = self.inner.view.borrow();
+        view.as_ref().is_some_and(|view| view.sheet.guarding())
+    }
+
     /// Does all that is to be done, and shows what came of it. `false` says that the window is
     /// to end.
     pub(crate) fn work(&self, pages: &mut dyn Pages) -> bool {

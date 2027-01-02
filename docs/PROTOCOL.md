@@ -260,7 +260,9 @@ The program leaves its own characters out; the service leaves out every characte
 
 ## 9. What the program keeps about a link
 
-`link.json` in the person's own folder: the site, the upload door, the key's name in the key store, the key id,
-the account's name as answered, the last number, the last `resend` token, the skip list, the characters the
-person allowed or refused, and their yes or no to sightings. No secret is in it. Beside it the program keeps the
-last ten bodies it sent, so the person can see exactly what left the PC; unlinking removes them.
+`link.json` in the person's own folder: the site and what it calls itself, the upload door, the key's name in
+the key store, the key id, the account's name as answered, when this PC was linked, the last number, the last
+`resend` token, the skip list, the characters the person allowed or refused, the characters that were met with
+this link, whether new ones may be sent without a question, and their yes or no to sightings. No secret is in
+it. Beside it the program keeps the last ten bodies it sent, so the person can see exactly what left the PC;
+unlinking removes them.

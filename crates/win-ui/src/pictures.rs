@@ -104,8 +104,14 @@ pub fn of_page(
             // SAFETY: the call takes a window of this thread and numbers.
             unsafe { SetWindowPos(app.window(), null_mut(), 0, 0, w, h, how) };
         }
-        settle(|message| app.take(message));
-        app.work(pages.as_mut());
+        // A guarded button is grey for its first second, and then Windows takes a moment to draw
+        // it anew. The picture shows it as it stays.
+        let mut guarded = true;
+        while guarded {
+            guarded = app.guards();
+            settle(|message| app.take(message));
+            app.work(pages.as_mut());
+        }
         Ok(draw(app.window()))
     })
 }

@@ -193,9 +193,10 @@ How a program asks the reader: [docs/LOCAL-API.md](docs/LOCAL-API.md).
 
 Version 0.1, which had no window, was installed on one PC that somebody uses. There it reads the real game and
 sends to a real site. This is version 0.2. Its tests run against stand-ins for the game, for a site and for
-Home Assistant. A machine of GitHub's that is thrown away afterwards installs it for real at every change:
-the reader as a Windows service that reads a stand-in for the game, the access for other programs, a repair
-and the removal. What nobody has tried yet with version 0.2:
+Home Assistant. A machine of GitHub's that is thrown away afterwards installs it for real at every change: the
+reader as a Windows service that reads a stand-in for the game, the access for other programs, the pages of
+the window, a repair and the removal. On such a machine it also went over version 0.1, which ran and was
+linked: the link and what the person had chosen stayed. What nobody has tried yet with version 0.2:
 
 - installing it over version 0.1 on a PC that somebody uses;
 - its window, its icon and its messages beside the clock, with the real game, a real site and a real Home
