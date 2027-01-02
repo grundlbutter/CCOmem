@@ -21,16 +21,16 @@ use std::fmt;
 use std::time::Duration;
 
 /// How long the hand-over from the browser is waited for.
-const HAND_OVER: Duration = Duration::from_secs(5 * 60);
+pub(crate) const HAND_OVER: Duration = Duration::from_secs(5 * 60);
 
 /// How long nothing must reach the listener before a code may be pasted.
 const QUIET: Duration = Duration::from_secs(60);
 
 /// How long one look for the hand-over or for a typed line takes.
-const LOOK: Duration = Duration::from_millis(200);
+pub(crate) const LOOK: Duration = Duration::from_millis(200);
 
 /// How long the person has to answer the question.
-const ANSWER: Duration = Duration::from_secs(10 * 60);
+pub(crate) const ANSWER: Duration = Duration::from_secs(10 * 60);
 
 /// How long the site is asked whether the browser came back.
 const SEEN: Duration = Duration::from_secs(2 * 60);
@@ -47,6 +47,8 @@ const LATER: Duration = Duration::from_secs(60);
 pub enum NotLinked {
     /// This PC has a link.
     Already,
+    /// The person did not agree to the notice for this site. Nobody was asked for anything.
+    NotAgreed,
     /// A file of the program could not be used.
     State(StateError),
     /// The site did not answer.
@@ -122,6 +124,7 @@ impl fmt::Display for NotLinked {
                 f.write_str("the site gave an answer that this program does not understand.")
             }
             NotLinked::NoBrowser => f.write_str("the browser could not be opened."),
+            NotLinked::NotAgreed => f.write_str("you did not agree to the notice."),
             NotLinked::No => f.write_str("you said no."),
             NotLinked::Cancelled => f.write_str("you cancelled it."),
             NotLinked::NoAnswer => f.write_str("there was no answer to the question."),
@@ -377,6 +380,11 @@ pub(crate) fn cut(home: &Home, key_id: Option<&str>) -> Result<Option<Cut>, Stat
 }
 
 impl Cut {
+    /// The site that the link was made with.
+    pub(crate) fn site(&self) -> &Site {
+        &self.link.site
+    }
+
     /// Tells the site, and deletes the key and the bodies that were sent.
     pub(crate) fn finish(self, outside: &Outside, home: &Home) -> Unlinked {
         let Cut { link, ways, left } = self;

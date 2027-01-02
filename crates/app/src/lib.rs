@@ -30,6 +30,7 @@ pub mod program;
 pub mod programs;
 pub mod proto;
 pub mod reader;
+pub mod report;
 pub mod run;
 pub mod send;
 pub mod show;

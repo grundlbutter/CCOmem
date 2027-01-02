@@ -23,7 +23,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const SETTINGS: &str = "settings.json";
+pub(crate) const SETTINGS: &str = "settings.json";
 const LINK: &str = "link.json";
 
 /// The folder of the bodies that were sent.
