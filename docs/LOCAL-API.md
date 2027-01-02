@@ -1,21 +1,30 @@
 # CCOmem: the local API, version 1
 
-How a program on the same PC asks the reader (`ccomem-reader.exe`) for data. The app (`ccomem.exe`) uses
-exactly this and nothing more. There is no port and no token: the channel is a Windows named pipe, and Windows
-tells the reader who is calling.
+How a program on the same PC asks the reader (`ccomem-reader.exe`) for data. CCOmem's own app uses the data
+pipe, exactly as it stands here, and nothing more. There is no port and no token: the channel is a Windows
+named pipe, and Windows tells the reader who is calling.
 
 ## 1. The two pipes
 
 | Pipe | Exists | Gives |
 |---|---|---|
 | `\\.\pipe\ccomem-data` | while the reader runs | decoded data of the caller's own game clients |
-| `\\.\pipe\ccomem-raw` | only after an administrator ran `ccomem raw on` | reads of the caller's own game clients' memory |
+| `\\.\pipe\ccomem-raw` | while the reader runs, and only if the person lets other programs read the game (section 4) | reads of the caller's own game clients' memory |
 
-Both refuse callers from other machines. Each has 32 connections, shared by all Windows accounts of the PC.
-A caller that finds them all taken gets the answer `busy` and is hung up.
+Both can be opened by the programs of everybody who is signed in at this PC, at its screen or over a remote
+desktop. Callers from other machines are refused, and so are programs that Windows trusts less than usual (an
+integrity level below medium). Each pipe has 32 connections, shared by all Windows accounts of the PC. A
+caller that finds them all taken gets the answer `busy` and is hung up.
 
-While a connection to either pipe is open, and for up to 60 seconds after the last one is closed, the reader
-keeps the caller's game clients open and reads them. The app of CCOmem is such a caller as well.
+**Every caller counts as a program that asks**, on either pipe and whether it belongs to CCOmem or not. While
+its connection is open, and for up to 60 seconds after its last one is closed, the reader keeps the caller's
+game clients open and reads them. So for such a program the game is read also when CCOmem's own app was ended,
+or when nobody agreed to its notice. Close your connection when you need nothing more.
+
+**If neither pipe is there**, no reader runs. Everybody who is signed in may start its service,
+`CCOmemReader`. One that does not start with Windows ends by itself 30 seconds after the last connection was
+closed, or 60 seconds after its start when none came. A reader that was installed without a service is started
+by CCOmem's app, with an administrator's permission each time, and ends in the same way.
 
 **Opening one (client).** Open with exactly the rights to read data, write data, read attributes and read the
 descriptor, plus "synchronize" (0x00100000 | 0x00020000 | 0x0001 | 0x0002 | 0x0080); a request for "generic
@@ -35,8 +44,8 @@ service. A reader in its test way belongs to the plain account; there, tests com
 checks keep nobody from the data: any program of the same Windows account can ask the reader itself.
 
 **Who is served (reader).** For each connection the reader asks Windows for the caller's process, session and
-user. A caller sees game clients that run in the same session as the same user, and that user's book. Nothing
-a caller sends can change that.
+user. A caller gets the game clients that run as the same user in the same session, and that user's book. It
+gets nothing of anybody else, also when it has administrator rights, and nothing it sends can change that.
 
 ## 2. Framing
 
@@ -59,11 +68,11 @@ An error is always `J` with `{"ok": false, "err": "<word>", "msg": "<plain words
 ## 3. The data pipe
 
     info
-      -> {"ok": true, "api": 1, "program": "0.1.0", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>,
+      -> {"ok": true, "api": 1, "program": "<version>", "builds": {"serial": <n>}, "raw": <bool>, "rev": <n>,
           "game_clients": {"seen": <n>, "read": <n>, "no_character": <n>, "unknown_build": <n>,
                            "unreadable": <n>, "stopped": <n>, "refused": <n>, "elevated": <n>,
                            "listening": <n>, "own_message": [<pid>, ...]}}
-         raw: whether raw access is switched on.
+         raw: whether this reader serves the raw pipe (section 4).
          rev rises whenever the caller's book or list of game clients changed. Ask for `book` again only then.
          game_clients: counts of the caller's own game clients, explained below.
 
@@ -104,6 +113,23 @@ The members of `game_clients`:
 
 ## 4. The raw pipe
 
+This pipe is there only while the person lets other programs read the game. That is off until they allow it:
+in CCOmem, page Settings, "Let other programs read it", or with `ccomem raw on`. Either way setup asks them
+once more, and Windows asks for an administrator's permission. It counts for the whole PC. A caller gets its
+own game clients only (section 1), but of them everything in their memory, with received chat and other
+players. CCOmem's notice says nothing of what your program keeps or sends: tell the person yourself.
+
+**Whether it is allowed**, a program finds out in two ways:
+
+- `info` on the data pipe says `"raw": true` if the reader that runs now serves this pipe.
+- Without a reader: the number `RawApi` (a `REG_DWORD`) in `HKEY_LOCAL_MACHINE\SOFTWARE\CCOmem`. 1 means that
+  it is allowed. No such number, or any other, means that it is not. Every account of the PC can read it, and
+  only administrators can change it. A 32-bit program has to open the 64-bit registry (`KEY_WOW64_64KEY`).
+
+The reader looks at that number only when it starts. So after a change setup starts a service that runs anew,
+which ends every connection to both pipes: connect again. A reader without a service goes on as it began until
+it ends. If reading is not allowed, tell the person where they can allow it.
+
 Addresses are hexadecimal without a prefix; lengths and counts are decimal.
 
     procs
@@ -134,8 +160,9 @@ whatever process it names.
 ## 5. What this API does not do
 
 It does not write to the game, start or stop it, or send input. It does not serve another user's data. It has
-no operation that takes a file path, runs a program or changes a setting. Switching raw access on is not an
-operation: it is a step an administrator takes at the PC.
+no operation that takes a file path, runs a program or changes a setting. All that a request changes is which
+of the caller's own characters the reader leaves out (`skip`). No program can let itself read the game through
+it: that takes the person, and an administrator's permission.
 
 ## 6. A reader for tests
 
