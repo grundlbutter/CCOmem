@@ -2,8 +2,9 @@
 //! random bytes, the key of a PC, protected storage, the person's own folder
 //! for application data, the machine's program folder, requests over HTTPS,
 //! opening their browser, asking the reader over its pipe, asking about its
-//! service and starting it, starting this project's other programs, reading
-//! what is typed, and hearing Ctrl+C.
+//! service and starting it, asking whether other programs may read through it,
+//! starting this project's other programs, reading what is typed, and hearing
+//! Ctrl+C.
 //!
 //! Nothing here needs administrator rights. No window opens but the browser
 //! that [`open_browser`] is asked for, and Windows' own question that
@@ -22,6 +23,7 @@ mod hash;
 mod http;
 mod key;
 mod local_time;
+mod others;
 mod own_process;
 mod pipe;
 mod programs;
@@ -42,6 +44,7 @@ pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
 pub use local_time::{local_time, LocalTime};
+pub use others::others_may_read;
 pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use programs::{start_in_background, start_reader_with_prompt, start_setup, Line, SetupStep};

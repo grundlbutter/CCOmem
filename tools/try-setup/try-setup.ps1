@@ -728,10 +728,10 @@ Invoke-Part 'A person installs it through the windows' {
     Test-Background 'Open CCOmem starts one that opens its window, and no second one' @('show')
 
     $running = Start-Program $Installed @('raw', 'on') $person
-    $said = Push-Button $running 'Switch it on'
-    Test-That 'raw access is asked about first' ($said -match 'Switch raw access on\?') $said
+    $said = Push-Button $running 'Allow it'
+    Test-That 'raw access is asked about first' ($said -match 'Let other programs read the game through CCOmem\?') $said
     $said = Push-Button $running 'Close' 120
-    Test-That 'then it is on' ($said -match 'Raw access is on\.' -and (Test-Path $Switch)) $said
+    Test-That 'then it is on' ($said -match 'Other programs can now read the game through CCOmem\.' -and (Test-Path $Switch)) $said
     Test-Ended $running 0
 
     $running = Open-Setup 'uninstall'

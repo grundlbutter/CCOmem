@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::dialog::{show, show_through, Dialog, Ended, GO_ON};
+use crate::dialog::{show, show_in_front, show_through, Dialog, Ended, GO_ON};
 use crate::layout::CANCEL;
 use crate::{can_show_window, UiError};
 
@@ -51,6 +51,12 @@ pub struct MessageAnswer {
 /// An error means that no window was shown and nobody was asked.
 pub fn show_message(message: &Message<'_>) -> Result<MessageAnswer, UiError> {
     show_through(can_show_window(), show, &dialog(message)).map(answer)
+}
+
+/// The same in front of all other windows, and it stays there until it is closed: for a question
+/// that another program led to, which would else open behind the window the person looks at.
+pub fn show_message_in_front(message: &Message<'_>) -> Result<MessageAnswer, UiError> {
+    show_through(can_show_window(), show_in_front, &dialog(message)).map(answer)
 }
 
 /// The window as it will be shown.

@@ -78,6 +78,9 @@ pub trait Windows {
     ) -> Result<Option<Choices>, UiError>;
     /// Shows a message or a question.
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError>;
+    /// Shows a question in front of all other windows. Another program may have led to it, and
+    /// then it would else open behind the window that the person looks at.
+    fn question_in_front(&mut self, question: &Message<'_>) -> Result<MessageAnswer, UiError>;
     /// Shows that setup is at work, in a window that nobody can press away, and comes back at
     /// once. It asks nothing, so nobody is told when it cannot be shown: the work goes on.
     fn at_work(&mut self, text: &str);
@@ -621,7 +624,7 @@ pub fn raw(ports: &mut Ports<'_>, switch: Switch) -> Status {
         return Status::NoDesktop;
     }
     if switch == Switch::On {
-        let asked = ports.windows.message(&Message {
+        let asked = ports.windows.question_in_front(&Message {
             title: say::WINDOW_TITLE,
             main: say::RAW_QUESTION,
             text: say::RAW_WARNING,
@@ -639,11 +642,11 @@ pub fn raw(ports: &mut Ports<'_>, switch: Switch) -> Status {
 
     match ports.with_rights(Step::Raw(switch)) {
         Ok(ended) if ended == Status::Done => {
-            let now = match switch {
-                Switch::On => say::RAW_IS_ON,
-                Switch::Off => say::RAW_IS_OFF,
+            let (now, more) = match switch {
+                Switch::On => (say::RAW_IS_ON, say::RAW_CAN_GO_OFF),
+                Switch::Off => (say::RAW_IS_OFF, say::RAW_CAN_COME_BACK),
             };
-            ports.tell(now, "");
+            ports.tell(now, more);
             Status::Done
         }
         Ok(ended) => {

@@ -2,8 +2,9 @@
 //! choices and the plain message. The notice has its own window, in `notice_window.rs`.
 //!
 //! What Windows is asked for is made by [`config`], which calls nothing, so tests hold all of
-//! it without opening a window. As in the notice, links are switched off, no timer runs, and
-//! nothing of this program is called while the window is open.
+//! it without opening a window. As in the notice, links are switched off and no timer runs.
+//! Nothing of this program is called while the window is open, but for one that is to stand in
+//! front of all others: [`stay_in_front`] says so once.
 
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -11,7 +12,10 @@ use std::ptr::{null, null_mut};
 use windows_sys::core::{BOOL, HRESULT};
 use windows_sys::Win32::Foundation::{HWND, S_OK};
 use windows_sys::Win32::UI::Controls::{
-    TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+    TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDN_CREATED,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 use crate::layout::{wide, LONGEST_WORD, WIDTH};
@@ -171,14 +175,50 @@ pub(crate) fn show(dialog: &Dialog) -> Result<Ended, UiError> {
 /// Shows the window over `owner`, which takes no click and no key until it is closed. The
 /// owner is a window of this thread, or null for none.
 pub(crate) fn show_over(owner: HWND, dialog: &Dialog) -> Result<Ended, UiError> {
+    show_with(dialog, |config| config.hwndParent = owner)
+}
+
+/// Shows the window in front of all others, and it stays there. It does not take the keyboard
+/// from the window that has it.
+///
+/// Windows brings no window to the front for a program that somebody else's program started in
+/// the background: it opens behind the others, and only its button on the taskbar flashes.
+pub(crate) fn show_in_front(dialog: &Dialog) -> Result<Ended, UiError> {
+    show_with(dialog, |config| config.pfCallback = Some(stay_in_front))
+}
+
+/// What Windows calls for the window of [`show_in_front`]. It does its work once, before the
+/// window is seen.
+unsafe extern "system" fn stay_in_front(
+    window: HWND,
+    message: u32,
+    _: usize,
+    _: isize,
+    _: isize,
+) -> HRESULT {
+    if message == TDN_CREATED as u32 {
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: `window` is the dialog that Windows is calling for, which is there during
+        // this call. If Windows refuses, the window stands where it would have stood.
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, how) };
+    }
+    S_OK
+}
+
+/// Shows the window with this one change to what Windows is asked for.
+fn show_with(
+    dialog: &Dialog,
+    change: impl FnOnce(&mut TASKDIALOGCONFIG),
+) -> Result<Ended, UiError> {
     let wide = Wide::of(dialog);
     let buttons = rows(&dialog.buttons, &wide.buttons);
     let choices = rows(&dialog.choices, &wide.choices);
     let mut config = config(dialog, &wide, &buttons, &choices);
-    config.hwndParent = owner;
+    change(&mut config);
     // SAFETY: every pointer in `config` is null or points into `wide`, `buttons` or
     // `choices`, which live until this function returns. Every text ends with a zero, and
-    // each number of rows is the one `config` says. Windows is given nothing to call.
+    // each number of rows is the one `config` says. The changes made above are an owner, and
+    // a function that only moves the window it is called for.
     unsafe { run(&config) }
 }
 
@@ -274,11 +314,19 @@ unsafe extern "system" fn cancel_when_time_is_up(
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
+    use std::ptr::{null, null_mut};
+    use std::thread::sleep;
+    use std::time::Duration;
 
-    use windows_sys::Win32::UI::Controls::TASKDIALOGCONFIG;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Controls::{TASKDIALOGCONFIG, TDM_CLICK_BUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowLongPtrW, IsWindowVisible, SendMessageW, GWL_EXSTYLE, WS_EX_TOPMOST,
+    };
 
-    use super::{config, rows, run, show_through, Dialog, Ended, Wide, GO_ON};
-    use crate::layout::CANCEL;
+    use super::{config, rows, run, show, show_in_front, show_through, Dialog, Ended, Wide, GO_ON};
+    use crate::desk::{helper, on_a_desk};
+    use crate::layout::{wide, CANCEL};
     use crate::UiError;
 
     /// A window with every part.
@@ -403,6 +451,41 @@ mod tests {
             assert!({ config.pfCallback }.is_none());
             assert_eq!({ config.lpCallbackData }, 0);
         }
+    }
+
+    /// Shows a window on a desktop that nobody sees, and gives whether it stands in front of all
+    /// others. Then Cancel is pressed in it.
+    fn stands_in_front(show: fn(&Dialog) -> Result<Ended, UiError>) -> bool {
+        on_a_desk(move || {
+            let looks = helper(|| {
+                let title = wide("A title");
+                let mut window: HWND = null_mut();
+                while window.is_null() {
+                    sleep(Duration::from_millis(20));
+                    // SAFETY: the title ends with a zero and lives during the call.
+                    window = unsafe { FindWindowW(null(), title.as_ptr()) };
+                }
+                // It is put in front before it is seen.
+                // SAFETY: the calls take a window and numbers.
+                unsafe {
+                    while IsWindowVisible(window) == 0 {
+                        sleep(Duration::from_millis(20));
+                    }
+                    let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+                    SendMessageW(window, TDM_CLICK_BUTTON as u32, CANCEL as usize, 0);
+                    style & WS_EX_TOPMOST != 0
+                }
+            });
+            let ended = show(&full()).expect("the window could not be shown");
+            assert_eq!(ended.button, CANCEL);
+            looks.join().expect("the window was not found")
+        })
+    }
+
+    #[test]
+    fn one_window_stands_in_front_of_all() {
+        assert!(stands_in_front(show_in_front));
+        assert!(!stands_in_front(show));
     }
 
     #[test]

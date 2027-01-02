@@ -117,6 +117,10 @@ impl Windows for RealWindows {
         ui::show_message(message)
     }
 
+    fn question_in_front(&mut self, question: &Message<'_>) -> Result<MessageAnswer, UiError> {
+        ui::show_message_in_front(question)
+    }
+
     fn at_work(&mut self, text: &str) {
         self.0 = Some(Working::show(WINDOW_TITLE, text));
     }

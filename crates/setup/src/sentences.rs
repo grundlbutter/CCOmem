@@ -309,22 +309,33 @@ pub const FOLDERS_NOT_NAMED: &str =
 // ---- Raw access.
 
 /// The question of the window that asks before raw access is switched on.
-pub const RAW_QUESTION: &str = "Switch raw access on?";
+pub const RAW_QUESTION: &str = "Let other programs read the game through CCOmem?";
 
 /// What that window says raw access is.
 pub const RAW_WARNING: &str =
-    "With raw access on, any program that runs as you on this PC can ask the reader for the \
-     game client's memory, not only for your characters' lists. Leave it off unless a tool \
-     you trust needs it.";
+    "Every program that you run on this PC can then read what the game knows: your characters, \
+     the players around you and the chat you receive. They can only read, and change nothing in \
+     the game. CCOmem does not control what such a program keeps or sends. Allow it only if a \
+     tool you trust needs it.";
 
 /// The button that switches raw access on. Cancel is the default button of that window.
-pub const SWITCH_ON_BUTTON: &str = "Switch it on";
+pub const SWITCH_ON_BUTTON: &str = "Allow it";
 
 /// Said when raw access was switched on.
-pub const RAW_IS_ON: &str = "Raw access is on.";
+pub const RAW_IS_ON: &str = "Other programs can now read the game through CCOmem.";
+
+/// What stands below it.
+pub const RAW_CAN_GO_OFF: &str =
+    "That holds for the programs that you run on this PC. To take it back, open CCOmem and \
+     choose Settings.";
 
 /// Said when raw access was switched off.
-pub const RAW_IS_OFF: &str = "Raw access is off.";
+pub const RAW_IS_OFF: &str = "No other program can read the game through CCOmem now.";
+
+/// What stands below it.
+pub const RAW_CAN_COME_BACK: &str =
+    "A tool that needs this, such as an overlay, shows nothing of the game until you allow it \
+     again.";
 
 // ---- What Windows itself shows about CCOmem.
 
@@ -674,7 +685,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 67] = [
+    const OF_THE_WINDOWS: [(&str, &str); 69] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -904,16 +915,36 @@ mod tests {
             "Windows did not say where its program folders are, so the programs, the \
              service and the reader's own files were not removed.",
         ),
-        (RAW_QUESTION, "Switch raw access on?"),
+        (
+            RAW_QUESTION,
+            "Let other programs read the game through CCOmem?",
+        ),
         (
             RAW_WARNING,
-            "With raw access on, any program that runs as you on this PC can ask the reader \
-             for the game client's memory, not only for your characters' lists. Leave it off \
-             unless a tool you trust needs it.",
+            "Every program that you run on this PC can then read what the game knows: your \
+             characters, the players around you and the chat you receive. They can only read, \
+             and change nothing in the game. CCOmem does not control what such a program keeps \
+             or sends. Allow it only if a tool you trust needs it.",
         ),
-        (SWITCH_ON_BUTTON, "Switch it on"),
-        (RAW_IS_ON, "Raw access is on."),
-        (RAW_IS_OFF, "Raw access is off."),
+        (SWITCH_ON_BUTTON, "Allow it"),
+        (
+            RAW_IS_ON,
+            "Other programs can now read the game through CCOmem.",
+        ),
+        (
+            RAW_CAN_GO_OFF,
+            "That holds for the programs that you run on this PC. To take it back, open CCOmem \
+             and choose Settings.",
+        ),
+        (
+            RAW_IS_OFF,
+            "No other program can read the game through CCOmem now.",
+        ),
+        (
+            RAW_CAN_COME_BACK,
+            "A tool that needs this, such as an overlay, shows nothing of the game until you \
+             allow it again.",
+        ),
         (SERVICE_DISPLAY_NAME, "CCO Memory Service (reader)"),
         (
             SERVICE_DESCRIPTION,

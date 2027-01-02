@@ -166,7 +166,10 @@ impl Status {
                  the rest is installed.",
             ),
             Status::NotAllRemoved => (18, "Not everything could be removed."),
-            Status::RawNotSwitched => (19, "Raw access could not be switched."),
+            Status::RawNotSwitched => (
+                19,
+                "Whether other programs can read the game through CCOmem could not be changed.",
+            ),
             Status::NotStarted => (
                 20,
                 "Windows could not start the step with administrator rights.",
@@ -337,7 +340,10 @@ mod tests {
              rest is installed.",
         ),
         (18, "Not everything could be removed."),
-        (19, "Raw access could not be switched."),
+        (
+            19,
+            "Whether other programs can read the game through CCOmem could not be changed.",
+        ),
         (
             20,
             "Windows could not start the step with administrator rights.",

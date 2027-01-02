@@ -56,6 +56,8 @@ enum Call {
     /// With a service, and the way to start that was chosen at first.
     Choices(bool, Start),
     Message(Shown),
+    /// The same in front of all other windows.
+    InFront(Shown),
     AtWork(String),
     WorkIsDone,
     AskWindows(Vec<String>),
@@ -125,6 +127,18 @@ fn failure() -> WinError {
     }
 }
 
+fn shown(message: &Message<'_>) -> Shown {
+    assert_eq!(message.title, "CCOmem setup");
+    Shown {
+        main: message.main.to_string(),
+        text: message.text.to_string(),
+        yes: message.yes.to_string(),
+        no: message.no.map(str::to_string),
+        box_text: message.box_text.map(str::to_string),
+        default: message.default,
+    }
+}
+
 struct FakeWindows {
     calls: Calls,
     desktop: bool,
@@ -178,15 +192,14 @@ impl Windows for FakeWindows {
     }
 
     fn message(&mut self, message: &Message<'_>) -> Result<MessageAnswer, UiError> {
-        assert_eq!(message.title, "CCOmem setup");
-        self.calls.borrow_mut().push(Call::Message(Shown {
-            main: message.main.to_string(),
-            text: message.text.to_string(),
-            yes: message.yes.to_string(),
-            no: message.no.map(str::to_string),
-            box_text: message.box_text.map(str::to_string),
-            default: message.default,
-        }));
+        let call = Call::Message(shown(message));
+        self.calls.borrow_mut().push(call);
+        self.message
+    }
+
+    fn question_in_front(&mut self, question: &Message<'_>) -> Result<MessageAnswer, UiError> {
+        let call = Call::InFront(shown(question));
+        self.calls.borrow_mut().push(call);
         self.message
     }
 
@@ -1378,10 +1391,10 @@ fn a_removal_that_left_something() {
 // ---- Raw access.
 
 fn raw_question() -> Call {
-    Call::Message(Shown {
-        main: "Switch raw access on?".to_string(),
+    Call::InFront(Shown {
+        main: "Let other programs read the game through CCOmem?".to_string(),
         text: say::RAW_WARNING.to_string(),
-        yes: "Switch it on".to_string(),
+        yes: "Allow it".to_string(),
         no: Some("Cancel".to_string()),
         box_text: None,
         default: DefaultButton::No,
@@ -1397,7 +1410,7 @@ fn raw_on_asks_first() {
         [
             raw_question(),
             ask("elevated raw on"),
-            told("Raw access is on.", ""),
+            told(say::RAW_IS_ON, say::RAW_CAN_GO_OFF),
         ]
     );
 
@@ -1422,7 +1435,10 @@ fn raw_off_asks_nothing() {
     assert_eq!(status, Status::Done);
     assert_eq!(
         calls,
-        [ask("elevated raw off"), told("Raw access is off.", "")]
+        [
+            ask("elevated raw off"),
+            told(say::RAW_IS_OFF, say::RAW_CAN_COME_BACK),
+        ]
     );
 }
 
@@ -1443,12 +1459,12 @@ fn a_raw_switch_that_failed_is_said() {
         (
             Ok(19),
             Status::RawNotSwitched,
-            "Raw access could not be switched.",
+            "Whether other programs can read the game through CCOmem could not be changed.",
         ),
         (
             Ok(Ended::after(Status::RawNotSwitched, 1053).code()),
             Status::RawNotSwitched,
-            "Raw access could not be switched. Windows gave the error number 1053.",
+            "Whether other programs can read the game through CCOmem could not be changed. Windows gave the error number 1053.",
         ),
         (
             Ok(18),

@@ -180,7 +180,9 @@ use crate::layout::{answer, layout, Before, Layout, Pressed};
 
 pub use crate::choices::{show_choices, Choices, ChoicesWords, Start};
 pub use crate::main_window::{bring_to_front, run_pages, Front, Wake};
-pub use crate::message::{show_message, DefaultButton, Message, MessageAnswer};
+pub use crate::message::{
+    show_message, show_message_in_front, DefaultButton, Message, MessageAnswer,
+};
 pub use crate::pages::{
     Button, ButtonKind, Event, Field, FieldKind, IconState, Id, ListRow, LogRow, Look, Mark,
     MenuRow, Page, Pages, Panel, Part, Sign, Ui,

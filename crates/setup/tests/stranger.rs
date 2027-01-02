@@ -58,6 +58,9 @@ impl Windows for &Outside {
             box_ticked: false,
         })
     }
+    fn question_in_front(&mut self, _: &Message<'_>) -> Result<MessageAnswer, UiError> {
+        panic!("an install asks nothing of this kind")
+    }
     fn at_work(&mut self, _: &str) {}
     fn work_is_done(&mut self) {}
 }
