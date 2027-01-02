@@ -4,8 +4,9 @@
 use crate::ensure;
 use crate::home_assistant;
 use crate::outside::Outside;
-use crate::state::{App, Held, Home, StateError};
-use ccomem_ports::Store;
+use crate::state::{App, Held, Home, StateError, Trouble, SETTINGS};
+use ccomem_ports::{Store, StoreError};
+use ccomem_win_user::{Error, SignIn};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -89,6 +90,42 @@ fn starts_with_windows(home: &Home) -> bool {
     start.as_ref().and_then(Value::as_str) == Some("windows")
 }
 
+/// Why the way to start was not changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSet {
+    /// The settings could not be used.
+    File(StateError),
+    /// Windows did not take the entry.
+    Windows(Error),
+}
+
+/// Has the app start when this person signs in, or not. Two things change together: the entry
+/// that Windows goes by, and what setup and the commands read of the person's choice. When the
+/// second cannot be written, the first is as it was.
+pub fn set_starts_with_windows(outside: &Outside, home: &Home, on: bool) -> Result<(), NotSet> {
+    let mut store = home.store().map_err(NotSet::File)?;
+    let before = outside.programs.sign_in();
+    let set = |on| outside.programs.set_sign_in(on);
+    set(on).map_err(NotSet::Windows)?;
+    let kept = store.set(
+        "start",
+        Some(Value::from(if on { "windows" } else { "ask" })),
+    );
+    kept.map_err(|error| {
+        if before.is_some_and(|before| (before != SignIn::Off) != on) {
+            let _the_first_error_is_told = set(!on);
+        }
+        NotSet::File(StateError {
+            name: SETTINGS,
+            trouble: match error {
+                StoreError::CouldNotRead => Trouble::Read,
+                StoreError::CouldNotWrite => Trouble::Write,
+            },
+            code: 0,
+        })
+    })
+}
+
 /// Home Assistant was set up, so there is something to send now. An app that
 /// runs already sees that by itself. If none runs, it is started when it starts
 /// with Windows, and else this says how to start it.
@@ -111,20 +148,17 @@ pub(crate) struct Ended {
 }
 
 impl Ended {
-    /// Once the command `did` what it was to do, there is something to send. So the app is
-    /// started if it ran without a window before, or if none ran and it starts with Windows.
-    /// Else it says how to start it.
+    /// An app that ran without a console before is started again, whatever came of the command:
+    /// who ended it owes that. Once the command `did` what it was to do, there is something to
+    /// send. So the app is started too if none ran and it starts with Windows. Else this says
+    /// how to start it.
     pub(crate) fn again(self, outside: &Outside, home: &Home, did: bool) {
         drop(self.held);
         let in_background = self.was == Some(App::Background);
-        if did && (in_background || self.was.is_none() && starts_with_windows(home)) {
+        if in_background || did && self.was.is_none() && starts_with_windows(home) {
             begin(outside, home);
         } else if did {
             outside.console.say(TO_BEGIN);
-        } else if in_background && home_assistant::target(home).is_some() {
-            outside
-                .console
-                .say("Home Assistant is still set up. To go on sending there: ccomem start");
         }
     }
 }

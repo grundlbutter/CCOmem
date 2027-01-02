@@ -14,7 +14,9 @@ use ccomem_app::ports::HaKeyFile;
 use ccomem_app::programs::{Programs, Setup};
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Character, Counts, GameClient, Info, Reader, ReaderError, Readers};
+use ccomem_app::run::{run_held, Over};
 use ccomem_app::send::Sender;
+use ccomem_app::shown::Facts;
 use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::WinHttp;
 use ccomem_ports::{KeyFile, WebFailure};
@@ -376,6 +378,19 @@ impl Pc {
     pub fn run(&self, until: u64) -> bool {
         self.until.set(until);
         self.command(Command::Run)
+    }
+
+    /// Runs the loop as the program that stays does, until this second.
+    pub fn run_held(&self, until: u64) -> Over {
+        self.run_and_tell(until, &|_| {})
+    }
+
+    /// The same, for a test that wants to know what the loop tells.
+    pub fn run_and_tell(&self, until: u64, tell: &dyn Fn(Facts)) -> Over {
+        self.until.set(until);
+        let home = self.home();
+        let held = home.hold(App::Background).unwrap().unwrap();
+        run_held(&self.outside(), &home, &held, tell)
     }
 
     pub fn has_key(&self) -> bool {

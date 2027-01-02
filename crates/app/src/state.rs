@@ -23,8 +23,14 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const SETTINGS: &str = "settings.json";
-const LINK: &str = "link.json";
+pub(crate) const SETTINGS: &str = "settings.json";
+pub(crate) const LINK: &str = "link.json";
+
+/// The keys of `settings.json` for what the window asks: whether the person wants to be told of a
+/// new character, which is so until they say no, and whether they were told that the program goes
+/// on when its window is closed.
+pub const TELL_OF_NEW: &str = "tell_of_new";
+pub const TOLD_OF_CLOSING: &str = "told_of_closing";
 
 /// The folder of the bodies that were sent.
 pub(crate) const SENT: &str = "sent";
@@ -37,7 +43,7 @@ const NEW_KEY: &str = "new-key.json";
 
 /// The skip list of the links that were here before. The reader still keeps those
 /// characters away, and only the person's yes brings one back.
-const SKIPPED: &str = "skipped.json";
+pub(crate) const SKIPPED: &str = "skipped.json";
 
 /// The file that is open while a program changes `link.json`.
 const LOCK: &str = "link.lock";

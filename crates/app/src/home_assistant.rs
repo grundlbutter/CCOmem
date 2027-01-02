@@ -185,6 +185,12 @@ impl<'a> Messages<'a> {
         let _the_thread_is_there = self.words.send(Word::Away);
     }
 
+    /// Gives up a message that is under way, and says nothing of an end: the program goes on
+    /// soon. It does not wait for anything.
+    pub fn leave(self) {
+        self.ending.store(true, Ordering::Relaxed);
+    }
+
     /// Gives up a message that is under way, and has the last one sent.
     pub fn close(self, clock_ms: u64) {
         self.ending.store(true, Ordering::Relaxed);

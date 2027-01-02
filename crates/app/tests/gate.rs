@@ -12,7 +12,9 @@ use ccomem_app::outside::{
 };
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Reader, ReaderError, Readers};
-use ccomem_app::state::{Home, Link};
+use ccomem_app::run::{run_held, Over};
+use ccomem_app::send::End;
+use ccomem_app::state::{App, Home, Link};
 use ccomem_app::web::{Web, WebError};
 use ccomem_notice::{Answer, Notice};
 use ccomem_ports::{Store, WebFailure};
@@ -130,7 +132,11 @@ impl Pc {
     }
 
     fn does(&self, command: Command) -> bool {
-        let outside = Outside {
+        self.with_outside(|outside| run(command, outside, &self.home()))
+    }
+
+    fn with_outside<T>(&self, work: impl FnOnce(&Outside) -> T) -> T {
+        work(&Outside {
             web: self,
             ha_web: &self.messages,
             programs: &NoPrograms(self.attended),
@@ -142,8 +148,7 @@ impl Pc {
             readers: self,
             window: self,
             stop: self,
-        };
-        run(command, &outside, &self.home())
+        })
     }
 
     /// Pipe connections, requests to a site and messages to Home Assistant.
@@ -307,14 +312,16 @@ fn a_closed_gate_ends_the_command() {
     }
 }
 
-/// The program without a console window asks nobody and says nothing.
+/// The loop of the program that stays asks nobody and says nothing.
 #[test]
 fn without_a_window_nobody_is_asked() {
     for pc in [Pc::new(true, &[]), Pc::linked(true, &[])] {
-        assert!(!pc.does(Command::RunInBackground));
+        let home = pc.home();
+        let held = home.hold(App::Background).unwrap().unwrap();
+        let tell = |_| panic!("there is nothing to tell");
+        let over = pc.with_outside(|outside| run_held(outside, &home, &held, &tell));
+        assert_eq!(over, Over::Ended(End::NotAgreed));
         assert_eq!((pc.said().len(), pc.used()), (0, (0, 0, 0)));
-        let log = std::fs::read_to_string(pc.folder.join("app.log")).unwrap();
-        assert_eq!(log, format!("{NOW} not-started not-agreed 0\n"));
     }
 }
 

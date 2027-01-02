@@ -31,11 +31,11 @@ pub fn headline(shown: &Shown) -> Headline {
 /// What the window shows, and what its buttons do.
 pub struct MainWindow {
     /// What it asks, for package D. Until then nobody reads it.
-    _parts: (Arc<Supervisor>, Jobs),
+    _parts: (Arc<Supervisor>, Arc<Jobs>),
 }
 
 impl MainWindow {
-    pub fn new(loops: Arc<Supervisor>, jobs: Jobs) -> MainWindow {
+    pub fn new(loops: Arc<Supervisor>, jobs: Arc<Jobs>) -> MainWindow {
         MainWindow {
             _parts: (loops, jobs),
         }
