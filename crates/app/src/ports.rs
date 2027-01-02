@@ -15,7 +15,7 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10 * 60);
 
 /// The file of the key for Home Assistant.
-const KEY_FILE: &str = "ha.bin";
+pub(crate) const KEY_FILE: &str = "ha.bin";
 
 /// The most bytes of that file. A real one has a few hundred.
 const KEY_FILE_MOST: u64 = 64 * 1024;

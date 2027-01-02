@@ -318,6 +318,17 @@ impl Window for NoticeWindow {
 /// How the program hears that it should end.
 pub trait Stop {
     fn asked(&self) -> bool;
+
+    /// Whether the end is a pause only: the same program goes on soon, so nobody is told that it
+    /// has ended.
+    fn goes_on(&self) -> bool {
+        false
+    }
+
+    /// Whether something changed, so that the next look comes now. Asking takes the wish back.
+    fn look_now(&self) -> bool {
+        false
+    }
 }
 
 /// Ctrl+C in the program's console, or the console being closed.

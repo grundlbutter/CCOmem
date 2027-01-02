@@ -8,6 +8,7 @@ use ccomem_app::address::Address;
 use ccomem_app::commands::{self, Command};
 use ccomem_app::outside::{CtrlCOrCommand, Stop};
 use ccomem_app::programs::Setup;
+use ccomem_app::run::{CannotStart, Over};
 use ccomem_app::state::App;
 use ccomem_app::web::{Step, Web, WebError};
 use ccomem_ports::WebFailure;
@@ -74,12 +75,16 @@ fn with_both_each_hears_in_its_own_time() {
 fn with_neither_it_says_what_to_do() {
     let pc = Pc::new();
     pc.without_link();
-    for command in [Command::Run, Command::RunInBackground, Command::Start] {
+    for command in [Command::Run, Command::Start] {
         assert!(!pc.command(command));
     }
-    assert_eq!(pc.said(NOTHING_TO_DO), 3);
+    assert_eq!(
+        pc.run_held(100),
+        Over::CannotStart(CannotStart::NothingToDo)
+    );
+    assert_eq!(pc.said(NOTHING_TO_DO), 2);
     assert_eq!(pc.has.borrow().connects, 0);
-    assert_eq!(pc.log().matches("not-started nothing-to-do").count(), 2);
+    assert_eq!(pc.log().matches("not-started nothing-to-do").count(), 1);
 }
 
 #[test]
@@ -241,13 +246,12 @@ fn a_reader_that_is_away_ends_no_message() {
 fn a_second_one_says_so() {
     let pc = Pc::new();
     pc.at(100, |pc| assert!(pc.command(Command::Run)));
-    pc.at(110, |pc| assert!(pc.command(Command::RunInBackground)));
     pc.at(120, |pc| assert!(pc.command(Command::Start)));
     pc.at(130, |pc| {
         assert_eq!(pc.home().running_app(), Some(App::Console));
     });
     assert!(pc.run(200));
-    assert_eq!(pc.said(RUNS_ALREADY), 3);
+    assert_eq!(pc.said(RUNS_ALREADY), 2);
     assert_eq!(pc.plays.borrow().app_starts, 0);
     assert_eq!(pc.home().running_app(), None);
     assert!(!pc.folder.join("run.lock").exists());
@@ -382,7 +386,6 @@ fn windows_asks_only_when_it_may() {
         (Command::Start, false, true),
         (Command::Run, true, true),
         (Command::Run, false, false),
-        (Command::RunInBackground, true, false),
         (Command::Status, true, false),
         (Command::Characters, true, false),
         (Command::Preview, true, false),
@@ -392,7 +395,7 @@ fn windows_asks_only_when_it_may() {
         pc.attended.set(attended);
         pc.until.set(100);
         let done = pc.command(command.clone());
-        let waits = matches!(command, Command::Run | Command::RunInBackground) && !asks;
+        let waits = command == Command::Run && !asks;
         assert_eq!(done, waits || command == Command::Status, "{command:?}");
         assert_eq!(pc.plays.borrow().asked, usize::from(asks), "{command:?}");
         assert_eq!(pc.said(WILL_ASK), usize::from(asks));
@@ -404,6 +407,12 @@ fn windows_asks_only_when_it_may() {
         let how = pc.said("not running. Start it with: ccomem start");
         assert_eq!(how, usize::from(!asks), "{command:?}");
     }
+    // The program that stays has no such question at its start, also with a person there.
+    let pc = Pc::new();
+    pc.has.borrow_mut().error = Some(AWAY);
+    pc.attended.set(true);
+    assert_eq!(pc.run_held(100), Over::Asked);
+    assert_eq!(pc.plays.borrow().asked, 0);
     // After a yes it goes on.
     let pc = Pc::new();
     pc.has.borrow_mut().error = Some(AWAY);
@@ -417,7 +426,6 @@ fn windows_asks_only_when_it_may() {
 fn a_stopped_service_is_started() {
     for command in [
         Command::Run,
-        Command::RunInBackground,
         Command::Status,
         Command::Characters,
         Command::Preview,
@@ -446,7 +454,6 @@ fn a_stopped_service_is_started() {
 fn without_a_reader_nothing_is_started() {
     for command in [
         Command::Run,
-        Command::RunInBackground,
         Command::Start,
         Command::Characters,
         Command::Preview,

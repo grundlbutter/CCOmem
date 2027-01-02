@@ -2,12 +2,14 @@
 //! random bytes, the key of a PC, protected storage, the person's own folder
 //! for application data, the machine's program folder, requests over HTTPS,
 //! opening their browser, asking the reader over its pipe, asking about its
-//! service and starting it, starting this project's other programs, reading
-//! what is typed, and hearing Ctrl+C.
+//! service and starting it, starting this project's other programs, the entry
+//! that starts the app when the person signs in, the time of this PC's zone,
+//! reading what is typed, and hearing Ctrl+C.
 //!
 //! Nothing here needs administrator rights. No window opens but the browser
 //! that [`open_browser`] is asked for, and Windows' own question that
-//! [`start_reader_with_prompt`] leads to.
+//! [`start_reader_with_prompt`] leads to, in front of the window that it is
+//! given the number of. The app's own windows are made by another crate.
 //! The return value of every call is checked. A call that Windows refuses
 //! becomes an [`Error`] that names the call and carries the code Windows gave.
 //! No error holds any of the data that was passed in.
@@ -42,7 +44,9 @@ pub use hash::sha256;
 pub use http::{request, request_unless, Address, HttpError, Limits, Response, Step};
 pub use key::{verify, Key};
 pub use local_time::{local_time, LocalTime};
-pub use own_process::{is_elevated, keep_memory_out_of_reports, limit_library_search};
+pub use own_process::{
+    is_elevated, keep_memory_out_of_reports, limit_library_search, rights_were_asked_for,
+};
 pub use pipe::{connect, Pipe, PipeAnswer, PipeError, Trust};
 pub use programs::{start_in_background, start_reader_with_prompt, start_setup, Line, SetupStep};
 pub use protect::{protect, unprotect};
@@ -83,16 +87,6 @@ impl std::error::Error for Error {}
 
 /// What the functions of this crate give back.
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// The error of a function that is not there yet: the one that Windows gives for a call it does
-/// not have. Package B takes it away.
-fn not_there_yet(call: &'static str) -> Error {
-    const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
-    Error::Windows {
-        call,
-        code: ERROR_CALL_NOT_IMPLEMENTED,
-    }
-}
 
 /// Turns the number a call returned into a result. For every call this crate
 /// checks this way, zero is the one value that means success.

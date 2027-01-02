@@ -149,7 +149,13 @@ fn both_keep_memory_out_of_reports() {
 fn a_release_holds_no_word_of_other_build() {
     for program in [env!("CARGO_BIN_EXE_ccomem"), env!("CARGO_BIN_EXE_ccomemw")] {
         let file = std::fs::read(program).unwrap();
-        for text in ["DEVELOPMENT BUILD", "--stand-in", "--no-browser", "--home"] {
+        for text in [
+            "DEVELOPMENT BUILD",
+            "--stand-in",
+            "--no-browser",
+            "--no-window",
+            "--home",
+        ] {
             let found = file.windows(text.len()).any(|part| part == text.as_bytes());
             assert!(!found, "{text}");
         }
@@ -371,7 +377,7 @@ mod built {
                 .arg(std::env::current_exe().unwrap())
                 .arg("--home")
                 .arg(&self.folder.0)
-                .arg("--no-browser")
+                .args(["--no-browser", "--no-window"])
                 .args(words)
                 .stdin(Stdio::null())
                 .stdout(said.try_clone().unwrap())
@@ -400,6 +406,26 @@ mod built {
         fn does(&mut self, program: &str, words: &[&str]) -> Option<i32> {
             self.start(program, words);
             self.ended(LONG)
+        }
+
+        /// Starts the program that stays, waits until it said in the log why it does nothing,
+        /// and ends it. Gives that word.
+        fn rests(&mut self) -> String {
+            let reasons = |pc: &Pc| pc.log().matches(" loop ").count();
+            let before = reasons(self);
+            self.start(CCOMEMW, &["run"]);
+            self.until("the reason", |pc| reasons(pc) > before);
+            self.ends();
+            let log = self.log();
+            let (_, last) = log.rsplit_once(" loop ").unwrap();
+            last.split(' ').next().unwrap().to_owned()
+        }
+
+        /// Asks the program that was started last to end.
+        fn ends(&mut self) {
+            let asks = self.folder.home().ask_end().unwrap();
+            assert_eq!(self.ended(LONG), Some(0));
+            drop(asks);
         }
 
         fn said(&self) -> String {
@@ -458,7 +484,7 @@ mod built {
             for words in commands {
                 assert_eq!(pc.does(CCOMEM, words), Some(1), "{words:?} {answer}");
             }
-            assert_eq!(pc.does(CCOMEMW, &["run"]), Some(1), "{answer}");
+            assert_eq!(pc.rests(), "not-agreed", "{answer}");
             pc.does(CCOMEM, &["status"]);
             pc.does(CCOMEM, &[]);
         }
@@ -468,7 +494,7 @@ mod built {
             for words in commands {
                 assert_eq!(pc.does(CCOMEM, words), Some(1), "{words:?} {name}");
             }
-            assert_eq!(pc.does(CCOMEMW, &["run"]), Some(1), "{name}");
+            assert_eq!(pc.rests(), name);
         }
         assert_eq!((pc.pipe.clients(), pc.site.came()), (0, vec![]));
     }
@@ -479,7 +505,7 @@ mod built {
     fn broken_file_not_logged_as_no_agreement() {
         let mut pc = Pc::new(book);
         std::fs::write(pc.folder.0.join("settings.json"), "{").unwrap();
-        assert_eq!(pc.does(CCOMEMW, &["run"]), Some(1));
+        assert_eq!(pc.rests(), "settings.json");
         let log = pc.log();
         assert!(!log.contains("not-agreed"), "{log}");
     }

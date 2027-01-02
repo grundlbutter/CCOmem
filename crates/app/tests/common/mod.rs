@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 pub mod pc;
+#[cfg(feature = "stand-in")]
+pub mod real;
 
 use ccomem_app::outside::Window;
 use ccomem_app::programs::{Programs, Setup};

@@ -21,6 +21,8 @@ pub struct Options {
     pub home: PathBuf,
     /// `--no-browser`: the address of a page is shown and not opened.
     pub no_browser: bool,
+    /// `--no-window`: `ccomemw` lives without its window and its icon, and shows no message.
+    pub no_window: bool,
 }
 
 /// Why a development build does not start.
@@ -44,7 +46,8 @@ impl fmt::Display for NoStart {
                 "These are the options of this build, and they stand before the command:\n  \
                  --stand-in <data pipe name> <reader program file>\n  \
                  --home <folder>\n  \
-                 --no-browser"
+                 --no-browser\n  \
+                 --no-window"
             }
             NoStart::NoHome => "Name a folder for the files by its full path: --home <folder>",
             NoStart::RealHome => "That is the folder of the real program. Name another one.",
@@ -65,7 +68,8 @@ pub fn options<'a>(
     if elevated {
         return Err(NoStart::Rights);
     }
-    let (mut reader, mut home, mut no_browser) = (None, None, false);
+    let (mut reader, mut home) = (None, None);
+    let (mut no_browser, mut no_window) = (false, false);
     let mut words = words;
     loop {
         let repeated = match words {
@@ -85,6 +89,10 @@ pub fn options<'a>(
                 words = rest;
                 std::mem::replace(&mut no_browser, true)
             }
+            ["--no-window", rest @ ..] => {
+                words = rest;
+                std::mem::replace(&mut no_window, true)
+            }
             ["--stand-in" | "--home", ..] => return Err(NoStart::Option),
             _ => break,
         };
@@ -101,6 +109,7 @@ pub fn options<'a>(
         reader,
         home,
         no_browser,
+        no_window,
     };
     Ok((options, words))
 }
@@ -171,7 +180,13 @@ impl Programs for StandInPrograms {
         if let Some(reader) = &self.0.reader {
             app.arg("--stand-in").arg(&reader.pipe).arg(&reader.program);
         }
-        app.arg("--home").arg(&self.0.home).arg("run");
+        app.arg("--home").arg(&self.0.home);
+        let flags = [
+            (self.0.no_browser, "--no-browser"),
+            (self.0.no_window, "--no-window"),
+        ];
+        app.args(flags.iter().filter(|(on, _)| *on).map(|(_, word)| word));
+        app.arg("run");
         app.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -221,6 +236,7 @@ mod tests {
             "--home",
             r"X:\home",
             "--no-browser",
+            "--no-window",
             "link",
             "--site",
             "https://example.com",
@@ -232,10 +248,11 @@ mod tests {
             }),
             home: PathBuf::from(r"X:\home"),
             no_browser: true,
+            no_window: true,
         };
-        assert_eq!(read(&words), Ok((expected, &words[6..])));
+        assert_eq!(read(&words), Ok((expected, &words[7..])));
         let (options, rest) = read(&["--home", r"X:\home", "run", "--no-browser"]).unwrap();
-        assert!(options.reader.is_none() && !options.no_browser);
+        assert!(options.reader.is_none() && !options.no_browser && !options.no_window);
         // An option after the command is a word like any other.
         assert_eq!(rest, ["run", "--no-browser"]);
     }
@@ -249,6 +266,7 @@ mod tests {
             (&["--stand-in", "a", "--home"], NoStart::NoHome),
             (&["--stand-in", "a"], NoStart::Option),
             (&["--no-browser", "--no-browser"], NoStart::Option),
+            (&["--no-window", "--no-window"], NoStart::Option),
             (&["--home", REAL, "run"], NoStart::RealHome),
             (&["--home", r"x:\person\ccomem\more"], NoStart::RealHome),
             (&["--home", r"X:\a\..\Person\CCOmem\"], NoStart::RealHome),

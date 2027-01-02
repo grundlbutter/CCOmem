@@ -12,6 +12,7 @@ use crate::kept::{Hashes, Last};
 use crate::outside::Outside;
 use crate::proto::{self, Refusal, Standing};
 use crate::reader::Book;
+use crate::shown::{Came, Upload};
 use crate::state::{Home, Link, StateError, Trouble};
 use crate::web::{Step, WebError};
 use ccomem_win_user::sha256;
@@ -124,6 +125,88 @@ pub struct Sender<'a> {
     trouble: String,
     /// The notices that were shown.
     told: Vec<&'static str>,
+    /// What is known of the sending, for the window. `None` before the first try.
+    known: Option<Known>,
+}
+
+/// What a [`Sender`] knows, for the window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub upload: Upload,
+    pub newest: Option<String>,
+    /// The serial of the newest data of the game's versions, as the site named it.
+    pub serial: u64,
+    /// A file that could not be used at the last try.
+    pub trouble: Option<StateError>,
+}
+
+impl Known {
+    /// The same, as far as it is kept.
+    pub(crate) fn of(last: &Last) -> Known {
+        Known {
+            upload: upload(last),
+            newest: newest(last).filter(|newest| !newest.is_empty()),
+            serial: last.builds_serial,
+            trouble: None,
+        }
+    }
+}
+
+/// The last upload, as far as it is kept. When the next one may go is not in it.
+pub(crate) fn upload(last: &Last) -> Upload {
+    let some = |time: u64| Some(time).filter(|&time| time > 0);
+    // Version 0.1 kept no time of the last good one.
+    let of_0_1 = || {
+        last.sent_at
+            .values()
+            .copied()
+            .max()
+            .filter(|&time| time > 0)
+    };
+    let good = last.result == "accepted";
+    let taken = some(last.taken_at)
+        .or(some(last.time).filter(|_| good))
+        .or_else(of_0_1);
+    let taken_before = taken.is_some() || !last.accepted.is_empty();
+    let came = match last.result.as_str() {
+        _ if End::kept(last).is_some() => Came::Ended,
+        "accepted" => Came::Taken,
+        "no-answer" => Came::NoAnswer {
+            not_secure: last.not_secure,
+        },
+        "not-understood" => Came::NotUnderstood,
+        "slow-down" | "try-later" | "not-seen" => Came::Wait,
+        "bad-request" | "too-large" => Came::NotUsable,
+        "time" | "clock" => Came::Clock,
+        // Nothing was sent, or it was held back, so the one before still counts.
+        _ if taken_before => Came::Taken,
+        _ => Came::NoneYet,
+    };
+    Upload {
+        time: some(last.time),
+        came,
+        characters: usize::try_from(last.characters).unwrap_or(usize::MAX),
+        next: None,
+        taken_before,
+        taken,
+        later: None,
+    }
+}
+
+/// The newest version of this program when it is newer than this one, as the site named it. It
+/// is empty when that is no text to show.
+fn newest(last: &Last) -> Option<String> {
+    let latest = last.program_latest.as_str();
+    if latest.is_empty() || !proto::version_below(crate::version(), latest) {
+        return None;
+    }
+    let plain = |byte: u8| byte.is_ascii_digit() || byte == b'.';
+    let fits = latest.len() <= 20 && latest.bytes().all(plain);
+    Some(if fits {
+        latest.to_owned()
+    } else {
+        String::new()
+    })
 }
 
 impl<'a> Sender<'a> {
@@ -140,7 +223,17 @@ impl<'a> Sender<'a> {
             most: BODY_MOST,
             trouble: String::new(),
             told: Vec::new(),
+            known: None,
         }
+    }
+
+    /// What is known of the sending, for the window. `None` before the first try.
+    pub(crate) fn known(&self) -> Option<&Known> {
+        self.known.as_ref()
+    }
+
+    fn knows(&mut self) -> &mut Known {
+        self.known.get_or_insert_default()
     }
 
     fn say(&self, text: &str) {
@@ -181,6 +274,7 @@ impl<'a> Sender<'a> {
         let mut last = match kept.map_or_else(|| self.home.last(&key_id), Ok) {
             Ok(last) => last,
             Err(error) => {
+                self.knows().trouble = Some(error);
                 if self.wrong(format!("Nothing is sent: {error}.")) {
                     let code = error.code.unsigned_abs().into();
                     self.note("file-trouble", error.name, code);
@@ -188,13 +282,14 @@ impl<'a> Sender<'a> {
                 return Ok(Vec::new());
             }
         };
+        self.know(&last);
         if let Some(end) = End::kept(&last) {
             return Err(end);
         }
         if last.time != self.seen {
             // The program was started again, or another one sent this batch.
             self.seen = last.time;
-            self.due = self.after(left(&last, seconds(self.outside)));
+            self.hold_back(left(&last, seconds(self.outside)));
             if self.outside.clock.running() < self.due {
                 return Ok(Vec::new());
             }
@@ -264,6 +359,14 @@ impl<'a> Sender<'a> {
             return Ok(Vec::new());
         }
         last.time = seconds(self.outside);
+        last.characters = batch.characters() as u64;
+        last.not_secure = matches!(
+            answer,
+            Err(DoorError::Web(WebError::Failed {
+                step: Step::Secure,
+                ..
+            }))
+        );
         self.seen = last.time;
         let done = match answer {
             Ok((200, body)) => match proto::standing(&body) {
@@ -313,6 +416,7 @@ impl<'a> Sender<'a> {
     /// run remembers it.
     fn keep(&mut self, last: &Last) {
         self.unsaved = None;
+        self.know(last);
         if let Err(error) = self.home.save_last(last) {
             self.unsaved = Some(last.clone());
             self.kept_trouble(error);
@@ -340,14 +444,11 @@ impl<'a> Sender<'a> {
 
     /// Tells the person of a newer version, once each.
     fn notices(&mut self, last: &Last, serial: u64) {
-        let latest = last.program_latest.as_str();
-        if !latest.is_empty() && proto::version_below(crate::version(), latest) {
-            let plain = |byte: u8| byte.is_ascii_digit() || byte == b'.';
-            let fits = latest.len() <= 20 && latest.bytes().all(plain);
-            let which = if fits {
-                format!(": {latest}")
+        if let Some(latest) = newest(last) {
+            let which = if latest.is_empty() {
+                latest
             } else {
-                String::new()
+                format!(": {latest}")
             };
             let text = format!("There is a newer version of this program{which}.");
             self.tell("latest", &text);
@@ -360,29 +461,40 @@ impl<'a> Sender<'a> {
         }
     }
 
+    /// Keeps for the window what is known now.
+    fn know(&mut self, last: &Last) {
+        let next = self.knows().upload.next;
+        *self.knows() = Known::of(last);
+        self.knows().upload.next = next;
+    }
+
     fn kept_trouble(&mut self, error: StateError) {
+        self.knows().trouble = Some(error);
         if self.wrong(format!("{error}.")) {
             self.note("file-trouble", error.name, error.code.unsigned_abs().into());
         }
     }
 
     fn not_sent(&mut self, broken: Broken) {
+        self.knows().upload.came = Came::NotFit;
         if self.wrong(format!("Nothing is sent: {broken}.")) {
             self.note("book-not-sent", broken.word(), 0);
         }
     }
 
-    /// The moment on the running clock that is this many seconds from now.
-    fn after(&self, seconds: u64) -> Duration {
+    /// Lets nothing be sent for this many seconds from now.
+    fn hold_back(&mut self, wait: u64) {
         let now = self.outside.clock.running();
-        now.saturating_add(Duration::from_secs(seconds))
+        self.due = now.saturating_add(Duration::from_secs(wait));
+        let next = seconds(self.outside).saturating_add(wait);
+        self.knows().upload.next = Some(next);
     }
 
     /// Lets nothing be sent for this many seconds, and never for less than
     /// the time between two batches.
     fn wait(&mut self, last: &mut Last, least: u64) {
         last.wait = least.max(last.interval).max(INTERVAL_LEAST);
-        self.due = self.after(last.wait);
+        self.hold_back(last.wait);
     }
 
     /// Waits longer after each failure in a row.
@@ -417,6 +529,7 @@ impl<'a> Sender<'a> {
         last.told(standing);
         self.wait(last, 0);
         last.result = String::from("accepted");
+        last.taken_at = last.time;
         merge(&mut last.accepted, &batch.sections);
         let sent = batch.sections.keys().map(|&uid| (uid, last.time));
         last.sent_at.extend(sent);

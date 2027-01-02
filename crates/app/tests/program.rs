@@ -13,6 +13,12 @@ fn run(words: &[&str]) -> (Option<i32>, String) {
 }
 
 fn run_file(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    // With one of these it would stay, and do its work in the person's own folder.
+    let stays = matches!(words, [] | ["run"] | ["show"]);
+    assert!(
+        program != WINDOWLESS || !stays,
+        "no test starts the real app"
+    );
     let output = Command::new(program)
         .args(words)
         .stdin(Stdio::null())
@@ -57,12 +63,12 @@ fn both_run_with_ordinary_rights() {
 }
 
 #[test]
-fn the_one_without_a_window_takes_one_word() {
+fn the_one_that_stays_takes_two_words_only() {
     // The real folder is not touched: a wrong word ends the program before that.
     for words in [
-        &[][..],
-        &["status"],
+        &["status"][..],
         &["run", "now"],
+        &["show", "run"],
         &["help"],
         &["--version"],
     ] {

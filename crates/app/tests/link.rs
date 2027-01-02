@@ -938,7 +938,8 @@ fn runs_until_asked(home: Home, background: bool) -> JoinHandle<()> {
 fn only_a_link_starts_the_app_again() {
     for (ran, chosen, answer, starts) in [
         (Some(true), None, "yes", 1),
-        (Some(true), None, "no", 0),
+        // Whatever came of it: who ended a program in the background starts it again.
+        (Some(true), None, "no", 1),
         (Some(false), None, "yes", 0),
         (None, None, "yes", 0),
         // What the person chose in setup counts where none ran: after the first link CCOmem does
@@ -980,12 +981,12 @@ fn only_a_link_starts_the_app_again() {
         if !linked {
             continue;
         }
-        // Unlinking ends it too, and starts nothing.
+        // Unlinking ends it too, and starts it again.
         drop(programs.app.take());
         let app = runs_until_asked(pc.home(), true);
         assert!(commands::run(Command::Unlink, &outside, &pc.home()));
         app.join().unwrap();
-        assert_eq!(programs.starts.get(), starts);
+        assert_eq!(programs.starts.get(), starts + 1);
     }
 }
 

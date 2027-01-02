@@ -20,7 +20,7 @@ const TRUST: Trust = Trust::Administrators;
 
 /// The folder of this program inside the machine's program folder, and the
 /// reader's file in it.
-const FOLDER: &str = "CCOmem";
+pub(crate) const FOLDER: &str = "CCOmem";
 const READER_FILE: &str = "ccomem-reader.exe";
 
 /// The file of the installed reader, in the machine's program folder. That is

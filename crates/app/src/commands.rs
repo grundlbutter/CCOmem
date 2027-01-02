@@ -8,10 +8,9 @@ use crate::outside::Outside;
 use crate::overview;
 use crate::ports::{Asking, HaKeyFile};
 use crate::programs::Setup;
-use crate::send::seconds;
 use crate::show;
 use crate::startstop::{self, end_running};
-use crate::state::{App, Home, StateError};
+use crate::state::{Home, StateError};
 use ccomem_ha::{ha_off, ha_setup, ha_test, OffOutcome, SetupOutcome, TestOutcome, Verdict};
 use ccomem_ports::{Store, StoreError};
 use ccomem_win_user::SetupStep;
@@ -38,8 +37,6 @@ pub enum Command {
     Characters,
     /// Read and send until the person ends it.
     Run,
-    /// The same without a console window. No word of a person means this.
-    RunInBackground,
     /// One screen of facts.
     Status,
     /// Read and send in the background.
@@ -80,7 +77,6 @@ impl Command {
             | Command::Status
             | Command::Sent { .. }
             | Command::HaOff
-            | Command::RunInBackground
             | Command::Stop
             | Command::Setup(_) => false,
         }
@@ -239,9 +235,8 @@ pub fn run(command: Command, outside: &Outside, home: &Home) -> bool {
         Command::Characters => show::characters(outside, home),
         Command::Run => {
             tidy(outside, home);
-            crate::run::run(outside, home, App::Console)
+            crate::run::run(outside, home)
         }
-        Command::RunInBackground => run_in_background(outside, home, open),
         Command::Status => show::status(outside, home),
         Command::Preview => show::preview(outside, home),
         Command::Sent { which } => show::sent(outside, home, which),
@@ -277,19 +272,6 @@ fn hand_over(outside: &Outside, step: SetupStep) -> u8 {
     };
     outside.console.say(&text);
     1
-}
-
-/// `ccomemw run`: the same without a console window. It asks nobody, so
-/// before the person agreed to the notice it ends at once.
-fn run_in_background(outside: &Outside, home: &Home, open: bool) -> bool {
-    if !open {
-        let broken = home.site_in_use().and(home.store()).err();
-        let word = broken.map_or("not-agreed", |error| error.name);
-        home.note(seconds(outside), "not-started", word, 0);
-        return false;
-    }
-    tidy(outside, home);
-    crate::run::run(outside, home, App::Background)
 }
 
 /// Makes this the site of a PC whose link does not stand.
@@ -390,7 +372,7 @@ fn unlink_command(outside: &Outside, home: &Home) -> bool {
 }
 
 /// Links this PC, and asks which characters may be sent (PROTOCOL 3.9). An
-/// app that ran without a window is started again after that.
+/// app that ran without a console is started again after that, whatever came of it.
 fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     let settings = match home.settings() {
         Ok(settings) => settings,
@@ -411,6 +393,9 @@ fn link_command(outside: &Outside, home: &Home, named: Option<Site>) -> bool {
     if ended.is_some() {
         link::delete_unfinished(outside, home);
         if !link::clear_ended(outside, home) {
+            if let Some(ended) = ended {
+                ended.again(outside, home, false);
+            }
             return false;
         }
     }
