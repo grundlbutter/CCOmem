@@ -49,7 +49,7 @@ line breaks and with the keys of each object in the order of the alphabet.
 {
   "format": 1,
   "made": 1900000060,
-  "program": "0.1.0",
+  "program": "0.2.0",
   "builds": {"serial": 2},
   "full": true,
   "characters": [
@@ -168,7 +168,7 @@ The signature proves that the request comes from a PC that you linked. It does n
 true: whoever controls a PC can send made-up data into their own account.
 
 Beside these, a request says what any web request says: the host, the length and the kind of the content,
-and the name of the program (`CCOmem/0.1.0`). It carries no cookie.
+and the name of the program (`CCOmem/0.2.0`). It carries no cookie.
 
 ## 5. What is never in a batch
 
@@ -220,7 +220,7 @@ line breaks too.
 ```json
 {
   "format": 1,
-  "app": {"name": "CCOmem", "version": "0.1.0"},
+  "app": {"name": "CCOmem", "version": "0.2.0"},
   "sent": 1900000060,
   "running": true,
   "widgets": [
