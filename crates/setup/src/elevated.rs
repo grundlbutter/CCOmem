@@ -70,7 +70,7 @@ impl Step {
             | Status::ServiceNotStopped
             | Status::NoEntry => matches!(self, Step::Install(_)),
             Status::NotAllRemoved | Status::Left(_) => self == Step::Uninstall,
-            Status::RawNotSwitched => matches!(self, Step::Raw(_)),
+            Status::RawNotSwitched | Status::RawAtNextStart => matches!(self, Step::Raw(_)),
             Status::Cancelled
             | Status::BadWords
             | Status::NotByItself
@@ -470,19 +470,27 @@ fn set_aside(machine: &mut dyn Machine, file: &str, later: &mut bool, stuck: &mu
 /// started again. When that fails, raw access is not left switched on, and the service that
 /// ran is stopped and started once more. If both work then, raw access is off: who asked for
 /// that has it.
+///
+/// Without a service the person starts the reader themselves, and nobody can start that one
+/// again for them. So the end says that it may go on as before.
 pub fn raw(machine: &mut dyn Machine, on: bool) -> Ended {
     let mut ran = false;
-    let mut switch = || -> Outcome<()> {
+    let mut switch = || -> Outcome<Status> {
         machine.set_raw(on)?;
-        ran = runs(machine.service_state()?);
+        let state = machine.service_state()?;
+        ran = runs(state);
         if ran {
             machine.stop_service()?;
             machine.start_service()?;
         }
-        Ok(())
+        Ok(match state {
+            ServiceState::NotInstalled => Status::RawAtNextStart,
+            _ => Status::Done,
+        })
     };
-    let Err(error) = switch() else {
-        return Status::Done.into();
+    let error = match switch() {
+        Ok(status) => return status.into(),
+        Err(error) => error,
     };
     if on {
         // Whether this works or not, the status is the same.

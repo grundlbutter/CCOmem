@@ -366,6 +366,11 @@ pub const RAW_CAN_COME_BACK: &str =
     "A tool that needs this, such as an overlay, shows nothing of the game until you allow it \
      again.";
 
+/// What stands below it when there is no service that could be started again.
+pub const RAW_READER_GOES_ON: &str =
+    "A game reader that runs already goes on as before. To end it, quit CCOmem and every other \
+     program that reads the game through it. It ends one minute later.";
+
 // ---- What Windows itself shows about CCOmem.
 
 /// The name of the reader's service as Windows shows it in its list of services.
@@ -714,7 +719,7 @@ mod tests {
     }
 
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 75] = [
+    const OF_THE_WINDOWS: [(&str, &str); 76] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -1005,6 +1010,11 @@ mod tests {
             RAW_CAN_COME_BACK,
             "A tool that needs this, such as an overlay, shows nothing of the game until you \
              allow it again.",
+        ),
+        (
+            RAW_READER_GOES_ON,
+            "A game reader that runs already goes on as before. To end it, quit CCOmem and every \
+             other program that reads the game through it. It ends one minute later.",
         ),
         (SERVICE_DISPLAY_NAME, "CCO Memory Service (reader)"),
         (

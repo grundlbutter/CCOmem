@@ -245,6 +245,8 @@ mod tests {
 
     use super::{FolderOf, InstalledPrograms, OwnFolder, OwnSettings, PcClock, Starter};
     use crate::names::FolderPath;
+    use crate::status::Status;
+    use crate::words::{parse, Command, Switch};
 
     /// A new folder of the test's own under the system's temporary folder. It is removed
     /// when the test ends, also when the test fails.
@@ -350,6 +352,29 @@ mod tests {
         }
         let app = include_str!("../../app/src/state.rs");
         assert!(app.contains("\"run.lock\""));
+    }
+
+    /// CCOmem's window starts setup with these words, and knows two of its numbers.
+    #[test]
+    fn the_app_knows_the_words_and_the_numbers() {
+        let app = include_str!("../../win-user/src/programs.rs");
+        for (words, command) in [
+            ("uninstall", Command::Uninstall),
+            ("raw on", Command::Raw(Switch::On)),
+            ("raw off", Command::Raw(Switch::Off)),
+        ] {
+            assert!(app.contains(&format!(" => \"{words}\",")), "{words}");
+            let words: Vec<&str> = words.split(' ').collect();
+            assert_eq!(parse(&words), Ok(command));
+        }
+        let app = include_str!("../../app/src/window/outcome.rs");
+        for (name, status) in [
+            ("CANCELLED", Status::Cancelled),
+            ("AT_NEXT_START", Status::RawAtNextStart),
+        ] {
+            let line = format!("const {name}: u32 = {};", status.code());
+            assert!(app.contains(&line), "{line}");
+        }
     }
 
     #[test]

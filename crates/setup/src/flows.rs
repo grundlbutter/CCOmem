@@ -664,6 +664,10 @@ pub fn raw(ports: &mut Ports<'_>, switch: Switch) -> Status {
             ports.tell(now, more);
             Status::Done
         }
+        Ok(ended) if ended == Status::RawAtNextStart => {
+            ports.tell(&ended.sentence(), say::RAW_READER_GOES_ON);
+            ended.status
+        }
         Ok(ended) => {
             ports.tell(&ended.sentence(), "");
             ended.status

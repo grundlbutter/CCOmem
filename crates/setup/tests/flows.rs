@@ -1464,6 +1464,22 @@ fn raw_off_asks_nothing() {
     );
 }
 
+/// Without a service nobody can start the reader again that runs now.
+#[test]
+fn a_switch_for_the_next_start_is_said() {
+    for switch in [Switch::On, Switch::Off] {
+        let mut pc = Pc {
+            windows_says: Ok(52),
+            ..pc()
+        };
+        let (status, calls) = pc.go(Flow::Raw(switch));
+        assert_eq!(status, Status::RawAtNextStart);
+        let main = "This holds from the next start of the game reader on.";
+        let last = calls.last().expect("a window");
+        assert_eq!(last, &told(main, say::RAW_READER_GOES_ON));
+    }
+}
+
 #[test]
 fn a_raw_switch_that_failed_is_said() {
     for (says, status, sentence) in [

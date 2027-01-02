@@ -80,6 +80,9 @@ pub enum Status {
     NotAllRemoved,
     /// Raw access could not be switched.
     RawNotSwitched,
+    /// Raw access was switched, and there is no service that could be started again. A reader
+    /// that the person started themselves goes on as before.
+    RawAtNextStart,
     /// Windows could not start the step that needs administrator rights.
     NotStarted,
     /// The step with administrator rights that removes CCOmem left this behind.
@@ -91,7 +94,7 @@ impl Status {
     const LEFT_FROM: u8 = 20;
 
     /// Every status but [`Status::Left`], in the order of its number.
-    pub const ALL: [Status; 20] = [
+    pub const ALL: [Status; 21] = [
         Status::Done,
         Status::Cancelled,
         Status::BadWords,
@@ -112,6 +115,7 @@ impl Status {
         Status::NotAllRemoved,
         Status::RawNotSwitched,
         Status::NotStarted,
+        Status::RawAtNextStart,
     ];
 
     /// The table: the number that the program ends with, and the one sentence for it.
@@ -175,6 +179,7 @@ impl Status {
                 "Windows could not start the step with administrator rights.",
             ),
             Status::Left(left) => (Status::LEFT_FROM + left.0, Status::NotAllRemoved.sentence()),
+            Status::RawAtNextStart => (52, "This holds from the next start of the game reader on."),
         }
     }
 
@@ -290,7 +295,7 @@ mod tests {
     use super::{Ended, Left, Status};
 
     /// The whole table, written out: every number with its sentence.
-    const TABLE: [(u8, &str); 20] = [
+    const TABLE: [(u8, &str); 21] = [
         (0, "Done."),
         (1, "Cancelled: nothing was changed."),
         (2, "The words were not understood."),
@@ -348,6 +353,7 @@ mod tests {
             20,
             "Windows could not start the step with administrator rights.",
         ),
+        (52, "This holds from the next start of the game reader on."),
     ];
 
     #[test]
@@ -360,12 +366,12 @@ mod tests {
         assert_eq!(table, TABLE);
     }
 
-    /// The numbers are 0 to 8 and 10 to 20, each once: no gap in the two runs, and no number
-    /// with two meanings.
+    /// The numbers are 0 to 8, 10 to 20 and 52, after those of a removal, each once: no gap in
+    /// the two runs, and no number with two meanings.
     #[test]
     fn the_table_has_no_gap_and_no_double() {
         let codes: Vec<u8> = Status::ALL.iter().map(|status| status.code()).collect();
-        let expected: Vec<u8> = (0..=8).chain(10..=20).collect();
+        let expected: Vec<u8> = (0..=8).chain(10..=20).chain([52]).collect();
         assert_eq!(codes, expected);
 
         for (at, status) in Status::ALL.iter().enumerate() {
@@ -403,6 +409,7 @@ mod tests {
                 Status::NotAllRemoved => 17,
                 Status::RawNotSwitched => 18,
                 Status::NotStarted => 19,
+                Status::RawAtNextStart => 20,
                 Status::Left(_) => panic!("it has a test of its own"),
             };
             assert_eq!(Status::ALL[at], status);
@@ -436,7 +443,7 @@ mod tests {
         for status in Status::ALL {
             assert_eq!(Status::from_code(u32::from(status.code())), Some(status));
         }
-        for code in (9..10).chain(52..300).chain([u32::MAX, 256, 0x100 + 2]) {
+        for code in (9..10).chain(53..300).chain([u32::MAX, 256, 0x100 + 2]) {
             assert_eq!(Status::from_code(code), None, "{code}");
             assert_eq!(Ended::from_code(code), None, "{code}");
         }

@@ -984,10 +984,15 @@ fn raw_starts_a_running_service_again() {
             all(&[&[switched.as_str(), "service?", "stop", "start"]])
         );
 
-        for state in [ServiceState::Stopped, ServiceState::NotInstalled] {
+        // Without a service a reader may run that the person started. It goes on as before, and
+        // that is said.
+        for (state, status) in [
+            (ServiceState::Stopped, Status::Done),
+            (ServiceState::NotInstalled, Status::RawAtNextStart),
+        ] {
             let mut pc = Fake::new();
             pc.service = state;
-            assert_eq!(raw(&mut pc, on), Status::Done);
+            assert_eq!(raw(&mut pc, on), status);
             assert_eq!(pc.calls, all(&[&[switched.as_str(), "service?"]]));
         }
 
@@ -1061,7 +1066,7 @@ fn each_step_ends_with_its_own_numbers() {
         assert_eq!(numbers(Step::Install(service)), expected);
     }
     for switch in [Switch::On, Switch::Off] {
-        assert_eq!(numbers(Step::Raw(switch)), [0, 19]);
+        assert_eq!(numbers(Step::Raw(switch)), [0, 19, 52]);
     }
     let left: Vec<u32> = [0, 18].into_iter().chain(21..=51).collect();
     assert_eq!(numbers(Step::Uninstall), left);
