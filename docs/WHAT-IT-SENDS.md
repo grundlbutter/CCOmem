@@ -7,25 +7,44 @@ Every byte that leaves your PC because of CCOmem: when, where to, and what is in
 of the game. The game's operators may not allow tools like it. Nothing in it hides from the game or from the
 game's own protection, and nothing ever will. You use it at your own risk.
 
-Version 0.1 is not released. Sending was tested against stand-ins for a site and for Home Assistant on the
-same PC.
+What was tried so far, and what was not, stands in the [README](../README.md) under "The state of the
+project".
 
 ## 1. Nothing before three things happened
 
 No data of your characters goes to a site before all three of these happened on this PC:
 
 1. you agreed to the notice, for that site;
-2. you linked this PC to your account there;
-3. you said yes for the character in question. A character that you were not asked about yet is not sent.
+2. you linked this PC to your account there, and clicked "Yes" at the last question;
+3. you said yes for the character in question. One that waits for your answer is not sent.
 
-Linking itself sends a few things to the site, and none of them is about your characters: the one-time code,
-the public half of a new key, a label for the PC ("My PC" unless you changed it, never the computer's name),
-the program's version, and a check value for the way back. Your own Home Assistant is separate: section 7.
+**How you say yes for a character.** When CCOmem finds a new one, the page Characters in its window asks:
+"Send it" or "Do not send it". "See first what would be sent" shows all of it before you answer. Later you
+change your answer with the tick in the list on that page. In a console, `ccomem characters` asks the same.
 
-**You can stop it, and delete what was sent, yourself.** `ccomem unlink` stops all sending to the site at
-once. Unlinking in your account on the site works from the next upload on: that one still leaves the PC, the
-site refuses it without storing anything of it, and the program then stops. Deleting is in your own hands, in
-your account there: My data, then Options. More in [PRIVACY.md](PRIVACY.md).
+**"Send new characters without asking me"** is a box on that page. It is off until you tick it, and off again
+after each new link. The tick is your yes to every character that CCOmem finds for the first time after it.
+That can also be a friend's character that is played here under your Windows account. It is no yes to one that
+waited already, that you refused, or that a site told this PC to leave out.
+
+**Linking itself** sends a few things to the site, and none of them is about your characters: the one-time
+code, the public half of a new key, a name for the PC ("My PC" unless you change it, never the computer's own
+name), the program's version, and a check value for the way back. Your own Home Assistant is separate:
+section 7.
+
+**You can stop it, and delete what was sent, yourself.** "Unlink this PC", in the CCOmem window under
+Settings, or `ccomem unlink` in a console does this, in this order:
+
+1. It takes the link away on this PC. From then on nothing more is sent to the site. An upload that left a
+   moment before can still arrive.
+2. It tells the site, unless the site ended the link itself. That can take up to a minute. If the site cannot
+   be told, the window says so: then unlink the PC there as well, under My data, then Options.
+3. It deletes this PC's key, whatever the site said, and the copies of what was sent.
+
+Unlinking in your account on the site works from the next upload on: that one still leaves the PC, the site
+refuses it without storing anything of it, and the program then stops. What the site already has stays there
+until you delete it, which is in your own hands, in your account there: My data, then Options. More in
+[PRIVACY.md](PRIVACY.md).
 
 ## 2. Where to, and how often
 
@@ -36,8 +55,9 @@ nowhere else, over HTTPS, and only when Windows accepts the server's certificate
 redirect. (One exception for people who build a site: a site on this PC itself may use plain `http`.)
 
 **At most once a minute**, and only when something changed since the last batch that the site took. One more
-batch goes when the program was started and one of your characters is in the game, even if it has nothing
-new to say. If the site does not answer, the program waits 1, 2, 4, 8 and then 15 minutes between its tries.
+batch goes after each start of the program, once a character that you allowed is in the game, even if it has
+nothing new to say. If the site does not answer, the program waits 1, 2, 4, 8 and then 15 minutes between its
+tries.
 
 ## 3. A whole batch
 
@@ -114,7 +134,7 @@ All times are whole seconds since the start of 1970, in UTC.
 | `program` | the version of CCOmem |
 | `builds`, `serial` | the number of the table of game builds that the program was built with |
 | `full` | whether the batch holds everything that the program knows of the characters you send |
-| `characters` | the characters in this batch: only those that you said yes for, and at most 64 |
+| `characters` | the characters in this batch: only those that you allowed (section 1), and at most 64 |
 | `uid` (of a character) | the character's id in the game |
 | `name` | the character's name |
 | `level` | its level |
@@ -174,11 +194,11 @@ and the name of the program (`CCOmem/0.2.0`). It carries no cookie.
 
 - The name or the password of your game account.
 - Chat, or anything else that somebody wrote.
-- Other players. Version 0.1 sends nothing about them, whatever you chose. The notice has a box, never
-  ticked for you, for sharing what your characters see of other players with a site's Known Players list.
-  Your answer is kept for a later version that can do this.
+- Other players. This version sends nothing about them, whatever you chose. "Contribute to Known Players" is a
+  box in the notice and under Settings, never ticked for you: to share what your characters see of other
+  players with the site's Known Players list. Your answer is only kept.
 - The name of your computer or of your Windows account.
-- A character that you did not say yes for, or that the site said to skip.
+- A character that you did not allow (section 1), or that the site said to skip.
 
 **What a site learns anyway**, as every web server does: the internet address that your PC sends from, and
 the time of each request. From those times it can tell roughly when you play.
@@ -186,8 +206,8 @@ the time of each request. From those times it can tell roughly when you play.
 ## 6. What a site can tell the program
 
 An answer of the site can make the program send **less**: skip a character, wait longer, stop. It can also
-ask for a full batch, which holds only what you allowed anyway, and say that a newer version exists. The
-program then tells you, and downloads nothing.
+ask for a full batch, which holds only what you allowed anyway, and say that a newer version exists. The page
+Status then says so, and nothing is downloaded.
 
 The reader on your PC deletes what it keeps of a skipped character (`WHAT-IT-READS.md`). So a site can have
 the program skip only characters that were in the batch it is answering. Other ids in an answer are ignored.
@@ -196,22 +216,29 @@ No answer can make the program send a character that you did not allow, or anyth
 None can change the address it sends to, make it open an address, run something, or delete its key. The
 rules are in [PROTOCOL.md](PROTOCOL.md), section 6.
 
-**See for yourself:**
+**See for yourself**, in the CCOmem window:
 
-- `ccomem preview` prints the next batch, exactly as it would be sent, and sends nothing. The time in `made`
-  is that of the preview.
-- `ccomem sent` lists the last ten batches that were sent, and `ccomem sent <number>` prints one. They lie
-  in `%LOCALAPPDATA%\CCOmem\sent\` until you unlink.
+- Page Characters, "See first what would be sent" beside a new character: everything that would be sent of it
+  after your yes. Nothing of it is sent then.
+- Page Status, "See it" beside the last upload: what was sent last. Only line breaks and blanks are added.
+
+Or in a console: `ccomem preview` prints the next batch, exactly as it would be sent, and sends nothing. The
+time in `made` is that of the preview. `ccomem sent` lists the last ten batches that were sent, and
+`ccomem sent <number>` prints one. They lie in `%LOCALAPPDATA%\CCOmem\sent\` until you unlink.
 
 ## 7. Home Assistant
 
-This is a choice of its own and needs no link to a site. After `ccomem ha setup`, and while the app runs, it
-sends one kind of message to the address that you gave, and to no other:
+This is a choice of its own and needs no link to a site. You set it up in the CCOmem window, on the page Home
+Assistant, with the address that you use at home and the key of Home Assistant's "Classic Conquer"
+integration. "Connect" sends a test message without any of your data, and CCOmem keeps the address and the key
+only when that one was taken. From then on, while CCOmem runs, also without its window, it sends one kind of
+message to that address, and to no other:
 
 - five totals: the silver of all your characters, the gold of all your warehouses, the Meteors and the
   DragonBalls in the bank, and how many of your characters are online;
 - for each character that the reader knows, at most 64: its name, its level, its silver, and whether it is
-  online. **This includes characters that you never allowed for a site**;
+  online. **This includes characters that you never allowed for a site.** One that a site told this PC to
+  leave out is not among them, for the reader keeps nothing of it;
 - the name and the version of the program, the time, and whether the app is running.
 
 This is a complete message, about the character of section 3 while it is in the game. It is sent without the
@@ -254,13 +281,14 @@ line breaks too.
 | `level` | its level |
 
 It goes out after a change, not more often than every 30 seconds, and at least every 5 minutes. When the app
-ends, it sends one last message that says so. `ccomem ha test` sends a message without any of your data.
+ends, it sends one last message that says so. "Send a test message" sends one without any of your data.
 
 An address inside your own network may start with `http://`. **Then the message and the integration's key
 travel over that network without encryption.** For any other address the program insists on `https://`. The
 program does not know which network the PC is in. On a PC that you take along to another network, the message
-and the key go to whatever answers at that address there. For such a PC use an `https://` address, or run
-`ccomem ha off` before you leave. `ccomem ha setup` says so too when the address starts with `http://`. The
-key is kept on this PC in `ha.bin`, protected by Windows for your Windows account.
+and the key go to whatever answers at that address there. For such a PC use an `https://` address, or click
+"Turn off" before you leave. The page says so too while the address is not encrypted. The key is kept on this
+PC in `ha.bin`, protected by Windows for your Windows account.
 
-`ccomem ha off` ends this and removes the key from the PC. Unlinking from a site does not.
+"Turn off" ends all of this, and removes the address and the key from the PC. Unlinking from a site does not.
+In a console the same is done with `ccomem ha setup`, `ccomem ha test` and `ccomem ha off`.
