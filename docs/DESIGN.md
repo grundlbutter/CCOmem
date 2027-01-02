@@ -45,7 +45,7 @@ The last two are "the app" in this file. The person sees the Windows prompt in t
   ways, as the person chose:
   - "Start with Windows": start type automatic; the service's command is `ccomem-reader.exe service`. It
     stays up, and reads nothing while no program asks (section 3, point 10). The app starts at the person's
-    sign-in as well.
+    sign-in as well; the box under Settings changes that later, and not the service.
   - "Start when I ask": start type manual; the command is `ccomem-reader.exe service --on-demand`. That
     reader ends by itself 30 s after its last pipe client left (60 s after its start if none ever came).
     (A pipe client: a program that holds a connection to one of the reader's pipes open.)
@@ -629,8 +629,8 @@ real game and sends to a real site.
    programs, for "Start when I ask" it takes that entry away. Then the last window says that CCOmem is
    installed, and what is missing, if something is. "Open CCOmem" in it starts `ccomemw.exe show`; "Close"
    starts `ccomemw.exe run` where CCOmem starts with Windows or ran before, and else nothing. After a no to
-   the Windows prompt, or a failure, setup starts the app that it ended again, and the window says when that
-   did not work. Where a program of CCOmem still runs, it says how to end that one.
+   the Windows prompt, or a failure, the app is started again if it ran before, and the window says so when
+   that did not work. Where a program of CCOmem still runs, it says how to end that one.
 
 A setup program that was itself started with administrator rights installs in one go. It ends no running app
 before, so it ends with 12 while one runs, and it starts none after: the last window says that the person
@@ -707,10 +707,9 @@ prompt.
 
 Every program first limits where Windows may load libraries from to the system folder. Then it asks Windows to
 leave its heap memory out of error reports; when Windows refuses that, the reader does not start, and the
-other programs go on. No elevated step works in a temporary folder or follows a link when it creates or
-deletes a folder. Even so, one point is open: started from a download folder, setup may load a library that
-somebody planted beside it. Until that is closed, the instructions say to start setup from a new, empty
-folder.
+other programs go on. One point is open: started from a download folder, setup may load a library that
+somebody planted beside it, before its own first line runs. Until that is closed, the instructions say to
+start setup from a new, empty folder.
 
 ## 10. Not in this version
 
