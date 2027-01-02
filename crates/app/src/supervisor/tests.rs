@@ -127,7 +127,7 @@ fn a_changed_file_is_noticed() {
 
 /// The work has what it needs: no loop runs, and the proof that this is the one app.
 #[test]
-fn work_without_the_loop_waits_for_its_rest() {
+fn work_waits_until_the_loop_rests() {
     let test = Test::new(agree);
     let resting = || test.supervisor.inside.lock().resting;
     let gave = test.supervisor.without_loop(|_held: &Held| {
@@ -177,7 +177,7 @@ fn after_the_end_work_is_still_done() {
 /// The site is not asked again and again after it ended a link, also where the disk took no word
 /// of that. Another link, and Home Assistant, still give something to do.
 #[test]
-fn an_end_that_could_not_be_kept_still_counts() {
+fn an_end_that_was_not_kept_counts() {
     let folder = folder();
     let home = Home::new(folder.clone());
     let key_id = |byte| b64u_encode(&[byte; 32]);

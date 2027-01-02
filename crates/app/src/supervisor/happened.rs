@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn who_is_new_and_what_was_answered_is_told_once() {
+    fn what_is_new_is_told_once() {
         let mut happened = Happened::since(5);
         let waits = |uid, name| character(uid, name, Choice::NotAsked);
         let first = shown(10, vec![waits(1, "Alpha"), waits(2, "Bravo")]);
