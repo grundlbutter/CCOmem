@@ -19,7 +19,7 @@ use crate::target::{
 const SETTING: &str = "ha";
 
 /// The address that Home Assistant has in most homes.
-const USUAL_ADDRESS: &str = "http://homeassistant.local:8123";
+pub const USUAL_ADDRESS: &str = "http://homeassistant.local:8123";
 
 /// How often a person is asked for the address, and for the key, before the setup ends.
 const TRIES: usize = 3;
@@ -52,8 +52,12 @@ pub enum SetupOutcome {
     BadAddress(BadAddress),
     /// No key that was typed could be taken. Nothing was saved.
     BadKey,
-    /// The test message was answered, but not taken. Nothing was saved.
+    /// The test message was answered, but not taken. Nothing was saved. Where something else
+    /// answered, the key is not known there.
     NotTaken(Verdict),
+    /// The same, and the address is not one of the person's own network. Home Assistant gives
+    /// that answer to a right key too when the message comes from outside. Nothing was saved.
+    FromOutside,
     /// The test message got no answer. Nothing was saved.
     NoAnswer(WebFailure),
     /// The test message was taken, but the address or the key could not be saved.
@@ -108,36 +112,59 @@ pub fn ha_setup(
         console.say(NOT_ENCRYPTED);
     }
     console.say(&format!("Sending a test message to {address}"));
-    let target = webhook(&address, &key);
-    let result = post(web, &target, &test_message(), TIME_LIMIT_MS);
+    let result = try_out(web, &address, &key);
     if result != Ok(Verdict::Taken) {
         console.say(&told(&result));
         console.say(NOTHING_SAVED);
-        return match result {
-            Ok(verdict) => SetupOutcome::NotTaken(verdict),
-            Err(failure) => SetupOutcome::NoAnswer(failure),
-        };
+        return not_taken(&address, result);
     }
-
-    // What is kept now, so that it can be put back.
-    let before = keyfile.load();
-    let setting = json!({"address": address.as_str(), "on": true});
-    let saved = keyfile
-        .save(key.expose().as_bytes())
-        .and_then(|()| store.set(SETTING, Some(setting)));
-    match saved {
+    match keep(&address, &key, store, keyfile) {
         Ok(()) => {
             console.say(CONNECTED);
             SetupOutcome::Connected
         }
-        Err(error) => {
-            let left = put_back(keyfile, before);
+        Err((error, left)) => {
             console.say(&format!(
                 "The connection works, but it could not be saved. {left}"
             ));
             SetupOutcome::NotSaved(error)
         }
     }
+}
+
+/// Sends the test message to this address with this key.
+pub(crate) fn try_out(
+    web: &dyn Web,
+    address: &HaAddress,
+    key: &HaKey,
+) -> Result<Verdict, WebFailure> {
+    post(web, &webhook(address, key), &test_message(), TIME_LIMIT_MS)
+}
+
+/// How a setup ends whose test message was not taken.
+pub(crate) fn not_taken(address: &HaAddress, result: Result<Verdict, WebFailure>) -> SetupOutcome {
+    match result {
+        Ok(Verdict::SomethingElseAnswered) if !address.is_at_home() => SetupOutcome::FromOutside,
+        Ok(verdict) => SetupOutcome::NotTaken(verdict),
+        Err(failure) => SetupOutcome::NoAnswer(failure),
+    }
+}
+
+/// Saves the address and the key. When that fails, things are as they were before, and the
+/// error comes with a sentence that says how they are.
+pub(crate) fn keep(
+    address: &HaAddress,
+    key: &HaKey,
+    store: &mut dyn Store,
+    keyfile: &mut dyn KeyFile,
+) -> Result<(), (StoreError, &'static str)> {
+    // What is kept now, so that it can be put back.
+    let before = keyfile.load();
+    let setting = json!({"address": address.as_str(), "on": true});
+    keyfile
+        .save(key.expose().as_bytes())
+        .and_then(|()| store.set(SETTING, Some(setting)))
+        .map_err(|error| (error, put_back(keyfile, before)))
 }
 
 /// Asks for the address and the key. Gives how the setup ended when there is no good answer.
@@ -276,18 +303,21 @@ pub fn load(store: &dyn Store, keyfile: &dyn KeyFile) -> Option<Target> {
 /// What is saved, read as strictly as what a person types. The key file is looked at only
 /// when there is a good address. The error is one of the key file.
 fn saved(store: &dyn Store, keyfile: &dyn KeyFile) -> Result<Option<Target>, StoreError> {
-    let setting = store.get(SETTING);
-    let part = |name: &str| setting.as_ref().and_then(|setting| setting.get(name));
-    if part("on") != Some(&Value::Bool(true)) {
-        return Ok(None);
-    }
-    let address = part("address").and_then(Value::as_str);
-    let Some(address) = address.and_then(|text| HaAddress::parse(text).ok()) else {
+    let Some(address) = saved_address(store) else {
         return Ok(None);
     };
     let secret = keyfile.load()?;
     let key = secret.and_then(|bytes| HaKey::parse(std::str::from_utf8(&bytes).ok()?).ok());
     Ok(key.map(|key| webhook(&address, &key)))
+}
+
+/// The address that is saved, when Home Assistant is on and the address is a good one.
+pub(crate) fn saved_address(store: &dyn Store) -> Option<HaAddress> {
+    let setting = store.get(SETTING)?;
+    if setting.get("on") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    HaAddress::parse(setting.get("address")?.as_str()?).ok()
 }
 
 /// What came of a test message, in one plain line.

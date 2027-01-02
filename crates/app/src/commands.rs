@@ -346,6 +346,8 @@ fn ha_command(command: &Command, outside: &Outside, home: &Home) -> bool {
             let done = ha_setup(&mut console, outside.ha_web, &mut store, &mut key_file);
             let connected = done == SetupOutcome::Connected;
             if connected {
+                // What came of messages to the one before says nothing of this one.
+                home.forget_tried();
                 startstop::something_to_send(outside, home);
             }
             connected
