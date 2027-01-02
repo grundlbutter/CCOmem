@@ -20,6 +20,7 @@ pub mod names;
 pub mod plan;
 pub mod sentences;
 pub mod sha256;
+pub mod shortcut;
 pub mod status;
 pub mod wiring;
 pub mod words;
