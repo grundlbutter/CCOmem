@@ -9,6 +9,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::ptr::null;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_CANT_ACCESS_FILE, ERROR_FILE_NOT_FOUND, ERROR_FILE_TOO_LARGE, ERROR_GEN_FAILURE,
@@ -24,6 +26,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use crate::access::{about, attributes};
 use crate::text::wide;
 use crate::{last_error, Result, WinError};
+
+/// The time between two looks at a file that is in use.
+const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
 
 /// Whether there is anything in this place, a link included.
 pub fn exists(path: &Path) -> Result<bool> {
@@ -52,6 +57,20 @@ pub fn in_use(path: &Path) -> Result<bool> {
         }
         Err(error) => missing_is(error, false),
     }
+}
+
+/// Whether a file is still in use after a while of at most this length. A program that ends gives
+/// back what it held a moment before Windows lets go of its file, so one look can come too early.
+/// It comes back as soon as the file is free.
+pub fn stays_in_use(path: &Path, longest: Duration) -> Result<bool> {
+    let began = Instant::now();
+    while in_use(path)? {
+        if began.elapsed() >= longest {
+            return Ok(true);
+        }
+        sleep(BETWEEN_LOOKS);
+    }
+    Ok(false)
 }
 
 /// Writes a new file and flushes it to the disk. Nobody else can open it meanwhile. A file
@@ -241,10 +260,12 @@ pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use super::{
         exists, holds_only, in_use, mark_for_removal_at_restart, read_whole, remove_empty_folder,
-        remove_file, replace, same_file, write_new, HeldFile,
+        remove_file, replace, same_file, stays_in_use, write_new, HeldFile,
     };
     use crate::{is_elevated, own_file, system_folder};
 
@@ -379,6 +400,30 @@ pub(crate) mod tests {
 
         let own = own_file().expect("this program's file");
         assert_eq!(in_use(&own), Ok(true), "a program that is running");
+    }
+
+    /// The wait ends when the file is free, and after its limit when it is not.
+    #[test]
+    fn a_file_has_a_while_to_become_free() {
+        let test = TestFolder::new();
+        let file = test.0.join("a.exe");
+        fs::write(&file, b"MZ").expect("a file");
+        let long = Duration::from_secs(60);
+        assert_eq!(stays_in_use(&file, Duration::ZERO), Ok(false));
+
+        let held = fs::File::open(&file).expect("it opens");
+        let began = Instant::now();
+        assert_eq!(stays_in_use(&file, Duration::from_millis(300)), Ok(true));
+        assert!(began.elapsed() >= Duration::from_millis(300));
+
+        let holder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let began = Instant::now();
+        assert_eq!(stays_in_use(&file, long), Ok(false));
+        assert!(began.elapsed() < long / 2, "it did not wait to its limit");
+        holder.join().expect("it ended");
     }
 
     #[test]
