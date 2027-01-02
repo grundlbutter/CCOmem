@@ -45,7 +45,8 @@ pub struct Supervisor {
 struct Inside {
     start: Start,
     held: Arc<Held>,
-    wake: Wake,
+    /// Tells the window that something new is to be shown.
+    wake: Box<dyn Fn() + Send + Sync>,
     now: Mutex<Now>,
     changed: Condvar,
 }
@@ -76,6 +77,10 @@ impl Supervisor {
     /// send to, and starts again when that comes true. `held` shows that this is the one app of
     /// this Windows account. `wake` is used whenever something new is to be shown.
     pub fn start(start: Start, held: Arc<Held>, wake: Wake) -> Supervisor {
+        Supervisor::telling(start, held, Box::new(move || wake.redraw()))
+    }
+
+    fn telling(start: Start, held: Arc<Held>, wake: Box<dyn Fn() + Send + Sync>) -> Supervisor {
         let inside = Arc::new(Inside {
             start,
             held,
@@ -426,7 +431,7 @@ impl Inside {
         {
             now.shown = new;
             drop(now);
-            self.wake.redraw();
+            (self.wake)();
         }
     }
 }
@@ -481,3 +486,6 @@ fn kept_facts(home: &Home) -> Facts {
         ..Facts::default()
     }
 }
+
+#[cfg(test)]
+mod tests;

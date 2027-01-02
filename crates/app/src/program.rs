@@ -132,6 +132,37 @@ impl Start {
     }
 }
 
+#[cfg(test)]
+impl Start {
+    /// For a test that runs threads of the program: the same as in the program, with the files
+    /// in this folder.
+    pub(crate) fn in_folder(folder: PathBuf) -> Start {
+        Start::with_options(folder, &[])
+    }
+
+    /// The same, with a stand-in for the reader that this test program plays at the pipe.
+    #[cfg(feature = "stand-in")]
+    pub(crate) fn with_stand_in(folder: PathBuf, pipe: &str) -> Start {
+        let own = std::env::current_exe().unwrap();
+        Start::with_options(folder, &["--stand-in", pipe, own.to_str().unwrap()])
+    }
+
+    fn with_options(folder: PathBuf, options: &[&str]) -> Start {
+        let text = folder.to_str().unwrap();
+        let more: &[&str] = match cfg!(feature = "stand-in") {
+            true => &["--home", text, "--no-browser", "--no-window"],
+            false => &[],
+        };
+        let words = [options, more].concat();
+        let real = match cfg!(feature = "stand-in") {
+            true => PathBuf::from("C:\\real"),
+            false => folder.clone(),
+        };
+        let started = begin(&words, real).unwrap();
+        started.0
+    }
+}
+
 /// A build for a release takes every word as one of the command, and has its
 /// files in the person's own folder.
 #[cfg(not(feature = "stand-in"))]

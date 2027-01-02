@@ -118,6 +118,8 @@ pub struct Has {
     pub book: Book,
     /// What it counts, if it says so.
     pub counts: Option<Counts>,
+    /// What it answers instead when it is asked for them and for the clients.
+    pub counts_error: Option<ReaderError>,
     pub connects: usize,
     pub books: usize,
     /// The ids after `skip` and `unskip`.
@@ -131,6 +133,10 @@ impl FakeReader {
     pub fn or_error<T>(&self, answer: T) -> Result<T, ReaderError> {
         self.0.borrow().error.map_or(Ok(answer), Err)
     }
+
+    fn for_the_window(&self) -> Result<(), ReaderError> {
+        self.0.borrow().counts_error.map_or(Ok(()), Err)
+    }
 }
 
 impl Reader for FakeReader {
@@ -140,10 +146,12 @@ impl Reader for FakeReader {
     }
 
     fn counts(&mut self) -> Result<Option<Counts>, ReaderError> {
+        self.for_the_window()?;
         self.or_error(self.0.borrow().counts)
     }
 
     fn clients(&mut self) -> Result<Vec<GameClient>, ReaderError> {
+        self.for_the_window()?;
         let client = |image, character: Option<u64>| GameClient {
             known: character.is_some(),
             image: Some(image),
@@ -242,6 +250,7 @@ impl Pc {
                     characters: vec![character(ALPHA, "Alpha", 5)],
                 },
                 counts: None,
+                counts_error: None,
                 connects: 0,
                 books: 0,
                 skipped: vec![],

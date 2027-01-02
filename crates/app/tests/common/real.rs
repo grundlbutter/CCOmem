@@ -360,14 +360,6 @@ impl Drop for Pc {
     }
 }
 
-pub fn names(body: &Value) -> Vec<&str> {
-    let characters = body["characters"].as_array().unwrap();
-    characters
-        .iter()
-        .map(|one| one["name"].as_str().unwrap())
-        .collect()
-}
-
 pub fn without_made(mut body: Value) -> Value {
     body.as_object_mut().unwrap().remove("made").unwrap();
     body
