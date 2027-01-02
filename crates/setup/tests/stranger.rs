@@ -59,6 +59,8 @@ impl Windows for &Outside {
             box_ticked: false,
         })
     }
+    fn at_work(&mut self, _: &str) {}
+    fn work_is_done(&mut self) {}
 }
 
 impl Rights for &Outside {
@@ -89,6 +91,9 @@ impl Starter for &Outside {
 }
 
 impl OwnFolder for &Outside {
+    fn has_running_app(&self) -> bool {
+        panic!("nobody looks with these rights")
+    }
     fn remove(&mut self) -> bool {
         panic!("this is no removal")
     }

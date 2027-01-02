@@ -82,6 +82,19 @@ pub const BEFORE_WINDOWS_ASKS: &str =
 /// Said in a window when the person answered Windows' question for permission with no.
 pub const NOTHING_INSTALLED: &str = "Nothing was installed.";
 
+/// Said under it after a cancel in the notice.
+pub const TO_INSTALL_AGREE: &str = "To install CCOmem, start setup again and click I agree.";
+
+/// Said under it after a cancel on the page with the choices.
+pub const TO_INSTALL_PRESS: &str = "To install CCOmem, start setup again and click Install.";
+
+/// Said under it after a no to Windows' question for permission.
+pub const TO_INSTALL_ALLOW: &str =
+    "To install CCOmem, start setup again and answer Windows' question with Yes.";
+
+/// What the window says that stands there while setup is at work.
+pub const INSTALLING: &str = "Installing CCOmem. This takes up to a minute.";
+
 /// The large line of the last window of an install.
 pub const INSTALLED: &str = "CCOmem is installed.";
 
@@ -89,39 +102,19 @@ pub const INSTALLED: &str = "CCOmem is installed.";
 /// true for a person who is new to CCOmem and for one whose link from before still stands.
 pub const SENT_WHILE_LINKED: &str =
     "CCOmem sends to the site only while this PC is linked, and only the characters you said \
-     yes to. If this PC was linked before, or Home Assistant was set up before, that goes on \
-     whenever CCOmem runs. You can unlink and delete your data at any time, in your account on \
-     the site.";
-
-/// Added to it for a person who ticked the box for Home Assistant.
-pub const SENT_TO_HOME_ASSISTANT: &str =
-    "Once you have set up Home Assistant, it gets the names, levels and silver of all your \
-     characters, who is online, and your totals. That needs no link and no yes for a character.";
+     yes to. If this PC was linked before, it still is, and Home Assistant stays as you set it \
+     up. You can unlink and delete your data at any time, in your account on the site.";
 
 /// Added to it: nothing of CCOmem is to be seen after an install, so this says where to look.
-/// A path between quotes is a command in Command Prompt, and not in every other console.
-pub fn the_command(command: &str) -> String {
-    format!("To see how CCOmem stands, open a new Command Prompt window and type: {command}")
-}
-
-/// Added to it when a running CCOmem was ended before the install and setup does not start it
-/// again. The sentence before this one says where to type.
-pub fn not_running_to_start(command: &str) -> String {
-    format!("{NOT_RUNNING_NOW} To start it: {command}")
-}
-
-/// The same where nothing came of an install, and no sentence before it says where to type.
-pub fn start_it_yourself(command: &str) -> String {
-    format!("{NOT_RUNNING_NOW} To start it, open a new Command Prompt window and type: {command}")
-}
+pub const IN_THE_START_MENU: &str = "You find CCOmem in the Start menu at any time.";
 
 /// Stands first when the reader's service did not start.
 pub const RESTART_FOR_THE_READER: &str =
     "CCOmem works only while its reader runs. Restart this PC: Windows then starts the reader. \
      If CCOmem still does not find it, start setup once more.";
 
-/// The button of the last window that starts the linking of this PC.
-pub const LINK_NOW_BUTTON: &str = "Link this PC now";
+/// The button of the last window of an install that opens the app's window.
+pub const OPEN_BUTTON: &str = "Open CCOmem";
 
 /// The button that closes a window that only tells something.
 pub const CLOSE_BUTTON: &str = "Close";
@@ -148,26 +141,25 @@ pub const APP_NOT_STARTED: &str =
 
 /// Added in the last window of an install when setup itself has administrator rights. The
 /// app talks to a site and must not have them, so setup does not start it then.
-pub fn app_not_started_with_rights(command: &str) -> String {
-    format!(
-        "Setup was started with administrator rights. CCOmem must not run with them, so setup \
-         does not start it. To link this PC, open a new, ordinary Command Prompt window and \
-         type: {command}"
-    )
-}
+pub const NOT_OPENED_WITH_RIGHTS: &str =
+    "Setup was started with administrator rights. CCOmem must not run with them, so setup does \
+     not open it.";
+
+/// Said after that.
+pub const OPEN_IT_YOURSELF: &str = "Open CCOmem from the Start menu.";
+
+/// Said in its place when the Start menu has no entry for it.
+pub const SETUP_CAN_OPEN_IT: &str =
+    "Start setup again with an ordinary double-click, not with \"Run as administrator\": then it \
+     can open CCOmem.";
 
 /// Added to it. In the person's own folder any program of theirs can put a link that leads
 /// somewhere else, so a process with these rights does not write there.
 pub const NOTHING_KEPT_WITH_RIGHTS: &str =
     "Setup with administrator rights writes nothing into your own folders, so your answers in \
-     this setup were not kept. CCOmem shows you the notice again, with the question about other \
-     players, before it does anything for the first time. If you agreed to it before, that \
+     this setup were not kept. CCOmem shows you the notice once more, with the question about \
+     other players, before it does anything for the first time. If you agreed to it before, that \
      answer still counts.";
-
-/// Added to it for a person who ticked the box for Home Assistant.
-pub fn home_assistant_yourself(command: &str) -> String {
-    format!("To set up Home Assistant, type there: {command}")
-}
 
 /// Added to it for a person who chose "Start with Windows".
 pub const STARTS_AT_NEXT_SIGN_IN: &str =
@@ -177,20 +169,22 @@ pub const STARTS_AT_NEXT_SIGN_IN: &str =
 /// Added to the sentence of a step that ended after the programs were put in place.
 pub const PROGRAMS_ARE_THERE: &str =
     "CCOmem's programs are in the program folder already. Setup can finish only when what \
-     stopped it is gone: then start it again. To remove the programs, start setup with the \
-     word uninstall.";
+     stopped it is gone: then start it again. To remove the programs, open Windows' Settings, \
+     Apps, Installed apps, and uninstall CCOmem there. If it is not in that list, an \
+     administrator can delete the folder %ProgramFiles%\\CCOmem.";
 
-/// Added to the sentence of a step that found a program of CCOmem running. The one that reads
-/// and sends in the background has no window that a person could close.
-pub fn end_it_first(command: &str) -> String {
-    format!(
-        "Close every CCOmem window, and sign out other Windows accounts that run CCOmem. To end \
-         a CCOmem without a window, open a new Command Prompt window and type: {command}"
-    )
-}
+/// Added to the sentence of a step that found a program of CCOmem running, although setup had the
+/// one of this Windows account end before.
+pub const END_IT_FIRST: &str =
+    "CCOmem is still open. Click the small arrow beside the clock, right-click the CCOmem icon \
+     and choose Quit CCOmem. Close every console window of CCOmem. If somebody else is signed in \
+     to this PC, close it there too, or restart this PC. Then start setup again.";
 
-/// Said after that.
-pub const THEN_SETUP_AGAIN: &str = "Then start setup again.";
+/// The same when setup itself has administrator rights. Then it ended no CCOmem before.
+pub const END_IT_WITHOUT_RIGHTS: &str =
+    "CCOmem is still running. Start setup again with an ordinary double-click, not with \"Run as \
+     administrator\": then it ends CCOmem by itself. Or open CCOmem and choose Quit CCOmem under \
+     Settings.";
 
 /// Added to the sentence of a step that did not come to its end.
 pub const NOT_KNOWN_HOW_FAR: &str =
@@ -232,13 +226,17 @@ pub const NOT_UNLINKED: &str =
 pub const ALREADY_UNLINKED: &str =
     "This PC is unlinked already. To send again, you have to link it again.";
 
-/// Added to a removal that ended early, and to an install that left CCOmem in a state in which
-/// it may not start, when a running CCOmem was ended before that.
+/// Added to an install that nothing came of, when a running CCOmem was ended before that and could
+/// not be started again. The Start menu may have no entry for that one.
 pub const NOT_RUNNING_NOW: &str = "CCOmem is not running now.";
 
-/// Added to a removal that ended early, when the sign-in entry was removed before that.
-pub const NO_LONGER_AT_SIGN_IN: &str =
-    "CCOmem no longer starts when you sign in to Windows. To change that, run setup again.";
+/// The same for a removal that ended early.
+pub const OPEN_IT_AGAIN: &str = "CCOmem is not running now. Open it from the Start menu.";
+
+/// Added to the sentence of a removal that did not come to its end.
+pub const REMOVED_IN_PART: &str =
+    "How far it came is not known, so parts of CCOmem may be gone. To remove the rest, install \
+     CCOmem again, and then uninstall it in Windows' Settings, Apps, Installed apps.";
 
 /// Said when the box was ticked and this PC could not be unlinked: the files say which key
 /// is CCOmem's, so they stay with it.
@@ -281,14 +279,14 @@ pub const DATA_LEFT: &str =
 
 /// Added to it when the service could not be removed.
 pub const SERVICE_LEFT: &str =
-    "The reader's service could not be removed, and Windows may still list it. Restart \
-     this PC, and then start setup with the word uninstall again.";
+    "The reader's service could not be removed, and Windows may still list it. Restart this PC. \
+     If it is still there then, install CCOmem again, and uninstall it once more.";
 
 /// Added to it when what setup wrote about CCOmem for the whole PC could not be removed.
 pub const ENTRY_LEFT: &str =
-    "CCOmem's entry among the installed programs, its switch for raw access, or its folder in \
-     Windows' search path could not be removed. Start setup with the word uninstall again to \
-     remove it.";
+    "CCOmem's entry among the installed programs or in the Start menu, its switch for raw \
+     access, or its folder in Windows' search path could not be removed. To remove it, install \
+     CCOmem again, and uninstall it once more.";
 
 /// Added to it when the install folder stays.
 pub const PROGRAM_FOLDER_LEFT: &str =
@@ -667,41 +665,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_sentences_with_a_command() {
-        assert_eq!(
-            the_command("ccomem status"),
-            "To see how CCOmem stands, open a new Command Prompt window and type: ccomem status"
-        );
-        assert_eq!(
-            end_it_first("ccomem stop"),
-            "Close every CCOmem window, and sign out other Windows accounts that run CCOmem. To \
-             end a CCOmem without a window, open a new Command Prompt window and type: ccomem \
-             stop"
-        );
-        assert_eq!(
-            not_running_to_start("ccomem start"),
-            "CCOmem is not running now. To start it: ccomem start"
-        );
-        assert_eq!(
-            start_it_yourself("ccomem start"),
-            "CCOmem is not running now. To start it, open a new Command Prompt window and type: \
-             ccomem start"
-        );
-        assert_eq!(
-            app_not_started_with_rights("ccomem link"),
-            "Setup was started with administrator rights. CCOmem must not run with them, so \
-             setup does not start it. To link this PC, open a new, ordinary Command Prompt \
-             window and type: ccomem link"
-        );
-        assert_eq!(
-            home_assistant_yourself("ccomem ha setup"),
-            "To set up Home Assistant, type there: ccomem ha setup"
-        );
-    }
-
     /// Every fixed sentence of the windows, with its full text.
-    const OF_THE_WINDOWS: [(&str, &str); 57] = [
+    const OF_THE_WINDOWS: [(&str, &str); 66] = [
         (WINDOW_TITLE, "CCOmem setup"),
         (
             NOTICE_NOT_SHOWN,
@@ -726,24 +691,35 @@ mod tests {
         (NOTHING_INSTALLED, "Nothing was installed."),
         (INSTALLED, "CCOmem is installed."),
         (
-            SENT_WHILE_LINKED,
-            "CCOmem sends to the site only while this PC is linked, and only the characters you \
-             said yes to. If this PC was linked before, or Home Assistant was set up before, \
-             that goes on whenever CCOmem runs. You can unlink and delete your data at any time, \
-             in your account on the site.",
+            TO_INSTALL_AGREE,
+            "To install CCOmem, start setup again and click I agree.",
         ),
         (
-            SENT_TO_HOME_ASSISTANT,
-            "Once you have set up Home Assistant, it gets the names, levels and silver of all \
-             your characters, who is online, and your totals. That needs no link and no yes for \
-             a character.",
+            TO_INSTALL_PRESS,
+            "To install CCOmem, start setup again and click Install.",
+        ),
+        (
+            TO_INSTALL_ALLOW,
+            "To install CCOmem, start setup again and answer Windows' question with Yes.",
+        ),
+        (INSTALLING, "Installing CCOmem. This takes up to a minute."),
+        (
+            SENT_WHILE_LINKED,
+            "CCOmem sends to the site only while this PC is linked, and only the characters you \
+             said yes to. If this PC was linked before, it still is, and Home Assistant stays as \
+             you set it up. You can unlink and delete your data at any time, in your account on \
+             the site.",
+        ),
+        (
+            IN_THE_START_MENU,
+            "You find CCOmem in the Start menu at any time.",
         ),
         (
             RESTART_FOR_THE_READER,
             "CCOmem works only while its reader runs. Restart this PC: Windows then starts the \
              reader. If CCOmem still does not find it, start setup once more.",
         ),
-        (LINK_NOW_BUTTON, "Link this PC now"),
+        (OPEN_BUTTON, "Open CCOmem"),
         (CLOSE_BUTTON, "Close"),
         (
             CHOICES_NOT_KEPT,
@@ -765,9 +741,20 @@ mod tests {
             "CCOmem is installed, but it could not be started now. You can start it yourself.",
         ),
         (
+            NOT_OPENED_WITH_RIGHTS,
+            "Setup was started with administrator rights. CCOmem must not run with them, so \
+             setup does not open it.",
+        ),
+        (OPEN_IT_YOURSELF, "Open CCOmem from the Start menu."),
+        (
+            SETUP_CAN_OPEN_IT,
+            "Start setup again with an ordinary double-click, not with \"Run as administrator\": \
+             then it can open CCOmem.",
+        ),
+        (
             NOTHING_KEPT_WITH_RIGHTS,
             "Setup with administrator rights writes nothing into your own folders, so your \
-             answers in this setup were not kept. CCOmem shows you the notice again, with the \
+             answers in this setup were not kept. CCOmem shows you the notice once more, with the \
              question about other players, before it does anything for the first time. If you \
              agreed to it before, that answer still counts.",
         ),
@@ -779,10 +766,23 @@ mod tests {
         (
             PROGRAMS_ARE_THERE,
             "CCOmem's programs are in the program folder already. Setup can finish only when \
-             what stopped it is gone: then start it again. To remove the programs, start setup \
-             with the word uninstall.",
+             what stopped it is gone: then start it again. To remove the programs, open Windows' \
+             Settings, Apps, Installed apps, and uninstall CCOmem there. If it is not in that \
+             list, an administrator can delete the folder %ProgramFiles%\\CCOmem.",
         ),
-        (THEN_SETUP_AGAIN, "Then start setup again."),
+        (
+            END_IT_FIRST,
+            "CCOmem is still open. Click the small arrow beside the clock, right-click the CCOmem \
+             icon and choose Quit CCOmem. Close every console window of CCOmem. If somebody else \
+             is signed in to this PC, close it there too, or restart this PC. Then start setup \
+             again.",
+        ),
+        (
+            END_IT_WITHOUT_RIGHTS,
+            "CCOmem is still running. Start setup again with an ordinary double-click, not with \
+             \"Run as administrator\": then it ends CCOmem by itself. Or open CCOmem and choose \
+             Quit CCOmem under Settings.",
+        ),
         (
             NOT_KNOWN_HOW_FAR,
             "How far it came is not known, so CCOmem may be installed in part. Start setup \
@@ -818,11 +818,16 @@ mod tests {
             "This PC is unlinked already. To send again, you have to link it again.",
         ),
         (
-            NO_LONGER_AT_SIGN_IN,
-            "CCOmem no longer starts when you sign in to Windows. To change that, run setup \
-             again.",
+            REMOVED_IN_PART,
+            "How far it came is not known, so parts of CCOmem may be gone. To remove the rest, \
+             install CCOmem again, and then uninstall it in Windows' Settings, Apps, Installed \
+             apps.",
         ),
         (NOT_RUNNING_NOW, "CCOmem is not running now."),
+        (
+            OPEN_IT_AGAIN,
+            "CCOmem is not running now. Open it from the Start menu.",
+        ),
         (
             OWN_FILES_AND_KEY_LEFT,
             "So that the key is not lost sight of, your own CCOmem files and the key are \
@@ -862,14 +867,14 @@ mod tests {
         ),
         (
             SERVICE_LEFT,
-            "The reader's service could not be removed, and Windows may still list it. \
-             Restart this PC, and then start setup with the word uninstall again.",
+            "The reader's service could not be removed, and Windows may still list it. Restart \
+             this PC. If it is still there then, install CCOmem again, and uninstall it once more.",
         ),
         (
             ENTRY_LEFT,
-            "CCOmem's entry among the installed programs, its switch for raw access, or its \
-             folder in Windows' search path could not be removed. Start setup with the word \
-             uninstall again to remove it.",
+            "CCOmem's entry among the installed programs or in the Start menu, its switch for raw \
+             access, or its folder in Windows' search path could not be removed. To remove it, \
+             install CCOmem again, and uninstall it once more.",
         ),
         (
             PROGRAM_FOLDER_LEFT,

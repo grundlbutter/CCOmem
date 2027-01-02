@@ -41,6 +41,9 @@ pub const ENTRY: &str = "CCOmem";
 /// The settings file in CCOmem's folder of a person.
 pub const SETTINGS_FILE: &str = "settings.json";
 
+/// The file in the same folder that a CCOmem that runs holds for as long as it does.
+pub const RUNNING_FILE: &str = "run.lock";
+
 /// The key of the settings under which the choice of start is kept.
 pub const START_KEY: &str = "start";
 
@@ -173,22 +176,6 @@ pub fn start_menu_command(install_folder: &FolderPath) -> String {
     command(install_folder.as_str(), QUIET_APP_FILE, SHOW_WORD)
 }
 
-/// What a person types into a console to start the app with these words: its name alone where a
-/// console finds it on the search path, and else its whole path.
-pub fn typed_command(install_folder: &FolderPath, by_name: bool, words: &[&str]) -> String {
-    let words = words.join(" ");
-    match APP_FILE.strip_suffix(".exe") {
-        Some(name) if by_name => format!("{name} {words}"),
-        _ => command(install_folder.as_str(), APP_FILE, &words),
-    }
-}
-
-/// The word that the app is started with to say how it stands.
-pub(crate) const STATUS_WORD: &str = "status";
-
-/// The word that the app is started with to go on in the background.
-pub(crate) const START_WORD: &str = "start";
-
 /// The word that the installed setup program is started with to remove CCOmem.
 pub(crate) const UNINSTALL_WORD: &str = "uninstall";
 
@@ -199,17 +186,11 @@ pub(crate) const RUN_WORD: &str = "run";
 /// when there is one.
 pub(crate) const SHOW_WORD: &str = "show";
 
-/// The word that the app is started with to link this PC to an account.
-pub(crate) const LINK_WORD: &str = "link";
-
 /// The word that the app is started with to end the one that runs for this account.
 pub(crate) const STOP_WORD: &str = "stop";
 
 /// The word that the app is started with to end that link.
 pub(crate) const UNLINK_WORD: &str = "unlink";
-
-/// The words that the app is started with to set up Home Assistant.
-pub(crate) const HOME_ASSISTANT_WORDS: [&str; 2] = ["ha", "setup"];
 
 #[cfg(test)]
 mod tests {
