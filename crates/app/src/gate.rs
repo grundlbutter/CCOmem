@@ -11,7 +11,7 @@ use crate::address::{Address, Site};
 use crate::outside::{Outside, Window};
 use crate::ports::{Asking, Seconds};
 use crate::reader::{Reader, ReaderError, Readers};
-use crate::state::{Home, Link};
+use crate::state::{Home, Link, StateError};
 use crate::web::{Web, WebError};
 use ccomem_notice::{
     needs_notice, run_notice, stored_decision, Answer, ConsoleForm, Notice, NoticeError, NoticeUi,
@@ -34,6 +34,15 @@ pub(crate) fn shares(home: &Home, site: &Site) -> bool {
     home.store().is_ok_and(|store| {
         agreed(&store, site) && stored_decision(&store).is_some_and(|decision| decision.share)
     })
+}
+
+/// Changes the choice about sharing in an answer that stands. `false` when there is none for the
+/// site in use: this never makes one.
+///
+/// It is not there yet, and nothing calls it. Package C puts the real one in its place.
+pub fn set_share(home: &Home, on: bool) -> Result<bool, StateError> {
+    let _package_c = (home, on);
+    Ok(false)
 }
 
 /// Whether the gate is open for the site in use. Files that cannot be read

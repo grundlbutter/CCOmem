@@ -369,6 +369,13 @@ pub enum App {
     Background,
 }
 
+/// Shows that this program is the one running app of this Windows account, for as long as it
+/// lives. Who is given it need not ask, and must not end or start an app itself.
+pub struct Held {
+    /// The file that is open for that.
+    _file: File,
+}
+
 /// The program's own folder.
 pub struct Home {
     folder: PathBuf,
@@ -541,6 +548,12 @@ impl Home {
             App::Console => 0,
             App::Background => SHARE_READ,
         })
+    }
+
+    /// The same, as something to hand on to those who need to know it.
+    pub fn hold(&self, how: App) -> Result<Option<Held>, StateError> {
+        let file = self.run_as(how)?;
+        Ok(file.map(|_file| Held { _file }))
     }
 
     /// Keeps every app of this Windows account from starting while a command
@@ -886,6 +899,20 @@ mod tests {
         assert_eq!(home.link(), Ok(None));
         assert_eq!(home.remove_link(), Ok(()));
         assert_eq!(home.remove_sent(), Ok(()));
+    }
+
+    /// It is the same lock that a command looks at, and it goes with the value.
+    #[test]
+    fn one_app_holds_it() {
+        let folder = Folder::new();
+        let held = folder.home().hold(App::Background).unwrap();
+        assert!(held.is_some());
+        assert_eq!(folder.home().running_app(), Some(App::Background));
+        assert!(folder.home().hold(App::Background).unwrap().is_none());
+        assert!(folder.home().only_app().unwrap().is_none());
+        drop(held);
+        assert_eq!(folder.home().running_app(), None);
+        assert!(folder.home().hold(App::Console).unwrap().is_some());
     }
 
     /// A link that version 0.1 kept has no moment, and asks for each character.
