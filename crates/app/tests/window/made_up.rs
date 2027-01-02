@@ -95,6 +95,7 @@ pub fn agreed() -> Shown {
     Shown {
         now: NOW,
         life: Life::Going,
+        read: true,
         site: SITE.to_owned(),
         agreed: true,
         label: "My PC".to_owned(),
@@ -253,6 +254,8 @@ pub struct MadeUp {
     pub linking: RefCell<Linking>,
     pub done: RefCell<Vec<Done>>,
     pub busy: Cell<bool>,
+    /// A site is still told that an old link is off.
+    pub telling: Cell<bool>,
     pub asked: RefCell<Vec<Job>>,
     pub looked_again: Cell<usize>,
     pub running: Cell<Duration>,
@@ -265,6 +268,7 @@ impl MadeUp {
             linking: RefCell::new(Linking::No),
             done: RefCell::default(),
             busy: Cell::new(false),
+            telling: Cell::new(false),
             asked: RefCell::default(),
             looked_again: Cell::new(0),
             running: Cell::new(Duration::from_secs(100)),
@@ -298,6 +302,10 @@ impl Behind for Given {
 
     fn linking(&self) -> Linking {
         self.0.linking.borrow().clone()
+    }
+
+    fn telling(&self) -> bool {
+        self.0.telling.get()
     }
 
     fn done(&self) -> Vec<Done> {

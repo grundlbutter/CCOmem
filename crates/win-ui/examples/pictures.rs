@@ -185,9 +185,14 @@ fn characters() -> Vec<Part> {
         },
         Part::List {
             control: 6,
-            heads: ["Send", "Character", "Level", "Last seen here", "Last sent"]
-                .map(str::to_string)
-                .to_vec(),
+            heads: [
+                "Send this character",
+                "Level",
+                "Last seen here",
+                "Last sent",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             rows: vec![
                 ListRow {
                     about: 2,

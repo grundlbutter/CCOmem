@@ -11,9 +11,10 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError, HWND};
 use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NONE,
-    NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
-    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+    SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
+    NIF_TIP, NIIF_NONE, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
+    NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0,
+    NOTIFYICON_VERSION_4, QUNS_ACCEPTS_NOTIFICATIONS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu, FindWindowW,
@@ -40,6 +41,9 @@ pub(crate) const TRY_AGAIN: u32 = 2000;
 
 /// How often it is tried: for five minutes. After a sign-in the taskbar can take that long.
 const TRIES: u32 = 150;
+
+/// From one look whether Windows shows a message again to the next, in milliseconds.
+pub(crate) const OWED_AGAIN: u32 = 5000;
 
 /// What a person did with the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +85,30 @@ pub(crate) fn windows_notify() -> Notify {
     Box::new(|what, data| unsafe { Shell_NotifyIconW(what, data) != 0 })
 }
 
+/// Takes the icon of this window away. It needs neither the window nor the thread of it.
+pub(crate) fn remove_icon_of(window: HWND, notify: &Notify) {
+    let data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: NUMBER,
+        ..NOTIFYICONDATAW::default()
+    };
+    notify(NIM_DELETE, &data);
+}
+
+/// Whether Windows shows a message at this moment. It shows none while somebody plays in full
+/// screen, and none while the PC is locked. Where Windows does not say it, it is taken to.
+fn takes_messages() -> bool {
+    #[cfg(test)]
+    if let Some(takes) = tests::TAKES.get() {
+        return takes;
+    }
+    let mut state = 0;
+    // SAFETY: the call writes one number.
+    let asked = unsafe { SHQueryUserNotificationState(&mut state) };
+    asked < 0 || state == QUNS_ACCEPTS_NOTIFICATIONS
+}
+
 /// The icon beside the clock, or the tries to show one.
 pub(crate) struct Tray {
     window: HWND,
@@ -90,6 +118,8 @@ pub(crate) struct Tray {
     tries: Cell<u32>,
     state: RefCell<IconState>,
     picture: Cell<Option<Drawn>>,
+    /// The title and the text of a message that nobody saw yet.
+    owed: RefCell<Option<(String, String)>>,
 }
 
 /// A picture that Windows holds for this program.
@@ -110,6 +140,7 @@ impl Tray {
             tries: Cell::new(0),
             state: RefCell::new(state),
             picture: Cell::new(None),
+            owed: RefCell::new(None),
         }
     }
 
@@ -155,9 +186,38 @@ impl Tray {
         }
     }
 
-    /// Shows a message beside the clock. Windows holds it back while a person plays, and says
-    /// nothing about it.
-    pub(crate) fn message(&self, title: &str, text: &str) {
+    /// Shows a message beside the clock. Windows holds it back while a person plays in full
+    /// screen, and says nothing about it. `true` says that it is owed then, and that
+    /// [`give_owed`](Self::give_owed) is to be called after [`OWED_AGAIN`].
+    pub(crate) fn message(&self, title: &str, text: &str) -> bool {
+        let seen = self.there.get() && takes_messages();
+        self.give(title, text);
+        self.owed
+            .replace((!seen).then(|| (title.to_string(), text.to_string())));
+        !seen
+    }
+
+    /// Shows the message that is owed, once, as soon as Windows takes one. `true` says that it
+    /// is owed still.
+    pub(crate) fn give_owed(&self) -> bool {
+        if self.owed.borrow().is_none() {
+            return false;
+        }
+        if !self.there.get() || !takes_messages() {
+            return true;
+        }
+        if let Some((title, text)) = self.owed.take() {
+            self.give(&title, &text);
+        }
+        false
+    }
+
+    /// What the last message was about is over, so nothing is owed any more.
+    pub(crate) fn owe_nothing(&self) {
+        self.owed.take();
+    }
+
+    fn give(&self, title: &str, text: &str) {
         if self.there.get() {
             let mut data = self.data(NIF_INFO);
             fill(&mut data.szInfoTitle, title);
@@ -367,7 +427,7 @@ fn menu_row(row: &MenuRow) -> (u32, u16, String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::ptr::null_mut;
     use std::rc::Rc;
@@ -377,6 +437,11 @@ mod tests {
     };
 
     use super::*;
+
+    thread_local! {
+        /// Whether Windows takes messages, as a test says it.
+        pub(crate) static TAKES: Cell<Option<bool>> = const { Cell::new(None) };
+    }
 
     /// What Windows was told: the call, the words, the title and the text of a message.
     type Asked = Rc<RefCell<Vec<(u32, String)>>>;
@@ -428,6 +493,59 @@ mod tests {
         assert_eq!(calls(&asked), [one, one].concat());
         drop(tray);
         assert_eq!(calls(&asked).last(), Some(&NIM_DELETE));
+    }
+
+    /// A program whose window hangs takes its icon away from another thread.
+    #[test]
+    fn the_icon_goes_without_the_window() {
+        let told = Rc::new(Cell::new(None));
+        let kept = Rc::clone(&told);
+        let notify: Notify = Box::new(move |what, data: &NOTIFYICONDATAW| {
+            kept.set(Some((what, data.hWnd, data.uID, data.uFlags)));
+            true
+        });
+        let window = std::ptr::without_provenance_mut(7);
+        remove_icon_of(window, &notify);
+        assert_eq!(told.get(), Some((NIM_DELETE, window, NUMBER, 0)));
+    }
+
+    /// What Windows held back while the person played comes once when they are done, and not when
+    /// what it was about is over by then.
+    #[test]
+    fn a_message_held_back_comes_again() {
+        let (tray, asked) = told(0);
+        let given = || {
+            let all = asked.borrow();
+            let said = |(_, words): &&(u32, String)| words == "A title: a text";
+            all.iter().filter(said).count()
+        };
+        TAKES.set(Some(true));
+        assert!(tray.message("A title", "a text"), "there is no icon yet");
+        assert!(tray.give_owed());
+        assert_eq!(given(), 0);
+        tray.add();
+        assert!(!tray.give_owed());
+        assert!(!tray.give_owed());
+        assert_eq!(given(), 1);
+
+        assert!(!tray.message("A title", "a text"));
+        assert!(!tray.give_owed());
+        assert_eq!(given(), 2);
+
+        // Windows is told at once all the same: it may keep it for later itself.
+        TAKES.set(Some(false));
+        assert!(tray.message("A title", "a text") && tray.give_owed());
+        assert_eq!(given(), 3);
+        TAKES.set(Some(true));
+        assert!(!tray.give_owed());
+        assert_eq!(given(), 4);
+
+        TAKES.set(Some(false));
+        assert!(tray.message("A title", "a text"));
+        tray.owe_nothing();
+        TAKES.set(Some(true));
+        assert!(!tray.give_owed());
+        assert_eq!(given(), 5);
     }
 
     /// Without a taskbar it is tried for five minutes, and the program goes on without it.

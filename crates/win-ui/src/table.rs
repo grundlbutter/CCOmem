@@ -5,15 +5,15 @@ use std::mem::transmute;
 use std::ptr::null;
 
 use windows_sys::core::PCWSTR;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::Controls::{
     HIMAGELIST, ILC_COLOR, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_PARAM, LVIF_STATE, LVIF_TEXT,
-    LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS,
-    LVM_GETITEMSTATE, LVM_GETITEMW, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW,
-    LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST,
-    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_FOCUSED,
-    LVNI_SELECTED, LVSIL_SMALL, LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-    LVS_EX_LABELTIP, NMLISTVIEW,
+    LVIR_BOUNDS, LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS,
+    LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMW, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
+    LVM_INSERTITEMW, LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVM_SETIMAGELIST, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
+    LVNI_FOCUSED, LVNI_SELECTED, LVSIL_SMALL, LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER,
+    LVS_EX_FULLROWSELECT, LVS_EX_LABELTIP, NMLISTVIEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
@@ -161,7 +161,7 @@ pub(crate) fn fill(window: HWND, old: Option<&Table>, new: &Table) {
         for (at, (old, new)) in old.iter().zip(&new.rows).enumerate() {
             for (column, cell) in new.cells.iter().enumerate() {
                 if old.cells.get(column) != Some(cell) {
-                    set_cell(window, at, column + 1, cell);
+                    set_cell(window, at, column, cell);
                 }
             }
             if ticked(window, at) != new.ticked {
@@ -188,7 +188,7 @@ pub(crate) fn fill(window: HWND, old: Option<&Table>, new: &Table) {
             (&raw const item).addr() as isize,
         );
         for (column, cell) in row.cells.iter().enumerate() {
-            set_cell(window, at, column + 1, cell);
+            set_cell(window, at, column, cell);
         }
         set_state(window, at, box_state(row.ticked), LVIS_STATEIMAGEMASK);
     }
@@ -255,6 +255,23 @@ fn marked(window: HWND, what: u32) -> Option<usize> {
     usize::try_from(send(window, LVM_GETNEXTITEM, usize::MAX, what as isize)).ok()
 }
 
+/// The row that the keyboard is at, where it begins in the control, and how high it is.
+pub(crate) fn focused_row(window: HWND) -> Option<(usize, i32, i32)> {
+    let row = marked(window, LVNI_FOCUSED)?;
+    let place = place_of(window, row)?;
+    Some((row, place.top, place.bottom - place.top))
+}
+
+/// Where a row stands in the control.
+fn place_of(window: HWND, row: usize) -> Option<RECT> {
+    let mut place = RECT {
+        left: LVIR_BOUNDS as i32,
+        ..RECT::default()
+    };
+    let place_at = (&raw mut place).addr() as isize;
+    (send(window, LVM_GETITEMRECT, row, place_at) != 0).then_some(place)
+}
+
 /// Whether the box of this row is ticked.
 pub(crate) fn ticked(window: HWND, row: usize) -> bool {
     let state = send(window, LVM_GETITEMSTATE, row, LVIS_STATEIMAGEMASK as isize);
@@ -271,16 +288,26 @@ fn about(window: HWND, row: usize) -> Option<u64> {
     (got != 0).then_some(item.lParam as u64)
 }
 
+/// The text of a row itself, which stands in the first column.
+#[cfg(test)]
+pub(crate) fn name_of(window: HWND, row: usize) -> String {
+    let mut text = [0u16; 64];
+    let mut item = LVITEMW {
+        mask: LVIF_TEXT,
+        iItem: row as i32,
+        pszText: text.as_mut_ptr(),
+        cchTextMax: text.len() as i32,
+        ..LVITEMW::default()
+    };
+    send(window, LVM_GETITEMW, 0, (&raw mut item).addr() as isize);
+    let end = text.iter().position(|unit| *unit == 0).unwrap_or(0);
+    String::from_utf16_lossy(&text[..end])
+}
+
 #[cfg(test)]
 /// The last row of pixels that the rows of the control take.
 pub(crate) fn rows_bottom(window: HWND, rows: usize) -> i32 {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::Controls::LVM_GETITEMRECT;
-
-    let mut place = RECT::default();
-    let place_at = (&raw mut place).addr() as isize;
-    send(window, LVM_GETITEMRECT, rows.saturating_sub(1), place_at);
-    place.bottom
+    place_of(window, rows.saturating_sub(1)).map_or(0, |place| place.bottom)
 }
 
 /// What the control tells of one of its rows.

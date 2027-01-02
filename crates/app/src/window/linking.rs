@@ -51,14 +51,23 @@ pub fn before(shown: &Shown) -> Vec<Part> {
 }
 
 /// A link that is being made, or what came of it. `None` when there is none.
-pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<Part>> {
+/// `telling`: a site is still told that the link before this one is off.
+pub fn page(
+    linking: &Linking,
+    shown: &Shown,
+    telling: bool,
+    note: Option<Part>,
+) -> Option<Vec<Part>> {
     Some(match linking {
         Linking::No => return None,
         Linking::Opening => vec![
             title("Link this PC to your account"),
             row(
                 waits(),
-                format!("CCOmem asks {} and opens your browser.", shown.site),
+                match telling {
+                    true => TELLING.to_owned(),
+                    false => format!("CCOmem asks {} and opens your browser.", shown.site),
+                },
                 None,
             ),
             Part::Buttons(vec![button(CANCEL, "Cancel")]),
@@ -124,26 +133,37 @@ pub fn page(linking: &Linking, shown: &Shown, note: Option<Part>) -> Option<Vec<
                 None,
             ),
         ],
-        Linking::Ended { came: Ok(()), .. } => vec![
-            Part::Row {
-                mark: good(),
-                look: Look::Large,
-                text: "This PC is linked".to_owned(),
-                button: None,
-            },
-            plain("Now start the game and enter the world with a character."),
-            plain(
-                "Then come back to this window: CCOmem asks you once for each character whether \
-                 it may be sent.",
-            ),
-            Part::Buttons(vec![main_button(LINKED, "Go on")]),
-        ],
+        Linking::Ended {
+            came: Ok(()),
+            site_knows: _,
+        } => {
+            let mut parts = vec![
+                Part::Row {
+                    mark: good(),
+                    look: Look::Large,
+                    text: "This PC is linked".to_owned(),
+                    button: None,
+                },
+                plain("Now start the game and enter the world with a character."),
+                plain(
+                    "Then come back to this window: CCOmem asks you once for each character \
+                     whether it may be sent.",
+                ),
+            ];
+            parts.extend(note);
+            parts.push(Part::Buttons(vec![main_button(LINKED, "Go on")]));
+            parts
+        }
         Linking::Ended {
             came: Err(why),
             site_knows,
-        } => failed(*why, *site_knows, &shown.site),
+        } => failed(*why, *site_knows, &shown.site, note),
     })
 }
+
+/// Nothing goes on before that, and nobody sees why it takes so long.
+pub const TELLING: &str =
+    "CCOmem first tells the site that the old link is off. This can take a minute.";
 
 struct Waiting<'a> {
     site: &'a str,
@@ -306,7 +326,7 @@ pub fn why_not(why: NotLinked, site: &str) -> String {
     plain.to_owned()
 }
 
-fn failed(why: NotLinked, site_knows: bool, site: &str) -> Vec<Part> {
+fn failed(why: NotLinked, site_knows: bool, site: &str, note: Option<Part>) -> Vec<Part> {
     // What the person wanted themselves is no failure.
     let wanted = matches!(why, NotLinked::No | NotLinked::Cancelled);
     let (mark, head) = match why {
@@ -334,6 +354,7 @@ fn failed(why: NotLinked, site_knows: bool, site: &str) -> Vec<Part> {
              unlink it there.",
         ));
     }
+    parts.extend(note);
     parts.push(Part::Buttons(buttons));
     parts
 }

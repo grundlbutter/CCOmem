@@ -717,21 +717,28 @@ fn broken_settings_are_said_once() {
     assert_eq!(pc.times(), [0, 200]);
 }
 
-/// What the site said last may have ended the link. So a file that does not
-/// tell keeps everything here.
+/// What a power cut left of this file says nothing. Everything is sent once more, and the site
+/// says again what it said before. A file that cannot be opened may be whole, and the site may
+/// have ended the link in it: then everything stays here.
 #[test]
-fn a_broken_last_json_stops_the_sending() {
+fn a_broken_last_json_counts_as_none() {
     let pc = Pc::new();
     let file = pc.folder.join("last.json");
     std::fs::write(&file, "{").unwrap();
-    let there = file.clone();
-    pc.at(200, move |_| std::fs::remove_file(&there).unwrap());
+    assert!(pc.run(100));
+    assert_eq!(pc.times(), [0]);
+    assert!(!pc.log().contains(" file-trouble last.json "));
+
+    let pc = Pc::new();
+    let folder = pc.folder.join("last.json");
+    std::fs::create_dir(&folder).unwrap();
+    let there = folder.clone();
+    pc.at(200, move |_| std::fs::remove_dir(&there).unwrap());
     assert!(pc.run(100));
     assert!(pc.times().is_empty());
-    let text = "Nothing is sent: last.json is broken";
+    let text = "Nothing is sent: last.json could not be read";
     assert_eq!(pc.said(text), 1);
-    assert!(pc.log().contains(" file-trouble last.json 0\n"));
-    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    assert!(pc.log().contains(" file-trouble last.json "));
     assert!(!pc.command(Command::Preview) && !pc.command(Command::Status));
     assert_eq!(pc.said(text), 3);
     assert!(pc.shown.borrow().is_empty());

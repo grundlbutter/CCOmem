@@ -1,8 +1,8 @@
-//! The jobs that ask the reader, Home Assistant, Windows or setup for something. There is one
-//! worker, and it does one of them at a time.
+//! The jobs that ask the reader, Home Assistant or Windows for something. There is one worker,
+//! and it does one of them at a time. What setup has to do is here too, on a thread of its own.
 
 use super::files::{home_assistant_off, Choice};
-use super::{Done, Inside, Job, Place, Secret};
+use super::{thread, Done, Ending, Inside, Job, Place, Secret};
 use crate::ensure;
 use crate::gate;
 use crate::home_assistant::HaWay;
@@ -18,6 +18,7 @@ use ccomem_ha::{connect, ha_test, SetupOutcome};
 use ccomem_ports::WebFailure;
 use ccomem_win_user::SetupStep;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long a look at whether the answers are written takes at most.
@@ -67,10 +68,6 @@ impl Inside {
             },
             Job::StartReader if !gate::is_open(home) => Done::NotAgreed,
             Job::StartReader => Done::Reader(ensure::reader(outside, true).map(|_| ())),
-            Job::Repair => self.setup(outside, SetupStep::Install, Done::Setup),
-            Job::Remove => self.setup(outside, SetupStep::Uninstall, Done::Setup),
-            Job::OthersRead(true) => self.setup(outside, SetupStep::RawOn, Done::OthersRead),
-            Job::OthersRead(false) => self.setup(outside, SetupStep::RawOff, Done::OthersRead),
             Job::Report => Done::Report(report::text(&self.loops.shown(), &home.log())),
             Job::Open(place) => self.open(outside, home, place),
             // No other job comes this way.
@@ -78,13 +75,37 @@ impl Inside {
         }
     }
 
-    /// Has the installed setup do a step, and waits for its end: one setup at a time. The person
-    /// may leave its question open for as long as they like. The end of this program does not
-    /// wait for that, and setup itself ends it before it touches a file of it.
-    fn setup(&self, outside: &Outside, step: SetupStep, done: fn(Setup) -> Done) -> Done {
-        let ends = || self.lock().ending;
-        let came = outside.programs.setup_unless(step, &ends);
-        came.map_or_else(Done::Windows, done)
+    /// Has the installed setup do a step, and waits for its end: one setup at a time, so `false`
+    /// while one is at work. The person may leave its question open for as long as they like.
+    /// The end of this program does not wait for that, and setup itself ends it before it touches
+    /// a file of it.
+    pub(super) fn set_up(own: &Arc<Inside>, step: SetupStep, done: fn(Setup) -> Done) -> bool {
+        let free = own.change(|now| {
+            let free = !now.ending && !now.setup;
+            now.setup |= free;
+            free
+        });
+        if !free {
+            return false;
+        }
+        let inside = Arc::clone(own);
+        let started = thread("setup", move || {
+            let mut came = None;
+            inside.around.with(&Ending(&inside), &mut |outside, _| {
+                let ends = || inside.lock().ending;
+                let ended = outside.programs.setup_unless(step, &ends);
+                came = Some(ended.map_or_else(Done::Windows, done));
+            });
+            inside.change(|now| {
+                now.setup = false;
+                now.done.extend(came);
+            });
+            inside.loops.look_again();
+        });
+        if !started {
+            own.change(|now| now.setup = false);
+        }
+        started
     }
 
     /// Sets Home Assistant up. Who turns it off meanwhile means that, so nothing is kept then.

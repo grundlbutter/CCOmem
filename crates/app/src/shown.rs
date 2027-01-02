@@ -179,6 +179,8 @@ pub struct Shown {
     /// A file of this program that cannot be used. Nothing is sent then, and the rest may be as
     /// it was before.
     pub trouble: Option<StateError>,
+    /// Whether the files could be read since the program started.
+    pub read: bool,
     /// The host of the site in use, such as `cco.ccoverwatch.com`.
     pub site: String,
     /// Whether the person agreed to the notice for this site. Before that nothing below is
@@ -208,6 +210,14 @@ pub struct Shown {
     pub facts: Facts,
     /// What happened, the newest first.
     pub log: Vec<Entry>,
+}
+
+impl Shown {
+    /// Whether nothing is known of the link, the notice and the choices, for no file could be
+    /// read since the program started. What it has in their place says nothing then.
+    pub fn nothing_read(&self) -> bool {
+        self.trouble.is_some() && !self.read
+    }
 }
 
 /// How the program itself stands.

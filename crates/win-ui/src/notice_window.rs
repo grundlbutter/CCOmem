@@ -24,11 +24,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::face::{scale_at, Fonts, Scale, Size, MESSAGE_TEXT};
-use crate::layout::{wide, Layout, Pressed, CANCEL};
+use crate::layout::{wide, Layout, Pressed, AGREE, CANCEL};
+use crate::main_window::now;
 use crate::notice_places::{places, Places, BOX};
 use crate::paint::Paint;
 use crate::place::{Ground, Place, Scroll};
-use crate::sheet::{next_in_order, this_program, Done, Heard, Sheet};
+use crate::sheet::{next_in_order, this_program, Done, Heard, Sheet, GUARD};
 use crate::top::{
     bar_width, dpi_of, focus_in, frame, give_focus, in_the_middle, key_of, pass_on, screen_of,
     what_key_does, Came, Key,
@@ -76,6 +77,8 @@ pub(crate) struct NoticeWindow {
     window: HWND,
     inner: Rc<Inner>,
     heard: Heard,
+    /// Since when it stands there.
+    since: Cell<u64>,
     /// It goes last: the controls belong to version 6 until they are gone.
     _version_6: Option<Version6>,
 }
@@ -171,6 +174,7 @@ impl NoticeWindow {
             window,
             inner,
             heard: Heard::default(),
+            since: Cell::new(now()),
             _version_6: version_6,
         };
         let (scale, work) = match pretend {
@@ -293,6 +297,11 @@ impl NoticeWindow {
                 Done::Pressed(id) if id != BOX => i32::from(id),
                 _ => continue,
             };
+            // The yes on which everything else stands takes nothing in the first second: the
+            // second click of a double click on what opened this window would be one.
+            if pressed == AGREE && now().saturating_sub(self.since.get()) < GUARD {
+                continue;
+            }
             return Some(Pressed {
                 button: pressed,
                 box_ticked,
@@ -474,7 +483,7 @@ mod tests {
     use super::*;
     use crate::desk::{helper, on_a_desk};
     use crate::face::Face;
-    use crate::layout::{layout, Before, AGREE};
+    use crate::layout::{layout, Before};
     use crate::place::{Kind, Placed};
     use crate::sheet::text_of;
 
@@ -492,9 +501,10 @@ mod tests {
         }
     }
 
-    /// The window as `show` has it, on a desktop that nobody sees.
+    /// The window as `show` has it, on a desktop that nobody sees. It stands there for long.
     fn open(before: Before, pretend: Option<Pretend>) -> NoticeWindow {
         let notice = NoticeWindow::new(&words(before), null_mut(), pretend).expect("a window");
+        notice.since.set(0);
         // SAFETY: the call takes a window and a number.
         unsafe { ShowWindow(notice.window, SW_SHOWNORMAL) };
         notice.focus_main();
@@ -803,6 +813,19 @@ mod tests {
                 unsafe { SendMessageW(window.expect("a button"), BM_CLICK, 0, 0) };
             };
             assert_eq!(ended(click), Some((AGREE, false)));
+            // In the first second it may be the second click of a double click. A no counts.
+            let click_at_once = |notice: &NoticeWindow| {
+                notice.since.set(now());
+                let window = notice.with(|body| body.below.window_of(100)).flatten();
+                // SAFETY: the call takes a window and numbers.
+                unsafe { SendMessageW(window.expect("a button"), BM_CLICK, 0, 0) };
+            };
+            assert_eq!(ended(click_at_once), None);
+            let cancel_at_once = |notice: &NoticeWindow| {
+                notice.since.set(now());
+                press(notice, VK_RETURN);
+            };
+            assert_eq!(ended(cancel_at_once), Some((CANCEL, false)));
         });
     }
 

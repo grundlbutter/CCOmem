@@ -70,9 +70,24 @@ impl View {
         let fonts = Rc::new(Fonts::new(scale, PAGE_TEXT));
         let paint = Rc::new(Paint::now());
         let style = LVS_REPORT | LVS_SINGLESEL | LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS;
-        // SAFETY: the class is one of Windows' own, which version 6 brings. The number stands
-        // in the place of a menu, as Windows wants it for a control.
+        // SAFETY: the classes are Windows' own, which version 6 brings. The number stands in the
+        // place of a menu, as Windows wants it for a control.
         let list = unsafe {
+            // Nobody sees this text. A screen reader calls a control by the text before it.
+            CreateWindowExW(
+                0,
+                w!("Static"),
+                w!("Pages"),
+                WS_CHILD,
+                0,
+                0,
+                0,
+                0,
+                window,
+                null_mut(),
+                this_program(),
+                null(),
+            );
             CreateWindowExW(
                 0,
                 w!("SysListView32"),
@@ -339,9 +354,18 @@ impl View {
         }
     }
 
-    /// What a person did with a control, as the program hears it.
-    pub(crate) fn event(&self, done: Done) -> Option<Event> {
+    /// What a person did with a control, as the program hears it. Nothing, where that control
+    /// has only just come to where they clicked.
+    pub(crate) fn event(&self, done: Done, now: u64) -> Option<Event> {
         let mark = self.page.mark.clone();
+        let (number, yes) = match done {
+            Done::Pressed(number) => (number, self.sheet.ticked(number)),
+            Done::Row { id, on, .. } => (id, on),
+            Done::Typed(number) => return self.id_of(number).map(Event::Typed),
+        };
+        if !self.sheet.settled(number, yes, now) {
+            return None;
+        }
         match done {
             Done::Pressed(number) => {
                 let window = self.sheet.window_of(number)?;
@@ -357,7 +381,7 @@ impl View {
                     _ => None,
                 }
             }
-            Done::Typed(number) => self.id_of(number).map(Event::Typed),
+            Done::Typed(_) => None,
             Done::Row { id, about, on } => {
                 let id = Id::about(self.id_of(id)?.control, about);
                 Some(Event::Ticked { id, on, mark })

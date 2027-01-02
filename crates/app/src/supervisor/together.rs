@@ -142,6 +142,7 @@ impl<'a> Together<'a> {
         let site = link.as_ref().map_or(settings.site(), |link| &link.site);
         let mut shown = Shown {
             trouble: facts.trouble,
+            read: true,
             site: site.host().to_owned(),
             agreed: gate::agreed(&store, site),
             share: gate::shares(home, site),

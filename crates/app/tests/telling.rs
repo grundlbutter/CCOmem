@@ -8,7 +8,7 @@ use ccomem_app::run::Over;
 use ccomem_app::send::End;
 use ccomem_app::shown::{Came, Facts, GameReader, LinkEnd};
 use ccomem_app::state::Link;
-use common::pc::{character, Pc, ALPHA, AWAY, BRAVO};
+use common::pc::{character, Pc, ALPHA, AWAY, BRAVO, CHARLIE};
 use common::{names, NOW};
 use serde_json::json;
 use std::cell::RefCell;
@@ -36,7 +36,7 @@ fn comes(pc: &Pc, uid: u64, name: &str) {
 
 /// Ticks the box as the window does: whoever is known then is met first.
 fn tick(link: &mut Link, known: &[u64]) {
-    link.meet(known, &[]);
+    link.meet(known, &[], true);
     link.send_new = true;
 }
 
@@ -97,6 +97,62 @@ fn who_was_seen_before_is_known() {
     told(&pc, 400);
     assert_eq!(pc.link().met, [BRAVO]);
     assert!(!was_sent(&pc, "Bravo"));
+}
+
+/// The person ticks the box right after they linked this PC, before the window shows anybody. A
+/// reader that was just started knows no game yet, then one that it has not looked at, and only
+/// then who plays there. That one may be a friend, so it waits for an answer.
+#[test]
+fn who_plays_when_the_link_is_new_waits() {
+    let counted_at_first = [
+        (0, counted(0, 0, 0)),
+        (2, counted(2, 0, 0)),
+        (6, counted(2, 1, 0)),
+    ];
+    let pc = Pc::new();
+    pc.change(|link| (link.met_all, link.send_new) = (false, true));
+    for (second, counts) in counted_at_first {
+        pc.at(second, move |pc| pc.has.borrow_mut().counts = Some(counts));
+    }
+    // The first list of a reader has who played here on another day.
+    comes(&pc, BRAVO, "Bravo");
+    pc.at(6, |pc| comes(pc, CHARLIE, "Charlie"));
+    pc.at(9, |pc| comes(pc, CHARLIE + 1, "Delta"));
+    pc.at(9, |pc| pc.has.borrow_mut().counts = Some(counted(2, 2, 0)));
+    pc.at(200, |pc| comes(pc, CHARLIE + 2, "Echo"));
+    told(&pc, 400);
+    for name in ["Bravo", "Charlie", "Delta"] {
+        assert!(!was_sent(&pc, name), "{name}");
+    }
+    // Who comes after that is new.
+    assert!(was_sent(&pc, "Echo"));
+    let link = pc.link();
+    assert_eq!(link.met, [BRAVO, CHARLIE, CHARLIE + 1, CHARLIE + 2]);
+    assert_eq!(link.allowed, [ALPHA, CHARLIE + 2]);
+}
+
+/// Without a game on this PC the list is whole as soon as that is sure.
+#[test]
+fn who_comes_after_an_empty_look_is_new() {
+    let pc = Pc::new();
+    pc.change(|link| (link.met_all, link.send_new) = (false, true));
+    pc.has.borrow_mut().counts = Some(counted(0, 0, 0));
+    pc.at(20, |pc| {
+        pc.has.borrow_mut().counts = Some(counted(1, 1, 0));
+        comes(pc, BRAVO, "Bravo");
+    });
+    told(&pc, 200);
+    assert!(was_sent(&pc, "Bravo") && pc.link().met_all);
+}
+
+/// A reader that does not say what it has looked at gives no whole list.
+#[test]
+fn a_reader_without_counts_gives_no_yes() {
+    let pc = Pc::new();
+    pc.change(|link| (link.met_all, link.send_new) = (false, true));
+    pc.at(100, |pc| comes(pc, BRAVO, "Bravo"));
+    told(&pc, 200);
+    assert!(!was_sent(&pc, "Bravo") && !pc.link().met_all);
 }
 
 #[test]

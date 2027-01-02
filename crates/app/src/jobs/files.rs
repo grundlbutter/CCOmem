@@ -72,7 +72,7 @@ impl Inside {
         });
         self.each(wishes, |outside, home, Wish { job, turn }| {
             let done = match job {
-                Job::Unlink { key_id } => match link::cut(home, Some(&key_id)) {
+                Job::Unlink { key_id } => match link::cut(home, &key_id) {
                     // What came of it is said when the site was told.
                     Ok(Some(cut)) => {
                         self.change(|now| now.cuts += 1);
@@ -174,7 +174,8 @@ fn send_new(home: &Home, inside: &Inside, key_id: &str, on: bool) -> Result<Done
     ids.extend(&shown.facts.in_world);
     let change = |link: &mut Link| {
         if on && !link.send_new {
-            link.meet(&ids, &[]);
+            // More may be there than the person can see yet, so this is not all of them.
+            link.meet(&ids, &[], false);
         }
         link.send_new = on;
     };

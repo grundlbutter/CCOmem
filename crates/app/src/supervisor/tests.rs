@@ -61,6 +61,7 @@ fn link(home: &Home) {
         linked_at: None,
         send_new: false,
         met: vec![],
+        met_all: true,
         other: Default::default(),
     };
     home.save_link(&link).unwrap();

@@ -307,6 +307,7 @@ impl Pc {
             linked_at: None,
             send_new: false,
             met: Vec::new(),
+            met_all: true,
             other: Default::default(),
         };
         pc.home().save_link(&link).unwrap();

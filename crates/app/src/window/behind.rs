@@ -20,6 +20,8 @@ pub trait Behind {
     fn busy(&self) -> bool;
     /// How far a link that is being made has come.
     fn linking(&self) -> Linking;
+    /// Whether a site is still being told that an old link is off.
+    fn telling(&self) -> bool;
     /// What came of the jobs since this was asked last.
     fn done(&self) -> Vec<Done>;
     /// What the clock of this PC showed at this moment in Unix seconds.
@@ -54,6 +56,10 @@ impl Behind for Program {
 
     fn linking(&self) -> Linking {
         self.jobs.linking()
+    }
+
+    fn telling(&self) -> bool {
+        self.jobs.telling()
     }
 
     fn done(&self) -> Vec<Done> {

@@ -14,7 +14,7 @@ use ccomem_app::programs::{Programs, Setup};
 use ccomem_app::proto::b64u_encode;
 use ccomem_app::reader::{Book, Info, Reader, ReaderError, Readers};
 use ccomem_app::shown::{Character, Shown};
-use ccomem_app::state::{Choice, Held, Home, Link};
+use ccomem_app::state::{Choice, Held, Home, Link, Trouble};
 use ccomem_app::web::{Web, WebError, WinHttp};
 use ccomem_ha::{OffOutcome, SetupOutcome};
 use ccomem_notice::Answer;
@@ -26,6 +26,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -175,6 +176,7 @@ impl World {
             linked_at: None,
             send_new: false,
             met: Vec::new(),
+            met_all: true,
             other: Default::default(),
         };
         self.home().save_link(&link).unwrap();
@@ -882,7 +884,7 @@ fn an_ended_link_makes_room_for_a_new_one() {
     room.world.door().linked = false;
     let new = room.make_link();
     assert_ne!(new.key_id, old.key_id);
-    assert!(matches!(room.done(1)[..], [Done::Unlinked(_)]));
+    assert!(matches!(room.done(1)[..], [Done::OldLinkOff(_)]));
     assert!(!room.world.home().sent().exists());
     assert_eq!(room.world.paths(), ["/v1/link", CONFIRM]);
 }
@@ -920,8 +922,10 @@ fn unlinking_waits_for_nobody() {
     room.ask(Job::Unlink { key_id });
     at_once("it is unlinked", || world.link().is_none());
     world.waits_for("/v1/unlink");
-    assert!(room.jobs.busy() && room.jobs.done().is_empty());
+    assert!(room.jobs.busy() && room.jobs.telling() && room.jobs.done().is_empty());
     assert!(world.plays().rests > 0);
+    // The key goes last, so its name is kept until then.
+    assert!(world.has_key() && world.folder.join("new-key.json").exists());
     // A new link waits until the site knows. Giving up does not wait for that.
     room.start_link();
     std::thread::sleep(Duration::from_millis(300));
@@ -936,7 +940,7 @@ fn unlinking_waits_for_nobody() {
     let Done::Unlinked(came) = room.done(1).remove(0) else {
         panic!("not unlinked");
     };
-    assert!(came.told && came.left.is_none());
+    assert!(came.told && came.left.is_none() && !room.jobs.telling());
     let attempt = room.question();
     room.ask(Job::SaysYes { attempt, yes: true });
     assert_eq!(room.link_ends(), Ok(()));
@@ -944,6 +948,132 @@ fn unlinking_waits_for_nobody() {
     world.answer("reader");
     assert!(matches!(room.done(1)[..], [Done::Preview { .. }]));
     assert!(world.link().is_some_and(|new| new.key_id != link.key_id));
+}
+
+/// The program is ended while the site is told. Nothing of the link is used any more, and the
+/// next start has the site told and deletes the key.
+#[test]
+fn an_unlinking_cut_off_goes_on_later() {
+    let room = Room::new();
+    let world = Arc::clone(&room.world);
+    let key_id = world.linked().key_id;
+    std::fs::create_dir(world.home().sent()).unwrap();
+    world.hang("/v1/unlink");
+    room.ask(Job::Unlink { key_id });
+    world.waits_for("/v1/unlink");
+    room.jobs.end();
+    let Done::Unlinked(came) = room.done(1).remove(0) else {
+        panic!("not unlinked");
+    };
+    assert!(!came.told && came.left.is_none());
+    assert!(world.link().is_none() && !world.home().sent().exists());
+    assert!(world.has_key() && world.folder.join("new-key.json").exists());
+    drop(room);
+    world.answer("/v1/unlink");
+    // An undo ends a link whatever it is, which this made-up site does not know.
+    world.door().linked = false;
+    let next = Room::of(Arc::clone(&world));
+    until("its name is gone", || {
+        !world.folder.join("new-key.json").exists()
+    });
+    world.check_nothing_left();
+    assert_eq!(world.paths().last().map(String::as_str), Some(UNDO));
+    drop(next);
+}
+
+/// Without a site, or with a file that somebody else holds, the PC is unlinked as far as it
+/// goes, and what is left is said.
+#[test]
+fn unlinking_says_what_is_left() {
+    let room = Room::new();
+    let world = &room.world;
+    let key_id = world.linked().key_id;
+    world.server.lock().unwrap().take();
+    let Done::Unlinked(came) = room.does(Job::Unlink { key_id }) else {
+        panic!("not unlinked");
+    };
+    assert!(!came.told && came.left.is_none());
+    world.check_nothing_left();
+
+    let room = Room::new();
+    let world = &room.world;
+    let key_id = world.linked().key_id;
+    let lock = world.folder.join("link.lock");
+    let in_the_way = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&lock)
+        .unwrap();
+    let unlink = Job::Unlink { key_id };
+    let Done::Unlinked(came) = room.does(unlink.clone()) else {
+        panic!("not unlinked");
+    };
+    assert!(came.told && came.left.is_some_and(|left| left.name == "link.json"));
+    assert!(!world.has_key());
+    drop(in_the_way);
+    std::fs::remove_file(lock).unwrap();
+    std::fs::write(world.folder.join("link.json"), "{").unwrap();
+    let came = room.does(unlink);
+    assert!(
+        matches!(came, Done::File(error) if error.trouble == Trouble::Broken),
+        "{came:?}"
+    );
+}
+
+/// A key that an earlier run left behind is for a site to hear of. Before the yes to the notice
+/// no site hears of anything. A key that no site knows goes at once.
+#[test]
+fn an_old_key_waits_for_the_yes() {
+    for site_knows in [true, false] {
+        let world = World::new();
+        let link = world.linked();
+        let mut kept = json!({"key_name": link.key_name});
+        if site_knows {
+            kept["site"] = json!(link.site.to_string());
+            kept["upload"] = json!(link.upload.to_string());
+        }
+        let file = world.folder.join("new-key.json");
+        std::fs::write(&file, kept.to_string()).unwrap();
+        world.home().remove_link().unwrap();
+        set(&world.home(), "consent", json!({"agreed": false}));
+        let room = Room::of(Arc::clone(&world));
+        if site_knows {
+            std::thread::sleep(Duration::from_millis(500));
+        } else {
+            until("its name is gone", || !file.exists());
+        }
+        assert_eq!((file.exists(), world.has_key()), (site_knows, site_knows));
+        assert_eq!(world.door().connections, 0);
+        drop(room);
+    }
+}
+
+/// A new link waits until the site has heard that the old one is over, and the window can say so.
+#[test]
+fn the_site_hears_of_the_old_link_first() {
+    let room = Room::new();
+    let world = &room.world;
+    let old = world.linked();
+    let over = json!({"key_name": old.key_name, "site": old.site.to_string(),
+        "upload": old.upload.to_string()});
+    // By then the look for what an earlier run left is over.
+    assert_eq!(room.does(Job::TellOfNew(true)), Done::Kept);
+    world.home().remove_link().unwrap();
+    std::fs::write(world.folder.join("new-key.json"), over.to_string()).unwrap();
+    world.hang(UNDO);
+    room.start_link();
+    world.waits_for(UNDO);
+    assert!(room.jobs.telling());
+    assert_eq!(room.jobs.linking(), Linking::Opening);
+    // Who gives that up loses nothing of it.
+    room.ask(Job::CancelLink);
+    assert_eq!(room.link_ends(), Err(NotLinked::Cancelled));
+    assert!(!room.jobs.telling() && room.jobs.done().is_empty());
+    assert!(world.has_key() && world.folder.join("new-key.json").exists());
+    world.answer(UNDO);
+    room.make_link();
+    assert!(!room.jobs.telling());
 }
 
 /// Two clicks that come fast: unlink, and link again.
@@ -1064,7 +1194,7 @@ fn the_box_is_for_new_characters_alone() {
     };
     assert_eq!(room.does(send_new(true)), Done::Kept);
     let first_seen = |uid: u64| {
-        let meet = |link: &mut Link| link.meet(&[uid], &[]);
+        let meet = |link: &mut Link| link.meet(&[uid], &[], true);
         world.home().change_link(&key_id, meet).unwrap();
         world.link().unwrap().choice(uid)
     };
@@ -1144,11 +1274,15 @@ fn setup_opens_once_and_is_waited_for() {
         room.world.plays().setup_asks = true;
         room.ask(job.clone());
         at_once("setup asks", || !room.world.plays().steps.is_empty());
-        assert!(room.jobs.busy() && !room.jobs.ask(job));
+        assert!(!room.jobs.ask(job) && !room.jobs.ask(Job::OthersRead(true)));
         assert_eq!(room.world.plays().steps, [step]);
+        // The question may stand there for an hour. Everything else goes on.
+        assert!(!room.jobs.busy());
+        assert!(matches!(room.does(Job::Report), Done::Report(_)));
         // The person says yes, and setup has this program end. It waits for nobody then.
         room.jobs.end();
-        at_once("nobody waits any more", || !room.jobs.busy());
+        assert_eq!(room.done(1), [Done::Setup(Setup::Opened)]);
+        assert!(!room.jobs.ask(Job::Remove));
     }
 }
 
@@ -1167,9 +1301,8 @@ fn others_may_read_and_this_one_goes_on() {
     room.world.plays().setup_asks = true;
     room.ask(Job::OthersRead(true));
     at_once("setup asks", || !room.world.plays().steps.is_empty());
-    assert!(room.jobs.busy());
     room.jobs.end();
-    at_once("nobody waits any more", || !room.jobs.busy());
+    assert_eq!(room.done(1), [Done::OthersRead(Setup::Opened)]);
 }
 
 #[test]

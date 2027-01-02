@@ -6,9 +6,8 @@
 //! program to end, and after a few seconds it ends the program itself, whatever somebody in it
 //! still waits for: a person, a site that gives no answer, or Windows.
 
-use super::{Ended, Silent, Start, WRONG_WORDS};
+use super::{Ended, Start, WRONG_WORDS};
 use crate::jobs::{Jobs, Linking};
-use crate::link;
 use crate::outside::{Clock, PcClock, Stop};
 use crate::state::{App, Held, Home};
 use crate::supervisor::Supervisor;
@@ -26,7 +25,7 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_millis(250);
 
 /// How long everybody in the program has to end. `ccomem stop` waits for 10 seconds in all.
-const ENDING: Duration = Duration::from_secs(8);
+const ENDING: Duration = Duration::from_secs(6);
 
 /// How long one that was started looks for the window of one that runs already, which may be
 /// about to begin or about to end.
@@ -94,17 +93,17 @@ pub(super) fn stay(start: Start, words: &[&str]) -> Ended {
         }
         return Ended::early(ExitCode::FAILURE);
     }
-    let in_log = home_of(&start);
-    std::panic::set_hook(Box::new(move |why| failed(&in_log, why)));
-    note(&home, "run", "started");
     let ending = Arc::new(Ending::default());
+    let (in_log, its_icon) = (home_of(&start), Arc::clone(&ending));
+    std::panic::set_hook(Box::new(move |why| {
+        failed(&in_log, why);
+        its_icon.remove_icon();
+    }));
+    note(&home, "run", "started");
     if !watch(home_of(&start), &ending) {
         note(&home, "run", "ended");
         return Ended::early(ExitCode::FAILURE);
     }
-    // A try to link that was broken off may have left a key. Nobody uses it, for this is the
-    // only app.
-    start.outside(&*ending, &Silent, link::delete_unfinished);
     live(&start, way, &held, &ending);
     note(&home, "run", "ended");
     Ended::early(ExitCode::SUCCESS)
@@ -258,6 +257,7 @@ fn watch(home: Home, ending: &Arc<Ending>) -> bool {
         std::thread::sleep(ENDING);
         // Somebody still waits for something. The file that says that this app runs goes with it.
         note(&home, "run", "cut-short");
+        ending.remove_icon();
         std::process::exit(0);
     });
     watches.is_ok()
@@ -292,6 +292,15 @@ impl Ending {
             wake.end();
         }
         self.changed.notify_all();
+    }
+
+    /// Takes the icon away without the thread of the window, which may hang, and without waiting
+    /// for anything itself.
+    fn remove_icon(&self) {
+        let wake = self.now.try_lock().ok().and_then(|now| now.1);
+        if let Some(wake) = wake {
+            wake.remove_icon();
+        }
     }
 
     /// Waits for it.

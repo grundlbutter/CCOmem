@@ -311,7 +311,7 @@ pub fn link_with(
     try_link(outside, home, person, site, label)
 }
 
-/// What came of [`unlink_held`]. On this PC nothing is sent for the link any more, either way.
+/// What came of unlinking this PC. Nothing is sent for the link any more, either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unlinked {
     /// Whether the site knows of it.
@@ -321,35 +321,9 @@ pub struct Unlinked {
 }
 
 impl Unlinked {
-    /// Nothing was there to unlink, or nothing is left of it.
-    const CLEAN: Unlinked = Unlinked {
-        told: true,
-        left: None,
-    };
-
     /// Keeps the first thing that could not be removed.
     fn note(&mut self, removal: Result<(), StateError>) {
         self.left = self.left.or(removal.err());
-    }
-}
-
-/// Unlinks this PC, without a lock of its own: see [`link_with`]. First the link is gone here,
-/// so nothing is sent for it from that moment on. Then the site is told, which can take a
-/// minute, and then the key is deleted, whatever the site said. It is no error when there is no
-/// link.
-pub fn unlink_held(outside: &Outside, home: &Home, _held: &Held) -> Unlinked {
-    match cut(home, None) {
-        Ok(Some(cut)) => cut.finish(outside, home),
-        Ok(None) => {
-            // An earlier unlinking may have left some behind.
-            let mut came = Unlinked::CLEAN;
-            came.note(home.remove_sent());
-            came
-        }
-        Err(error) => Unlinked {
-            told: false,
-            left: Some(error),
-        },
     }
 }
 
@@ -362,14 +336,13 @@ pub(crate) struct Cut {
     left: Option<StateError>,
 }
 
-/// Takes the link away from this PC, which waits for nobody but the lock of one file. With
-/// `key_id` only the link of that key. `None` when there is none.
+/// Takes the link of this key away from this PC, which waits for nobody but the lock of one file:
+/// nothing is sent for it from that moment on. `None` when there is no such link.
 ///
 /// The name of its key is kept until [`Cut::finish`] has deleted it: when the program is ended
 /// before that, [`delete_unfinished`] does the rest at the next start.
-pub(crate) fn cut(home: &Home, key_id: Option<&str>) -> Result<Option<Cut>, StateError> {
-    let link = home.link()?;
-    let Some(link) = link.filter(|link| key_id.is_none_or(|key_id| link.key_id == key_id)) else {
+pub(crate) fn cut(home: &Home, key_id: &str) -> Result<Option<Cut>, StateError> {
+    let Some(link) = home.link()?.filter(|link| link.key_id == key_id) else {
         return Ok(None);
     };
     // Where the last answer cannot be read, nobody knows that the site ended it.
@@ -392,7 +365,9 @@ impl Cut {
         &self.link.site
     }
 
-    /// Tells the site, and deletes the key and the bodies that were sent.
+    /// Tells the site, which can take a minute, and deletes the key and the bodies that were sent,
+    /// whatever the site said. When the program ends before the site has answered, the key and
+    /// its name stay, and the next start tells the site.
     pub(crate) fn finish(self, outside: &Outside, home: &Home) -> Unlinked {
         let Cut { link, ways, left } = self;
         let mut came = Unlinked { told: true, left };
@@ -412,6 +387,14 @@ impl Cut {
         // What was in the way a moment ago may be gone.
         if matches!(home.link(), Ok(Some(there)) if there.key_id == link.key_id) {
             came.note(home.remove_link());
+        }
+        let kept = || {
+            home.new_key()
+                .is_ok_and(|name| name.as_ref() == Some(&link.key_name))
+        };
+        if !came.told && outside.stop.asked() && kept() {
+            came.note(home.remove_sent());
+            return came;
         }
         if outside.keys.delete(&link.key_name).is_ok() {
             came.note(home.forget_new_key());
@@ -599,6 +582,10 @@ pub(crate) fn delete_unfinished(outside: &Outside, home: &Home) {
                 };
                 let ways = ["/v1/link/undo", "/v1/unlink"];
                 if !tell(outside, &key_name, &door, &ways, &mut next) {
+                    // Who ends the program in the middle of it has the next start do it.
+                    if outside.stop.asked() {
+                        return;
+                    }
                     outside.console.say(NOT_TOLD);
                 }
             }
@@ -697,6 +684,7 @@ impl Attempt<'_> {
             // Each link starts with the question for every character.
             send_new: false,
             met: Vec::new(),
+            met_all: false,
             other: Default::default(),
         };
         if let Err(error) = self.home.save_link(&link) {

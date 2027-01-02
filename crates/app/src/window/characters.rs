@@ -4,7 +4,7 @@ use super::ids::*;
 use super::parts::title;
 use super::parts::{bold, button, dim, hint, link, main_button, plain, question};
 use super::status::{account, stands};
-use super::words::ago;
+use super::words::{ago, short};
 use crate::shown::{Character, HomeAssistant, Linked, Shown};
 use crate::state::Choice;
 use ccomem_win_ui::{Button, Id, ListRow, Part};
@@ -81,7 +81,9 @@ fn asks(one: &Character) -> Option<Part> {
         bold(format!("New: {}, level {}", seen.name, seen.level)),
         link(
             Id::about(SEE_FIRST, one.uid),
-            "See first what would be sent",
+            // The buttons below it have no name in them. Who cannot see the page hears here whom
+            // they are about.
+            &format!("See first what would be sent of {}", short(&seen.name)),
         ),
         Part::Buttons(vec![
             Button::guarded(Id::about(SEND, one.uid), "Send it"),
@@ -100,7 +102,12 @@ fn answered(shown: &Shown) -> Vec<Part> {
     if rows.is_empty() {
         return Vec::new();
     }
-    let heads = ["Send", "Character", "Level", "Last seen here", "Last sent"];
+    let heads = [
+        "Send this character",
+        "Level",
+        "Last seen here",
+        "Last sent",
+    ];
     let mut parts = vec![Part::List {
         control: LIST,
         heads: heads.map(str::to_owned).to_vec(),
@@ -167,6 +174,17 @@ fn below(shown: &Shown, own: &Linked) -> [Part; 3] {
             )),
             link(Id::new(OPTIONS), "Open it"),
         ]),
+    ]
+}
+
+/// What stands on a page that can say nothing, because no file of the program can be read.
+pub fn nothing_read(head: &str) -> Vec<Part> {
+    vec![
+        title(head),
+        plain(
+            "CCOmem cannot read its own files, so it does not know what you chose. Nothing is \
+             sent. What to do now stands on the page Status.",
+        ),
     ]
 }
 

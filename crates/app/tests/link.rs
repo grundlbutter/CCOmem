@@ -9,7 +9,7 @@ use ccomem_app::address::{site_address, Address, Page, Site};
 use ccomem_app::commands::{self, Command};
 use ccomem_app::gate::Shut;
 use ccomem_app::kept::Last;
-use ccomem_app::link::{link, link_with, unlink, unlink_held, NotLinked, Person};
+use ccomem_app::link::{link, link_with, unlink, NotLinked, Person};
 use ccomem_app::outside::{
     Browser, Clock, Console, CtrlC, Heard, KeyStore, Outside, PcKey, Stop, WindowsKeys,
     WindowsRandom,
@@ -1531,74 +1531,4 @@ fn a_power_cut_after_the_yes_links_nothing() {
     assert_eq!(pc.paths()[2..], ["/v1/link/undo", "/v1/unlink"]);
     assert!(!pc.door.lock().unwrap().linked && !pc.has_key());
     assert!(!pc.folder.join(NEW_KEY).exists());
-}
-
-/// While the site is told, this PC has no link any more, and knows which key has to go.
-#[test]
-fn unlinking_stops_this_pc_first() {
-    struct Looks<'a>(&'a Pc, Cell<bool>);
-    impl Web for Looks<'_> {
-        fn send(
-            &self,
-            method: &str,
-            to: &Address,
-            headers: &[(&str, &str)],
-            body: &[u8],
-        ) -> Result<(u16, Vec<u8>), WebError> {
-            assert_eq!(to.path(), "/v1/unlink");
-            assert_eq!(self.0.home().link(), Ok(None));
-            assert!(self.0.folder.join(NEW_KEY).exists());
-            self.1.set(true);
-            WinHttp.send(method, to, headers, body)
-        }
-    }
-    for down in [false, true] {
-        let mut pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
-        assert_eq!(pc.link(), Ok(()));
-        std::fs::create_dir(pc.home().sent()).unwrap();
-        std::fs::write(pc.home().sent().join("1.json"), "{}").unwrap();
-        if down {
-            pc.server.take();
-        }
-        let held = pc.home().keep_apps_out().unwrap().unwrap();
-        let web = Looks(&pc, Cell::new(false));
-        let mut outside = pc.outside();
-        outside.web = &web;
-        let came = unlink_held(&outside, &pc.home(), &held);
-        assert_eq!((came.told, came.left), (!down, None));
-        assert!(web.1.get() && !pc.has_key() && !pc.home().sent().exists());
-        assert!(!pc.folder.join(NEW_KEY).exists());
-        // Once more there is nothing to do, and nobody is told.
-        let came = unlink_held(&pc.outside(), &pc.home(), &held);
-        assert_eq!((came.told, came.left), (true, None));
-        assert_eq!(pc.paths().len(), if down { 2 } else { 3 });
-    }
-}
-
-/// Another program holds `link.json` all the time: the key goes all the same, and what is left
-/// is said.
-#[test]
-fn unlinking_says_what_is_left() {
-    let pc = Pc::new(Plays::HandOver, &[(QUESTION, "yes")]);
-    assert_eq!(pc.link(), Ok(()));
-    let held = pc.home().keep_apps_out().unwrap().unwrap();
-    let in_the_way = File::options()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(pc.folder.join("link.lock"))
-        .unwrap();
-    let came = unlink_held(&pc.outside(), &pc.home(), &held);
-    assert!(came.told && came.left.is_some_and(|left| left.name == "link.json"));
-    assert!(!pc.has_key());
-    drop(in_the_way);
-    std::fs::remove_file(pc.folder.join("link.lock")).unwrap();
-    std::fs::write(pc.folder.join("link.json"), "{").unwrap();
-    let came = unlink_held(&pc.outside(), &pc.home(), &held);
-    assert!(
-        !came.told
-            && came
-                .left
-                .is_some_and(|left| left.trouble == Trouble::Broken)
-    );
 }

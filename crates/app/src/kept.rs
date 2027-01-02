@@ -5,7 +5,7 @@
 
 use crate::home_assistant::Tried;
 use crate::proto::{self, Standing};
-use crate::state::{broken, failed, gone, Home, Keys, StateError, Trouble, LAST, SENT};
+use crate::state::{failed, gone, Home, Keys, StateError, Trouble, LAST, SENT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -151,13 +151,15 @@ fn times(value: &Value) -> Option<Times> {
 
 impl Home {
     /// What is kept about the batches of this key. When there is no such file,
-    /// or it is about another key, nothing was said to this key yet. A file
-    /// that is there and cannot be used is an error: the site may have ended
-    /// the link in it, so nothing may be sent.
+    /// or it is about another key, nothing was said to this key yet. One that
+    /// a power cut broke says nothing either: everything is sent once more,
+    /// and a site that has ended the link says so again. A file that cannot be
+    /// read is an error, for it may be whole.
     pub fn last(&self, key_id: &str) -> Result<Last, StateError> {
-        let last = match self.read(LAST)? {
-            Some(keys) => Some(Last::read(&keys).ok_or(broken(LAST))?),
-            None => None,
+        let last = match self.read(LAST) {
+            Ok(keys) => keys.as_ref().and_then(Last::read),
+            Err(error) if error.trouble == Trouble::Broken => None,
+            Err(error) => return Err(error),
         };
         let same = last.filter(|last| last.key_id == key_id);
         Ok(same.unwrap_or_else(|| Last {
@@ -323,10 +325,10 @@ mod tests {
         fs::write(&file, text.replace(crate::version(), "0.0.1")).unwrap();
         assert_eq!(home.last("one").unwrap().refused, Hashes::new());
         assert_eq!(home.last("one").unwrap().accepted, some_hashes(1));
-        // Only a file that is not there says that nothing was said yet.
-        for text in ["", "{", "{}", r#"{"key_id": "two"}"#] {
+        // What a power cut left of it says nothing. One that cannot be opened may be whole.
+        for text in ["", "{", "{}", r#"{"key_id": "two"}"#, "\0\0\0"] {
             fs::write(&file, text).unwrap();
-            assert_eq!(home.last("two"), Err(broken(LAST)), "{text}");
+            assert_eq!(home.last("two"), Ok(none.clone()), "{text}");
         }
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();

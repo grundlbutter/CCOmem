@@ -16,7 +16,7 @@ use std::time::Duration;
 use ccomem_notice::{Answer, Notice};
 use windows_sys::core::{w, BOOL};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{FillRect, HDC};
+use windows_sys::Win32::Graphics::Gdi::{FillRect, MonitorFromWindow, HDC, MONITOR_DEFAULTTONULL};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::UI::Controls::{LVN_ITEMCHANGED, NMHDR, NMLISTVIEW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -29,10 +29,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FLASHW_TIMERNOFG, FLASHW_TRAY, GWLP_USERDATA, IDC_ARROW, MINMAXINFO, MSG, MSGFLT_ALLOW,
     SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WA_INACTIVE,
     WM_ACTIVATE, WM_CANCELMODE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEWHEEL, WM_NCCREATE, WM_NOTIFY, WM_QUERYENDSESSION,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_THICKFRAME,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_NCCREATE, WM_NOTIFY,
+    WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::clipboard;
@@ -49,7 +49,9 @@ use crate::top::{
     dpi_of, focus_in, frame, give_focus, in_the_middle, key_of, pass_on, screen_of, what_key_does,
     Came, Key,
 };
-use crate::tray::{icon_event, windows_notify, IconEvent, Notify, Tray, TRY_AGAIN};
+use crate::tray::{
+    icon_event, remove_icon_of, windows_notify, IconEvent, Notify, Tray, OWED_AGAIN, TRY_AGAIN,
+};
 use crate::version6::Version6;
 use crate::view::{View, FIRST_SIZE, LEAST_SIZE, LIST_ID};
 use crate::{can_show_window, Message, MessageAnswer, UiError};
@@ -76,6 +78,14 @@ impl Wake {
     /// of the icon stands in front of it. It does not wait for that.
     pub fn end(&self) {
         self.post(messages().end);
+    }
+
+    /// Takes the icon away at once, from whatever thread this is called: for a program that goes
+    /// while the thread of its window hangs. Windows would leave the icon where it is.
+    pub fn remove_icon(&self) {
+        if self.0 != 0 {
+            remove_icon_of(without_provenance_mut(self.0), &windows_notify());
+        }
     }
 
     /// The number of the window, for a question of Windows that is to stand in front of it. 0
@@ -211,6 +221,7 @@ const SECOND: usize = 1;
 const GUARDS: usize = 2;
 const ICON: usize = 3;
 const END: usize = 4;
+const OWED: usize = 5;
 
 /// What the function of the window needs. Windows calls it again while it is at work, so it
 /// only sets single values, writes down what is to be done, and takes the view only when
@@ -262,7 +273,7 @@ impl Inner {
 }
 
 /// The time in milliseconds since Windows was started.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     #[cfg(test)]
     if let Some(time) = tests::TIME.get() {
         return time;
@@ -308,6 +319,9 @@ pub(crate) struct App {
     go_to: Cell<Option<usize>>,
     /// The window has been on the screen.
     placed: Cell<bool>,
+    /// The control that the last key was for, when it was in sight, until all is done that came
+    /// of it.
+    keyed: Cell<HWND>,
     /// It goes last: the controls belong to version 6 until they are gone.
     _version_6: Option<Version6>,
 }
@@ -356,6 +370,7 @@ impl App {
             open: Cell::new(false),
             go_to: Cell::new(None),
             placed: Cell::new(false),
+            keyed: Cell::new(null_mut()),
             _version_6: version_6,
         };
         let view = View::new(window, app.inner.scale(window), Rc::clone(&app.heard))
@@ -419,16 +434,34 @@ impl App {
     /// Gives a message to the control that it is for.
     pub(crate) fn take(&self, message: &MSG) {
         let before = focus_in(self.window);
+        // What a key does may come when it goes up again, as with a box.
+        if matches!(message.message, WM_KEYDOWN | WM_KEYUP) {
+            let seen = |view: &mut View| {
+                if view.sheet.in_sight(before) {
+                    self.keyed.set(before);
+                }
+            };
+            self.inner.with_view(seen);
+        }
+        let mut key = false;
         match key_of(self.window, message) {
             Some(came) if self.key(came) => {}
             _ if self.wheel(message) => {}
-            _ => pass_on(self.window, message),
+            came => {
+                pass_on(self.window, message);
+                key = came.is_some();
+            }
         }
+        // A key can also lead to another row of the same list.
         let now = focus_in(self.window);
-        if now != before {
-            self.inner
-                .with_view(|view| view.sheet.bring_into_sight(now));
+        if key || now != before {
+            self.bring_into_sight(now);
         }
+    }
+
+    fn bring_into_sight(&self, control: HWND) {
+        self.inner
+            .with_view(|view| view.sheet.bring_into_sight(control));
     }
 
     /// Does what a key does here. `false` leaves it to Windows.
@@ -508,7 +541,7 @@ impl App {
             let done = self.heard.borrow_mut().pop_front();
             if let Some(done) = done {
                 let mut event = None;
-                self.inner.with_view(|view| event = view.event(done));
+                self.inner.with_view(|view| event = view.event(done, now()));
                 // A box that a person changed stands as the page says, whatever comes of it.
                 self.again.set(true);
                 if let Some(event) = event {
@@ -520,6 +553,11 @@ impl App {
             if self.again.get() {
                 self.show(pages);
                 continue;
+            }
+            // What the key did may have moved the page under the person.
+            let keyed = self.keyed.replace(null_mut());
+            if !keyed.is_null() && keyed == focus_in(self.window) {
+                self.bring_into_sight(keyed);
             }
             return true;
         }
@@ -550,6 +588,7 @@ impl App {
             Todo::Page(which) => {
                 self.go_to.set(Some(which));
                 self.show(pages);
+                self.inner.with_view(|view| view.sheet.settle());
                 self.hear(Event::Page(which), pages);
             }
             Todo::Again => self.again.set(true),
@@ -600,10 +639,16 @@ impl App {
                 IsIconic(self.window) != 0,
             )
         };
-        if !self.placed.replace(true) {
+        // The screen that it stood on may be gone.
+        // SAFETY: the call takes this window and a number.
+        let nowhere = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONULL) }.is_null();
+        if !self.placed.replace(true) || (nowhere && !small) {
             self.place();
         }
         self.show(pages);
+        if !was_open {
+            self.inner.with_view(|view| view.sheet.settle());
+        }
         // SAFETY: as above.
         unsafe {
             if small {
@@ -689,8 +734,16 @@ impl Ui for App {
     }
 
     fn message(&self, title: &str, text: &str) {
+        let tray = self.inner.tray.get();
+        if tray.is_some_and(|tray| tray.message(title, text)) {
+            // SAFETY: the call takes this window and numbers.
+            unsafe { SetTimer(self.window, OWED, OWED_AGAIN, None) };
+        }
+    }
+
+    fn message_over(&self) {
         if let Some(tray) = self.inner.tray.get() {
-            tray.message(title, text);
+            tray.owe_nothing();
         }
     }
 
@@ -855,10 +908,19 @@ unsafe fn heard(
             try_icon(window, inner, Tray::add_to_a_new_taskbar);
         }
         WM_TIMER => match first {
-            SECOND => inner.later(Todo::Again),
+            // Nobody sees a window that is made small. It shows all again within a second.
+            // SAFETY: the call takes this window.
+            SECOND if unsafe { IsIconic(window) } == 0 => inner.later(Todo::Again),
             GUARDS => inner.later(Todo::Guards),
             ICON => try_icon(window, inner, Tray::add),
             END => close_in_front(window),
+            OWED => {
+                let owed = inner.tray.get().is_some_and(Tray::give_owed);
+                if !owed {
+                    // SAFETY: the call takes this window and a number.
+                    unsafe { KillTimer(window, OWED) };
+                }
+            }
             _ => return None,
         },
         WM_CLOSE => inner.later(Todo::Close),

@@ -182,7 +182,8 @@ pub struct ListRow {
     pub about: u64,
     /// Whether its box is ticked.
     pub ticked: bool,
-    /// Its texts, one for each column after the one with the box.
+    /// Its texts, one for each column. The first says whom the row is about: a screen reader
+    /// calls the row by it.
     pub cells: Vec<String>,
 }
 
@@ -250,11 +251,11 @@ pub enum Part {
         /// The words.
         words: String,
     },
-    /// A list with a box to tick in the first column of each row.
+    /// A list with a box to tick before the first text of each row.
     List {
         /// Which control it is. Its rows are told apart by [`ListRow::about`].
         control: u16,
-        /// The heads of the columns. The first is the one with the boxes.
+        /// The heads of the columns. The box of a row stands in the first.
         heads: Vec<String>,
         /// The rows, in this order.
         rows: Vec<ListRow>,
@@ -426,8 +427,11 @@ pub trait Ui {
     /// Puts a text into a field, in the place of what it holds. [`Event::Typed`] does not come
     /// for it.
     fn put(&self, field: Id, text: &str);
-    /// Shows a message beside the clock. Windows may hold it back, and does not say so.
+    /// Shows a message beside the clock. Windows shows none while the person plays in full
+    /// screen: it comes once more as soon as Windows takes one again.
     fn message(&self, title: &str, text: &str);
+    /// What the last message was about is over, so that one does not come once more.
+    fn message_over(&self);
     /// Asks one question in a window of its own, and waits for the answer.
     fn ask(&self, message: &Message<'_>) -> Result<MessageAnswer, UiError>;
     /// Shows the notice and waits for the answer.
@@ -470,7 +474,7 @@ mod tests {
                 ]),
                 Part::List {
                     control: 4,
-                    heads: vec!["Send".to_string(), "Character".to_string()],
+                    heads: vec!["Send this character".to_string()],
                     rows: vec![row(7), row(9)],
                 },
                 Part::Field(Field {

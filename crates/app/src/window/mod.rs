@@ -39,7 +39,7 @@ use ccomem_win_ui::{
 };
 use ids::*;
 use long::{About, Long};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,14 +53,18 @@ pub struct MainWindow {
     /// The page that is on the screen.
     which: usize,
     open: bool,
-    /// What came of what the person did last, and the page on which that stands.
-    note: Option<(usize, Part)>,
+    /// What came of what the person did last, for each page on which something stands. It stays
+    /// there until they leave that page or do something else on it.
+    notes: BTreeMap<usize, Part>,
     /// A long text, and the page that it stands in the place of.
     long: Option<(usize, Long)>,
     /// Where the person asked for a report.
     report_on: usize,
     /// Setup was asked to remove the program, and not to repair it.
     removes: bool,
+    /// Something was chosen in the menu of the icon, and what came of it is not known yet. If
+    /// that went wrong, the window opens and says so.
+    from_menu: bool,
     link: LinkPage,
     at_home: AtHome,
     questions: Questions,
@@ -79,6 +83,8 @@ struct LinkPage {
     seen: bool,
     /// The number of the try whose last question was told of.
     asked: Option<u64>,
+    /// What is left of the link before this one. It stands with the new one until the next try.
+    old: Option<Part>,
 }
 
 /// What stands on the page "Home Assistant".
@@ -117,10 +123,11 @@ impl MainWindow {
             behind,
             which: STATUS,
             open: false,
-            note: None,
+            notes: BTreeMap::new(),
             long: None,
             report_on: LOG,
             removes: false,
+            from_menu: false,
             link: LinkPage::default(),
             at_home: AtHome {
                 changing: false,
@@ -143,11 +150,6 @@ impl MainWindow {
         }
     }
 
-    fn note_on(&self, which: usize) -> Option<Part> {
-        let (page, part) = self.note.as_ref()?;
-        (*page == which).then(|| part.clone())
-    }
-
     fn long_on(&self, which: usize) -> Option<&Long> {
         let (page, long) = self.long.as_ref()?;
         (*page == which).then_some(long)
@@ -155,13 +157,15 @@ impl MainWindow {
 
     fn parts(&self, which: usize, shown: &Shown) -> Vec<Part> {
         let clock = |unix| self.behind.clock(unix);
-        let note = self.note_on(which);
+        let note = self.notes.get(&which).cloned();
         if let Some(long) = self.long_on(which) {
             return long::page(long);
         }
         match which {
             STATUS => {
-                if let Some(parts) = linking::page(&self.linking(), shown, note.clone()) {
+                let telling = self.behind.telling();
+                let said = note.clone().or_else(|| self.link.old.clone());
+                if let Some(parts) = linking::page(&self.linking(), shown, telling, said) {
                     return parts;
                 }
                 if self.link.before {
@@ -171,6 +175,8 @@ impl MainWindow {
                 }
                 status::page(shown, &clock, note)
             }
+            CHARACTERS if shown.nothing_read() => characters::nothing_read("Characters"),
+            HOME_ASSISTANT if shown.nothing_read() => characters::nothing_read("Home Assistant"),
             CHARACTERS if !shown.agreed => characters::first_the_notice("Characters", shown),
             CHARACTERS => characters::page(shown, note),
             HOME_ASSISTANT if !shown.agreed => {
@@ -185,7 +191,7 @@ impl MainWindow {
                 note,
             }),
             LOG => log::page(shown, &clock, note),
-            _ => settings::page(shown, note),
+            _ => settings::page(shown, self.behind.telling(), note),
         }
     }
 
@@ -215,6 +221,10 @@ impl MainWindow {
         let shown = self.behind.shown();
         self.look_at_linking(ui);
         self.look_at_questions(&shown, ui);
+        let asks = matches!(self.behind.linking(), Linking::Question { .. });
+        if !asks && self.questions.waiting.is_empty() {
+            ui.message_over();
+        }
     }
 
     fn look_at_linking(&mut self, ui: &dyn Ui) {
@@ -265,6 +275,7 @@ impl MainWindow {
     }
 
     fn came(&mut self, done: Done, ui: &dyn Ui) {
+        let from_menu = std::mem::take(&mut self.from_menu);
         let (page, part) = match done {
             Done::Kept => return,
             Done::OtherLink => self.failed(outcome::other_link()),
@@ -275,6 +286,10 @@ impl MainWindow {
             Done::File(error) => self.failed(outcome::file(error)),
             Done::Windows(error) => self.failed(outcome::windows(error)),
             Done::Unlinked(came) => (SETTINGS, outcome::unlinked(came)),
+            Done::OldLinkOff(came) => {
+                self.link.old = outcome::old_link_off(came);
+                return;
+            }
             Done::Preview { uid, body } => return self.long_came(uid.map(About::Next), body),
             Done::LastSent(body) => return self.long_came(Some(About::Last), body),
             Done::NoPreview(why) => {
@@ -309,13 +324,20 @@ impl MainWindow {
                     None => return ui.end(),
                 }
             }
-            Done::OthersRead(came) => {
-                self.note = outcome::others_read(came).map(|part| (SETTINGS, part));
-                return;
-            }
+            Done::OthersRead(came) => match outcome::others_read(came) {
+                Some(part) => (SETTINGS, part),
+                None => {
+                    self.notes.remove(&SETTINGS);
+                    return;
+                }
+            },
             Done::Report(text) => (self.report_on, outcome::copied(ui.copy(&text))),
         };
-        self.note = Some((page, part));
+        self.notes.insert(page, part);
+        if from_menu && !self.open {
+            self.go(page, ui);
+            ui.show();
+        }
     }
 
     /// Something went wrong with a job that is not named. A long text that was waited for does
@@ -339,7 +361,7 @@ impl MainWindow {
             return;
         }
         let of_last = long.about == About::Last;
-        self.note = Some((*page, outcome::nothing_to_show(of_last)));
+        self.notes.insert(*page, outcome::nothing_to_show(of_last));
         self.long = None;
     }
 
@@ -353,9 +375,11 @@ impl MainWindow {
         self.which = page;
     }
 
-    /// The page that was there is gone, and with it what belonged to this moment only.
+    /// The page that was there is gone, and with it what belonged to this moment only. What
+    /// stands on another page waits there for the person.
     fn leave(&mut self) {
-        (self.note, self.long) = (None, None);
+        self.notes.remove(&self.which);
+        self.long = None;
         self.at_home.changing = false;
         self.link.before = false;
         if self.which == STATUS && matches!(self.behind.linking(), Linking::Ended { .. }) {
@@ -363,29 +387,38 @@ impl MainWindow {
         }
     }
 
+    /// Says something on the page that is open.
+    fn say(&mut self, part: Part) {
+        self.notes.insert(self.which, part);
+    }
+
     fn ask(&mut self, job: Job) -> bool {
         let taken = self.behind.ask(job);
-        self.note = (!taken).then(|| (self.which, outcome::busy()));
+        if !taken {
+            self.say(outcome::busy());
+        }
         taken
     }
 
     /// A button or a link. `key_id` is the link that was on the screen with it.
     fn pressed(&mut self, id: Id, key_id: &str, ui: &dyn Ui) {
         let Id { control, about } = id;
-        self.note = None;
+        self.notes.remove(&self.which);
         match control {
             READ_NOTICE => self.read_notice(ui),
             LINK => {
                 self.go(STATUS, ui);
+                // What stands there is about something else.
+                self.notes.remove(&STATUS);
                 (self.link.before, self.link.seen) = (true, true);
             }
             CHOOSE => self.go(CHARACTERS, ui),
             LOOK_AT_HOME_ASSISTANT => self.go(HOME_ASSISTANT, ui),
             LOOK_AT_SETTINGS => self.go(SETTINGS, ui),
-            MY_DATA => self.open_place(Place::MyData),
-            OPTIONS => self.open_place(Place::Options),
-            WHERE_TO_GET => self.open_place(Place::HowToLink),
-            TIME_SETTINGS => self.open_place(Place::TimeSettings),
+            MY_DATA => _ = self.ask(Job::Open(Place::MyData)),
+            OPTIONS => _ = self.ask(Job::Open(Place::Options)),
+            WHERE_TO_GET => _ = self.ask(Job::Open(Place::HowToLink)),
+            TIME_SETTINGS => _ = self.ask(Job::Open(Place::TimeSettings)),
             COPY_REPORT => {
                 self.report_on = self.which;
                 self.ask(Job::Report);
@@ -393,19 +426,19 @@ impl MainWindow {
             REPAIR => {
                 if self.ask(Job::Repair) {
                     self.removes = false;
-                    self.note = Some((self.which, outcome::setup_is_open(false)));
+                    self.say(outcome::setup_is_open(false));
                 }
             }
             REMOVE => {
                 if self.ask(Job::Remove) {
                     self.removes = true;
-                    self.note = Some((self.which, outcome::setup_is_open(true)));
+                    self.say(outcome::setup_is_open(true));
                 }
             }
             LET_OTHERS_READ | STOP_OTHERS => {
                 let on = control == LET_OTHERS_READ;
                 if self.ask(Job::OthersRead(on)) {
-                    self.note = Some((SETTINGS, outcome::setup_asks(on)));
+                    self.say(outcome::setup_asks(on));
                 }
             }
             START_READER => _ = self.ask(Job::StartReader),
@@ -429,7 +462,7 @@ impl MainWindow {
             LOOK_AGAIN => {
                 self.behind.look_again();
                 let looks = has_work(&self.behind.shown());
-                self.note = Some((self.which, outcome::looks_again(looks)));
+                self.say(outcome::looks_again(looks));
             }
             UNLINK => self.unlink(key_id, ui),
             _ => {}
@@ -442,6 +475,7 @@ impl MainWindow {
                 let label = proto::label_clean(&ui.typed(Id::new(LABEL)));
                 if self.ask(Job::Link { label }) {
                     (self.link.before, self.link.seen) = (false, false);
+                    self.link.old = None;
                 }
             }
             TRY_AGAIN => (self.link.before, self.link.seen) = (true, true),
@@ -464,8 +498,7 @@ impl MainWindow {
                     ..
                 } = self.behind.linking()
                 {
-                    let part = outcome::address_copied(ui.copy(address.expose()));
-                    self.note = Some((STATUS, part));
+                    self.say(outcome::address_copied(ui.copy(address.expose())));
                 }
             }
             GO_ON => {
@@ -484,10 +517,6 @@ impl MainWindow {
     /// what became of that link.
     fn link_goes_on(&self, job: Job) {
         let _too_late = !self.behind.ask(job);
-    }
-
-    fn open_place(&mut self, place: Place) {
-        self.ask(Job::Open(place));
     }
 
     fn see(&mut self, about: About, job: Job) {
@@ -510,8 +539,7 @@ impl MainWindow {
             return;
         };
         let Ok(answer) = ui.notice(&words, shown.share, shown.agreed) else {
-            self.note = Some((self.which, outcome::no_notice()));
-            return;
+            return self.say(outcome::no_notice());
         };
         // A cancel changes nothing. And what is agreed to is the site that stood there.
         if answer.agreed {
@@ -526,8 +554,7 @@ impl MainWindow {
         let address = ui.typed(Id::new(ADDRESS));
         let key = ui.typed(Id::new(KEY));
         if address.trim().is_empty() || key.trim().is_empty() {
-            self.note = Some((HOME_ASSISTANT, outcome::missing_key()));
-            return;
+            return self.say(outcome::missing_key());
         }
         self.at_home.trying = self.ask(Job::Connect {
             address: Secret::new(address),
@@ -544,11 +571,13 @@ impl MainWindow {
             HomeAssistant::Off => "",
             _ => "\n\nHome Assistant goes on. You turn it off on its own page.",
         };
+        // Windows cuts a word that is wider than its question, so a long name stands there short.
         let text = format!(
-            "Then nothing more goes to {}. What the site has stays there until you delete it: My \
-             data, then Options. If you link this PC again, you choose your characters once \
-             more.{at_home}",
-            status::account(&link)
+            "Then nothing more goes to the account {} at {}. What the site has stays there until \
+             you delete it: My data, then Options. If you link this PC again, you choose your \
+             characters once more.{at_home}",
+            words::short(&link.account),
+            words::short(&link.site_name)
         );
         let answer = ui.ask(&Message {
             title: "CCOmem",
@@ -559,15 +588,19 @@ impl MainWindow {
             box_text: None,
             default: DefaultButton::No,
         });
-        if answer.is_ok_and(|answer| answer.yes) {
-            self.ask(Job::Unlink {
-                key_id: key_id.to_owned(),
-            });
+        match answer {
+            Ok(answer) if answer.yes => {
+                self.ask(Job::Unlink {
+                    key_id: key_id.to_owned(),
+                });
+            }
+            Ok(_) => {}
+            Err(_) => self.say(outcome::not_asked()),
         }
     }
 
     fn ticked(&mut self, id: Id, on: bool, key_id: &str) {
-        self.note = None;
+        self.notes.remove(&self.which);
         let key_id = key_id.to_owned();
         match id.control {
             LIST => {
@@ -780,7 +813,12 @@ impl Pages for MainWindow {
             }
             Event::Typed(id) => self.typed(id.control, ui),
             Event::Menu(MENU_OPEN) => ui.show(),
-            Event::Menu(MENU_MY_DATA) => self.open_place(Place::MyData),
+            Event::Menu(MENU_MY_DATA) => {
+                self.from_menu = self.ask(Job::Open(Place::MyData));
+                if !self.from_menu {
+                    ui.show();
+                }
+            }
             Event::Menu(MENU_QUIT) => ui.end(),
             Event::Menu(_) | Event::Woken => {}
             Event::MessageClicked => {

@@ -87,6 +87,30 @@ pub fn unlinked(came: Unlinked) -> Part {
     }
 }
 
+pub fn not_asked() -> Part {
+    wrong(
+        "Windows could not show the question, so this PC is still linked. Restart the PC and try \
+         again.",
+    )
+}
+
+/// The link before this one was ended because this PC is linked again. `None` when there is
+/// nothing that the person has to do.
+pub fn old_link_off(came: Unlinked) -> Option<Part> {
+    if came.left.is_some() {
+        return Some(to_do(
+            "Something of the old link could not be removed from this PC. Nothing is sent for it \
+             any more.",
+        ));
+    }
+    (!came.told).then(|| {
+        to_do(
+            "The old link of this PC is off, but the site could not be told. If this PC stands \
+             twice under My data, Options, unlink the older one there.",
+        )
+    })
+}
+
 pub fn no_preview(why: NoPreview) -> Part {
     match why {
         NoPreview::NotLinked => other_link(),
@@ -192,6 +216,11 @@ pub fn others_read(came: Setup) -> Option<Part> {
     Some(match came {
         Setup::Ended(0) | Setup::Opened => return None,
         Setup::Ended(CANCELLED) => well("Nothing was changed."),
+        Setup::Ended(AT_NEXT_START) => to_do(
+            "What stands below holds from the next start of the game reader on. One that runs \
+             already goes on as before. To end it, quit CCOmem and every other program that reads \
+             the game through it.",
+        ),
         Setup::Ended(_) => to_do(
             "That did not go as it should. What stands below is how it is now. If that is not \
              what you want, restart this PC and try again.",
@@ -205,6 +234,9 @@ pub fn others_read(came: Setup) -> Option<Part> {
 
 /// Setup's number for a person who did not want it after all.
 const CANCELLED: u32 = 1;
+
+/// Its number when there is no service of the reader that it could start again.
+const AT_NEXT_START: u32 = 52;
 
 pub fn windows(_: Error) -> Part {
     to_do("Windows did not do that. Nothing was changed. Try again, or restart the PC first.")

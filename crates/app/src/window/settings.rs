@@ -1,7 +1,8 @@
 //! The page "Settings".
 
 use super::ids::*;
-use super::parts::{bold, button, dim, plain, title};
+use super::linking::TELLING;
+use super::parts::{bold, button, dim, plain, row, title, waits};
 use super::status::{account, stands};
 use crate::shown::Shown;
 use ccomem_win_ui::{Id, Part};
@@ -42,7 +43,8 @@ fn others(read: Option<bool>) -> Vec<Part> {
     parts
 }
 
-pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
+/// `telling`: a site is still told that an old link is off.
+pub fn page(shown: &Shown, telling: bool, note: Option<Part>) -> Vec<Part> {
     let mut parts = vec![title("Settings")];
     parts.extend(note);
     // Where it was switched off in Windows' own list, only the person can switch it on there.
@@ -77,6 +79,7 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
         ),
         dim(match shown.agreed {
             true => "This version keeps your choice and sends nothing of this yet.",
+            false if shown.nothing_read() => "CCOmem cannot read what you chose.",
             false => "You choose this in the notice, which you have not agreed to yet.",
         }),
     ]);
@@ -84,6 +87,10 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
     parts.push(bold("This PC and your account"));
     let notice = button(READ_NOTICE, "Read the notice");
     match &shown.link {
+        _ if shown.nothing_read() => parts.push(plain(
+            "CCOmem cannot read its own files, so it cannot say whether this PC is linked. \
+             Nothing is sent. What to do now stands on the page Status.",
+        )),
         Some(link) if !stands(link) => {
             let mut buttons = vec![notice];
             if shown.agreed {
@@ -103,13 +110,12 @@ pub fn page(shown: &Shown, note: Option<Part>) -> Vec<Part> {
             if shown.agreed {
                 buttons.insert(0, button(LINK, "Link this PC"));
             }
-            parts.extend([
-                plain(format!(
-                    "This PC is not linked to an account at {}.",
-                    shown.site
-                )),
-                Part::Buttons(buttons),
-            ]);
+            parts.push(plain(format!(
+                "This PC is not linked to an account at {}.",
+                shown.site
+            )));
+            parts.extend(telling.then(|| row(waits(), TELLING, None)));
+            parts.push(Part::Buttons(buttons));
         }
     }
     parts.push(bold(format!("CCOmem {}", crate::version())));

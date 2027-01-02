@@ -42,6 +42,7 @@ impl Ui for Nowhere {
     }
     fn put(&self, _: Id, _: &str) {}
     fn message(&self, _: &str, _: &str) {}
+    fn message_over(&self) {}
     fn ask(&self, _: &Message<'_>) -> Result<MessageAnswer, UiError> {
         Err(UiError::NoDesktop)
     }
@@ -337,7 +338,7 @@ fn others() -> Vec<(&'static str, usize, Shown, Did)> {
             "characters-see-first",
             CHARACTERS,
             linked(vec![alpha(Choice::NotAsked)]),
-            Did::PressesAnd("See first what would be sent", || Done::Preview {
+            Did::PressesAnd("See first what would be sent of Alpha", || Done::Preview {
                 uid: Some(1),
                 body: Some(body()),
             }),

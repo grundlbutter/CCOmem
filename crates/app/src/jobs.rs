@@ -5,6 +5,8 @@
 //! - Answers that only change a file, and every wish to stop, are done by one thread in their
 //!   order, so they never wait for the reader, a site or another job.
 //! - One thread tells a site that this PC is unlinked. By then nothing is sent any more.
+//! - Setup has a thread of its own each time: the person may leave its question open as long as
+//!   they like, and the rest goes on.
 //! - Everything else is done by one worker, one job at a time.
 //!
 //! Each thread makes its own [`Outside`] and connects to the reader only while a job needs it.
@@ -31,7 +33,7 @@ use around::Here;
 use ccomem_ha::{OffOutcome, SetupOutcome, TestOutcome};
 use ccomem_notice::Answer;
 use ccomem_win_ui::Wake;
-use ccomem_win_user::Error;
+use ccomem_win_user::{Error, SetupStep};
 use linking::Try;
 use std::collections::HashMap;
 use std::fmt;
@@ -178,6 +180,8 @@ pub enum Done {
     File(StateError),
     /// This PC was unlinked.
     Unlinked(Unlinked),
+    /// A link that stood no more was ended, so that a new one can take its place.
+    OldLinkOff(Unlinked),
     /// What would be sent: the exact bytes, or nothing.
     Preview {
         uid: Option<u64>,
@@ -292,6 +296,7 @@ impl fmt::Debug for Done {
             Done::StaysAway { why, .. } => with("StaysAway", why),
             Done::File(error) => with("File", error),
             Done::Unlinked(came) => with("Unlinked", came),
+            Done::OldLinkOff(came) => with("OldLinkOff", came),
             Done::Preview { body, .. } => with("Preview", &body.is_some()),
             Done::NoPreview(why) => with("NoPreview", why),
             Done::LastSent(body) => with("LastSent", &body.is_some()),
@@ -369,6 +374,8 @@ struct Now {
     working: usize,
     /// How many links were cut off whose sites were not told yet.
     cuts: usize,
+    /// Setup is at work.
+    setup: bool,
     done: Vec<Done>,
     /// The link that is being made, or the last one.
     link: Try,
@@ -422,7 +429,11 @@ impl Inside {
                 let _keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
                 let cut = match job {
                     Telling::Unfinished => {
-                        crate::link::delete_unfinished(&gated(outside, home), home);
+                        // What a site has to be told waits for the yes to the notice. The next
+                        // start or the next link does it then.
+                        if home.new_key_door().is_none() || gate::is_open(home) {
+                            crate::link::delete_unfinished(&gated(outside, home), home);
+                        }
                         continue;
                     }
                     Telling::Cut(cut) => cut,
@@ -536,15 +547,20 @@ impl Jobs {
                 }
                 taken
             }
+            Job::Repair => Inside::set_up(&self.inside, SetupStep::Install, Done::Setup),
+            Job::Remove => Inside::set_up(&self.inside, SetupStep::Uninstall, Done::Setup),
+            Job::OthersRead(true) => {
+                Inside::set_up(&self.inside, SetupStep::RawOn, Done::OthersRead)
+            }
+            Job::OthersRead(false) => {
+                Inside::set_up(&self.inside, SetupStep::RawOff, Done::OthersRead)
+            }
             Job::Preview(_)
             | Job::LastSent
             | Job::Connect { .. }
             | Job::TestMessage
             | Job::SignIn(_)
             | Job::StartReader
-            | Job::Repair
-            | Job::Remove
-            | Job::OthersRead(_)
             | Job::Report
             | Job::Open(_) => {
                 let free = self.inside.change(|now| {
@@ -569,6 +585,12 @@ impl Jobs {
     /// How far the link has come, as a copy. It waits for nothing.
     pub fn linking(&self) -> Linking {
         self.inside.lock().link.shown(Instant::now())
+    }
+
+    /// Whether a site is still being told that an old link is off. It waits for nothing.
+    pub fn telling(&self) -> bool {
+        let now = self.inside.lock();
+        now.cuts > 0 || now.link.tells_of_old_one()
     }
 
     /// What came of the jobs since this was asked last, in their order. It waits for nothing.

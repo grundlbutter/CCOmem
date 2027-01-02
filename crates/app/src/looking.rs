@@ -119,7 +119,7 @@ fn hopeless(counts: &Counts) -> bool {
 
 /// Whether the reader has looked at each client that it saw. One that it
 /// cannot read yet may have started a moment ago.
-fn looked_at(counts: &Counts) -> bool {
+pub(crate) fn looked_at(counts: &Counts) -> bool {
     let known = [counts.read, counts.no_character];
     let lost = [counts.refused, counts.unknown_build, counts.stopped];
     let all = known.into_iter().chain(lost);

@@ -350,6 +350,7 @@ mod built {
                 linked_at: None,
                 send_new: false,
                 met: Vec::new(),
+                met_all: true,
                 other: Default::default(),
             };
             home.save_link(&link).unwrap();

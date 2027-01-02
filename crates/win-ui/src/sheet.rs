@@ -49,6 +49,12 @@ use crate::table::{self, Told};
 /// How long a guarded button takes nothing, in milliseconds.
 pub(crate) const GUARD: u64 = 1000;
 
+/// How long a control takes nothing after it came by itself to where it stands, in
+/// milliseconds: the page under the mouse changed, and the click was meant for what stood there
+/// before. A double click takes half a second at most in Windows as it comes. What is a yes
+/// waits as long as a guarded button.
+pub(crate) const SETTLES: u64 = 600;
+
 /// What a person did with a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Done {
@@ -94,6 +100,8 @@ struct Control {
     window: HWND,
     /// Until when it takes no click and no key.
     guarded_until: Option<u64>,
+    /// When it came to where it stands now, if the person did not have it come there.
+    came: Option<u64>,
 }
 
 /// A part of a window with controls on it.
@@ -295,7 +303,13 @@ impl Sheet {
             self.scroll(Scroll::By(0));
             self.show_bar();
         }
-        let kept = self.keep_focus(focused);
+        if self.inner.top.get() != top {
+            // The page got shorter, so all of it came down.
+            for control in &mut self.controls {
+                control.came = Some(now);
+            }
+        }
+        let kept = self.keep_focus(focused, now);
         self.inner.quiet.set(false);
         kept
     }
@@ -332,6 +346,9 @@ impl Sheet {
         };
         let group = if placed.follows { 0 } else { WS_GROUP };
         let text = shown(&placed);
+        // Windows makes no control with more than 65,535 signs. It takes them when it is there.
+        let long = matches!(placed.kind, Kind::Long { .. });
+        let first = if long { w!("") } else { text.as_ptr() };
         let place = placed.place;
         // SAFETY: the class is one of Windows' own, the text ends with a zero and lives until
         // the call returns, and the number stands in the place of a menu, as Windows wants it
@@ -340,7 +357,7 @@ impl Sheet {
             CreateWindowExW(
                 edge,
                 class,
-                text.as_ptr(),
+                first,
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | group | own,
                 place.x,
                 place.y - top,
@@ -367,6 +384,10 @@ impl Sheet {
             }
         }
         send_font(window, &self.fonts, &placed);
+        if long {
+            // SAFETY: the text ends with a zero and lives until the call returns.
+            unsafe { SetWindowTextW(window, text.as_ptr()) };
+        }
         if placed.kind == Kind::Table {
             table::begin(window, true);
             table::dress(window, &self.inner.paint.borrow(), placed.ground);
@@ -380,6 +401,7 @@ impl Sheet {
             placed,
             window,
             guarded_until,
+            came: Some(now),
         })
     }
 
@@ -389,6 +411,7 @@ impl Sheet {
             placed: old,
             window,
             mut guarded_until,
+            mut came,
         } = control;
         // SAFETY: the control is this value's own, and the text ends with a zero and lives
         // until the call returns. The messages carry no pointer.
@@ -433,6 +456,9 @@ impl Sheet {
         }
         // A question under which the button moved or that asks something else begins anew.
         let moved = old.place != new.place || old.text != new.text || old.guards != new.guards;
+        if moved || who(&old) != who(&new) {
+            came = Some(now);
+        }
         guarded_until = match (&new.guards, guarded_until) {
             (None, _) => None,
             (Some(_), _) if moved => Some(now.saturating_add(GUARD)),
@@ -446,6 +472,7 @@ impl Sheet {
             placed: new,
             window,
             guarded_until,
+            came,
         })
     }
 
@@ -482,7 +509,7 @@ impl Sheet {
     /// Gives the keyboard on when the control that had it is gone or takes none any more, so
     /// that a person without a mouse is not left standing. When it takes the keyboard again
     /// and the person did not go anywhere else meanwhile, it gets it back.
-    fn keep_focus(&mut self, before: Option<u16>) -> bool {
+    fn keep_focus(&mut self, before: Option<u16>, time: u64) -> bool {
         let usable = |id: u16| self.control(id).is_some_and(takes);
         match (before, self.lost) {
             (Some(now), Some((lost, instead))) if instead == Some(now) && usable(lost) => {
@@ -495,6 +522,12 @@ impl Sheet {
             (Some(now), _) => {
                 let found = self.focus_first();
                 let instead = self.focused();
+                // The next key was meant for the control that is gone.
+                for control in &mut self.controls {
+                    if Some(control.placed.id) == instead {
+                        control.came = Some(time);
+                    }
+                }
                 self.lost = Some((now, instead));
                 return found;
             }
@@ -555,6 +588,22 @@ impl Sheet {
         self.control(id).is_some_and(takes)
     }
 
+    /// Whether the control with this number stands long enough where it stands, so that what was
+    /// pressed was meant for it. `yes` is for what allows something.
+    pub(crate) fn settled(&self, id: u16, yes: bool, now: u64) -> bool {
+        let most = if yes { GUARD } else { SETTLES };
+        let stands = |one: &Control| one.came.is_none_or(|came| now.saturating_sub(came) >= most);
+        self.control(id).is_some_and(stands)
+    }
+
+    /// The person had all of this come themselves: they opened the window, or chose the page in
+    /// the list beside it, where nothing of the page was under the mouse.
+    pub(crate) fn settle(&mut self) {
+        for control in &mut self.controls {
+            control.came = None;
+        }
+    }
+
     /// Whether the box with this number is ticked now.
     pub(crate) fn ticked(&self, id: u16) -> bool {
         // SAFETY: the control is this value's own, and the message carries nothing.
@@ -606,7 +655,7 @@ impl Sheet {
             }
         }
         let focused = self.focused();
-        self.keep_focus(focused);
+        self.keep_focus(focused, now);
         waiting
     }
 
@@ -624,7 +673,7 @@ impl Sheet {
                 set_enabled(control.window, false);
             }
         }
-        self.keep_focus(focused);
+        self.keep_focus(focused, now);
     }
 
     /// Scrolls the page.
@@ -640,14 +689,35 @@ impl Sheet {
 
     /// Scrolls so far that the control of this window is seen, when it is one of this part.
     pub(crate) fn bring_into_sight(&self, window: HWND) {
-        if let Some(placed) = self.placed_of(window) {
-            let (y, h) = (placed.place.y, placed.place.h);
-            self.scroll(Scroll::Show { y, h });
+        if let Some(part) = self.in_use(window) {
+            self.scroll(part);
         }
     }
 
+    /// Whether a person who uses the keys sees where they are in this control.
+    pub(crate) fn in_sight(&self, window: HWND) -> bool {
+        let (top, tall) = self.scrolled_to();
+        let stays = |part| scrolled(top, height(self.window), tall, part) == top;
+        self.in_use(window).is_some_and(stays)
+    }
+
+    /// The part of a control that a person who uses the keys has to see.
+    fn in_use(&self, window: HWND) -> Option<Scroll> {
+        let placed = self.placed_of(window)?;
+        let (mut y, mut h) = (placed.place.y, placed.place.h);
+        if placed.kind == Kind::Table {
+            // All of a list may not fit, so it is the row that the keyboard is at.
+            if let Some((row, top, tall)) = table::focused_row(window) {
+                (y, h) = match row {
+                    0 => (y, top + tall),
+                    _ => (y + top, tall),
+                };
+            }
+        }
+        Some(Scroll::Show { y, h })
+    }
+
     /// The row of the page that stands at the top, and how high the page is.
-    #[cfg(test)]
     pub(crate) fn scrolled_to(&self) -> (i32, i32) {
         (self.inner.top.get(), self.inner.tall.get())
     }
@@ -673,6 +743,12 @@ impl Drop for Sheet {
         // nothing of Windows holds the pointer to `inner` or the letters and brushes.
         unsafe { DestroyWindow(self.window) };
     }
+}
+
+/// Whom the rows of a table are about, in their order.
+fn who(placed: &Placed) -> Vec<u64> {
+    let rows = placed.table.iter().flat_map(|table| &table.rows);
+    rows.map(|row| row.about).collect()
 }
 
 /// Whether a control takes the keyboard and clicks now.
@@ -871,7 +947,7 @@ pub(crate) fn text_of(window: HWND) -> String {
 }
 
 /// How high the inside of a window is.
-fn height(window: HWND) -> i32 {
+pub(crate) fn height(window: HWND) -> i32 {
     let mut inside = RECT::default();
     // SAFETY: the call writes one `RECT`.
     unsafe { GetClientRect(window, &mut inside) };

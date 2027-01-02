@@ -29,12 +29,18 @@ pub(super) struct Try {
     again: bool,
     /// The site could not be told that nothing comes of it.
     not_told: bool,
+    /// A site is told first that the link before this one is off.
+    old_one: bool,
 }
 
 impl Try {
     /// Whether it is not over yet.
     pub(super) fn goes_on(&self) -> bool {
         !matches!(self.at, Linking::No | Linking::Ended { .. })
+    }
+
+    pub(super) fn tells_of_old_one(&self) -> bool {
+        self.old_one && self.goes_on()
     }
 
     pub(super) fn shown(&self, now: Instant) -> Linking {
@@ -97,10 +103,13 @@ impl Inside {
         if !gate::is_open(home) {
             return Err(NotLinked::NotAgreed);
         }
+        let old = home.link()?;
+        self.change(|now| now.link.old_one = old.is_some() || home.new_key_door().is_some());
         link::delete_unfinished(outside, home);
-        if let Some(old) = home.link()? {
+        if let Some(old) = old {
             self.clear(outside, home, &old)?;
         }
+        self.change(|now| now.link.old_one = false);
         // Without the old link another site may be the one in use.
         let settings = home.settings()?;
         if !gate::agreed(&home.store()?, settings.site()) {
@@ -155,7 +164,7 @@ impl Inside {
         }
         let mut cut = Ok(None);
         self.loops
-            .without_loop(&mut || cut = link::cut(home, Some(&old.key_id)));
+            .without_loop(&mut || cut = link::cut(home, &old.key_id));
         let Some(cut) = cut? else {
             return Ok(());
         };
@@ -163,8 +172,11 @@ impl Inside {
         if home.link()?.is_some() {
             return Err(came.left.map_or(NotLinked::Already, NotLinked::State));
         }
-        // The page of the link says nothing of the old one.
-        self.change(|now| now.done.push(Done::Unlinked(came)));
+        // The page of the link says nothing of the old one. Who gives this up while the site is
+        // told has it told at the next try, and hears nothing of it.
+        if came.told || !outside.stop.asked() {
+            self.change(|now| now.done.push(Done::OldLinkOff(came)));
+        }
         Ok(())
     }
 

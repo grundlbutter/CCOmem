@@ -39,9 +39,13 @@ struct Screen {
     fields: RefCell<HashMap<Id, String>>,
     went_to: Cell<Option<usize>>,
     messages: RefCell<Vec<String>>,
+    /// Whether the last message is no longer needed.
+    message_over: Cell<bool>,
     asked: RefCell<Vec<String>>,
     /// Whether the person presses the button that says yes.
     yes: Cell<bool>,
+    /// Windows shows no question.
+    no_question: Cell<bool>,
     notice: Cell<Option<Answer>>,
     /// What was shown with the notice: the choice, and whether it was agreed before.
     notice_with: Cell<Option<(bool, bool)>>,
@@ -75,14 +79,25 @@ impl Ui for Screen {
     }
 
     fn message(&self, title: &str, text: &str) {
+        self.message_over.set(false);
         self.messages.borrow_mut().push(format!("{title}. {text}"));
+    }
+
+    fn message_over(&self) {
+        self.message_over.set(true);
     }
 
     fn ask(&self, message: &Message<'_>) -> Result<MessageAnswer, UiError> {
         let (no, main) = (message.no.unwrap_or(""), message.main);
         let all = [main, message.text, message.yes, no].join("|");
+        // Windows cuts a word that is wider than its question, and the kit refuses it.
+        let longest = all.split(|sign: char| sign.is_whitespace() || sign == '|');
+        assert!(longest.map(|word| word.chars().count()).max() <= Some(36));
         self.asked.borrow_mut().push(all);
         assert_eq!(message.default, ccomem_win_ui::DefaultButton::No);
+        if self.no_question.get() {
+            return Err(UiError::NoDesktop);
+        }
         Ok(MessageAnswer {
             yes: self.yes.get(),
             box_ticked: false,
@@ -247,6 +262,8 @@ fn plain_words(page: &Page) -> Vec<String> {
             }
             Part::List { rows, .. } => all.extend(rows.into_iter().flat_map(|row| row.cells)),
             Part::Log { rows, .. } => all.extend(rows.into_iter().map(|row| row.text)),
+            // The window draws the letter `&` of a link as it is.
+            Part::Link { words, .. } => all.push(words),
             _ => {}
         }
     }
@@ -255,9 +272,14 @@ fn plain_words(page: &Page) -> Vec<String> {
 
 /// The texts that Windows may draw in another way, or that stand outside of the page.
 fn other_words(page: &Page) -> Vec<String> {
-    let mut all: Vec<String> = buttons(page).into_iter().map(|one| one.words).collect();
+    let mut all = Vec::new();
     for part in flat(page) {
         match part {
+            Part::Row { button, mark, .. } => {
+                all.push(mark.word);
+                all.extend(button.map(|button| button.words));
+            }
+            Part::Buttons(buttons) => all.extend(buttons.into_iter().map(|one| one.words)),
             Part::Tick { words, .. } => all.push(words),
             Part::Field(field) => {
                 all.push(field.name);
@@ -266,7 +288,6 @@ fn other_words(page: &Page) -> Vec<String> {
                 }
             }
             Part::List { heads, .. } => all.extend(heads),
-            Part::Row { mark, .. } => all.push(mark.word),
             _ => {}
         }
     }
@@ -731,6 +752,20 @@ fn a_long_name_breaks_no_line() {
     assert!(fits(&shown).line.contains("the site"));
 }
 
+/// None of the program's files could be read since it started.
+fn nothing_read() -> Shown {
+    Shown {
+        now: NOW,
+        life: Life::Going,
+        trouble: Some(StateError {
+            name: "settings.json",
+            trouble: Trouble::Read,
+            code: 32,
+        }),
+        ..Shown::default()
+    }
+}
+
 /// The whole window in many states: every page of every headline, and every state of linking.
 fn everywhere(look: &mut dyn FnMut(&Person)) {
     let mut states: Vec<Shown> = table().into_iter().map(|row| row.0).collect();
@@ -748,6 +783,7 @@ fn everywhere(look: &mut dyn FnMut(&Person)) {
     most.link.as_mut().unwrap().account = "ac&count".to_owned();
     most.characters[3].seen.as_mut().unwrap().banks = false;
     states.push(most.clone());
+    states.push(nothing_read());
     for others_read in [Some(true), None] {
         states.push(Shown {
             sign_in: None,
@@ -1095,7 +1131,7 @@ fn the_page_of_the_characters() {
 #[test]
 fn what_would_be_sent_can_be_seen_first() {
     let mut person = Person::at(CHARACTERS, linked(vec![alpha(Choice::NotAsked)]));
-    person.press("See first what would be sent");
+    person.press("See first what would be sent of Alpha");
     assert_eq!(person.jobs(), [Job::Preview(Some(1))]);
     assert!(person.read().contains("One moment"));
     // An answer about somebody else is not it.
@@ -1117,7 +1153,7 @@ fn what_would_be_sent_can_be_seen_first() {
     person.press("Back");
     person.button("Send it");
 
-    person.press("See first what would be sent");
+    person.press("See first what would be sent of Alpha");
     person.done(Done::File(StateError {
         name: "link.json",
         trouble: Trouble::Read,
@@ -1726,6 +1762,171 @@ fn unlinking_asks_once_and_says_what_stays() {
         .contains("If this PC still stands there under My data, Options, unlink it there."));
 }
 
+/// The name of an account may be one word that is longer than a line, such as an address.
+#[test]
+fn a_long_name_keeps_nobody_linked() {
+    let mut shown = good();
+    let link = shown.link.as_mut().unwrap();
+    link.account = "firstname.lastname@students.example.com".to_owned();
+    link.site_name = "characters-of-the-whole-guild.example.com".to_owned();
+    let mut person = Person::at(SETTINGS, shown);
+    person.screen.yes.set(true);
+    person.press("Unlink this PC");
+    let asked = person.screen.asked.take().remove(0);
+    assert!(
+        asked.contains("the account firstname.lastname@stud\u{2026} at"),
+        "{asked}"
+    );
+    let key_id = KEY_ID.to_owned();
+    assert_eq!(person.jobs(), [Job::Unlink { key_id }]);
+    // Where Windows shows no question at all, the person hears that nothing came of it.
+    person.screen.no_question.set(true);
+    person.press("Unlink this PC");
+    assert_eq!(person.jobs(), []);
+    assert!(person.read().contains("so this PC is still linked"));
+}
+
+/// What a job came to waits on its own page for a person who looked at another one meanwhile. It
+/// goes when they leave that page or do something else there.
+#[test]
+fn what_came_of_a_job_waits_on_its_page() {
+    let not_told = || {
+        Done::Unlinked(Unlinked {
+            told: false,
+            left: None,
+        })
+    };
+    let text = "The site could not be told";
+    let mut person = Person::at(STATUS, agreed());
+    person.done(not_told());
+    assert!(!person.read().contains(text));
+    person.go(LOG);
+    person.done(Done::Tested(TestOutcome::Answered(Verdict::Taken)));
+    person.go(SETTINGS);
+    assert!(person.read().contains(text), "{}", person.read());
+    person.go(STATUS);
+    person.go(SETTINGS);
+    assert!(!person.read().contains(text));
+    // That of the other page is still there.
+    person.go(AT_HOME);
+    let read = person.read();
+    person.go(STATUS);
+    person.go(AT_HOME);
+    assert_ne!(read, person.read());
+
+    let mut person = Person::at(SETTINGS, agreed());
+    person.done(not_told());
+    person.tick("Tell me", false);
+    assert!(!person.read().contains(text));
+}
+
+/// A link that stood no more makes room for a new one. What is left of it stands with the new
+/// one, and nothing says that this PC is not linked.
+#[test]
+fn what_is_left_of_the_old_link_is_said() {
+    let over = |told, left| Done::OldLinkOff(Unlinked { told, left });
+    let file = StateError {
+        name: "sent",
+        trouble: Trouble::Remove,
+        code: 32,
+    };
+    for (done, text) in [
+        (over(true, None), None),
+        (over(false, None), Some("unlink the older one there")),
+        (
+            over(true, Some(file)),
+            Some("could not be removed from this PC"),
+        ),
+    ] {
+        let mut shown = good();
+        shown.link.as_mut().unwrap().ended = Some(LinkEnd::OnTheSite);
+        let mut person = Person::at(STATUS, shown);
+        person.link(Linking::Opening);
+        person.done(done);
+        person.link(waiting());
+        person.press("Open the page again");
+        for came in [ended(Ok(())), ended(Err(NotLinked::NoAnswer))] {
+            person.link(came);
+            let read = person.read();
+            assert!(text.is_none_or(|text| read.contains(text)), "{read}");
+            assert!(!read.contains("This PC is unlinked"), "{read}");
+            assert_eq!(read.contains("old link"), text.is_some(), "{read}");
+        }
+        person.press("Try again");
+        person.press("Link this PC");
+        person.link(ended(Ok(())));
+        assert!(!person.read().contains("old link"));
+    }
+}
+
+/// Telling the site that a link is off can take a minute, and a new link waits for that.
+#[test]
+fn a_site_that_is_still_told_is_named() {
+    let text = "first tells the site that the old link is off. This can take a minute.";
+    let mut person = Person::at(SETTINGS, agreed());
+    assert!(!person.read().contains(text));
+    person.program.telling.set(true);
+    assert!(person.read().contains(text));
+    person.go(STATUS);
+    person.link(Linking::Opening);
+    assert!(person.read().contains(text));
+    person.program.telling.set(false);
+    assert!(person.read().contains("opens your browser"));
+}
+
+/// The window is closed, and the page was chosen in the menu of the icon. What went wrong is seen.
+#[test]
+fn a_page_not_opened_opens_the_window() {
+    const MY_DATA: u16 = 2;
+    let mut shown = good();
+    shown.told_of_closing = true;
+    let mut person = Person::at(STATUS, shown);
+    person.hear(Event::Closed);
+    let opened = |person: &Person| person.screen.opened.get();
+    person.hear(Event::Menu(MY_DATA));
+    assert_eq!(person.jobs(), [Job::Open(Place::MyData)]);
+    person.done(Done::Kept);
+    assert_eq!(opened(&person), 0);
+    // What comes of anything else does not open it.
+    person.done(Done::NoPage);
+    assert_eq!(opened(&person), 0);
+    person.hear(Event::Menu(MY_DATA));
+    person.done(Done::NoPage);
+    assert_eq!(opened(&person), 1);
+    person.hear(Event::Closed);
+    person.program.busy.set(true);
+    person.hear(Event::Menu(MY_DATA));
+    assert_eq!(opened(&person), 2);
+    assert!(person.read().contains("busy"));
+}
+
+/// Where no file can be read, no page says something about what stands in them.
+#[test]
+fn files_not_read_are_not_taken_as_empty() {
+    for which in [STATUS, CHARACTERS, AT_HOME, SETTINGS] {
+        let person = Person::at(which, nothing_read());
+        let read = person.read();
+        assert!(read.contains("cannot read its own files"), "{read}");
+        for text in [
+            "is not linked",
+            "First read",
+            "not agreed",
+            "it appears here",
+        ] {
+            assert!(!read.contains(text), "{text}\n{read}");
+        }
+        for button in ["Link this PC", "Unlink this PC", "Connect"] {
+            assert!(!buttons(&person.page())
+                .iter()
+                .any(|one| one.words == button));
+        }
+    }
+    // A file that is in use for a moment leaves everything as it was.
+    let mut shown = good();
+    shown.trouble = nothing_read().trouble;
+    assert!(Person::at(SETTINGS, shown).read().contains("Linked to"));
+}
+
 /// A link that is over is not shown as one that stands, and one that is there can be ended also by
 /// a person who has not agreed to the notice of today.
 #[test]
@@ -1840,6 +2041,7 @@ fn others_read_when_the_person_wants_it() {
     for (came, text) in [
         (Setup::Ended(1), "Nothing was changed."),
         (Setup::Ended(15), "That did not go as it should."),
+        (Setup::Ended(52), "One that runs already goes on as before."),
         (
             Setup::NotThere,
             "Setup is not on this PC any more, so nothing was changed.",
@@ -1987,6 +2189,16 @@ fn a_new_character_is_told_of_once() {
     // Who is sent without a question is none.
     person.change(|shown| shown.characters.push(charlie(Choice::Send)));
     assert!(told(&person).is_empty());
+    // Windows may hold a message back. It is over when nobody waits any more.
+    assert!(!person.screen.message_over.get());
+    person.change(|shown| shown.characters[0].choice = Choice::Send);
+    assert!(!person.screen.message_over.get());
+    person.change(|shown| shown.characters[1].choice = Choice::Never);
+    assert!(person.screen.message_over.get());
+    person.screen.message_over.set(false);
+    person.change(|shown| shown.characters[1].choice = Choice::NotAsked);
+    assert!(!person.screen.message_over.get());
+    assert!(told(&person).is_empty());
     person.hear(Event::MessageClicked);
     assert_eq!((person.which, person.screen.opened.get()), (CHARACTERS, 1));
     // At the next start the question is open still.
@@ -2012,6 +2224,7 @@ fn the_last_question_finds_a_closed_window() {
     person.link(last_question());
     assert_eq!(person.screen.messages.take().len(), 1);
     assert_eq!(person.window.icon().sign, Sign::Trouble);
+    assert!(!person.screen.message_over.get());
     person.hear(Event::MessageClicked);
     assert_eq!(person.which, STATUS);
 }

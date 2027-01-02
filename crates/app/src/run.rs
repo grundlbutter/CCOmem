@@ -4,7 +4,7 @@ use crate::door::SignedDoor;
 use crate::ensure::{self, NoReader};
 use crate::gate;
 use crate::home_assistant::{self, Messages, Tried};
-use crate::looking::Nobody;
+use crate::looking::{looked_at, Nobody};
 use crate::outside::{Outside, PcKey};
 use crate::proto;
 use crate::reader::{Book, Character, Counts, Reader, ReaderError};
@@ -274,6 +274,7 @@ fn work(
                 ..Facts::default()
             },
             unsure: None,
+            all_there: false,
             game: None,
             away: None,
             broken: None,
@@ -335,6 +336,8 @@ struct Round<'a> {
     facts: Facts,
     /// Since when the counts say something that may only be too early, and what.
     unsure: Option<(Nobody, Duration)>,
+    /// Whether nobody who plays on this PC is missing from the book.
+    all_there: bool,
     /// How it stands with the game, as the log has it.
     game: Option<(&'static str, u64)>,
     /// Why the reader cannot be asked, as it was said last.
@@ -423,6 +426,9 @@ impl Round<'_> {
 
     /// Asks the reader, and gets the book when it is not the one at hand.
     fn look(&mut self) -> Result<(), ReaderError> {
+        // A book that comes after a look at every game client has everybody who is there.
+        let looked = |counts: &Counts| counts.seen == 0 || looked_at(counts);
+        self.all_there = self.unsure.is_none() && self.facts.game.as_ref().is_some_and(looked);
         if self.reader.is_none() {
             self.reader = Some(match self.first.take() {
                 Some(first) => first?,
@@ -520,14 +526,18 @@ impl Round<'_> {
             return;
         };
         let ids: Vec<u64> = book.characters.iter().map(|one| one.uid).collect();
-        let new = |link: &Link| link.key_id == own.key_id && ids.iter().any(|&id| link.is_new(id));
+        let all = self.all_there;
+        let new = |link: &Link| {
+            let anybody = || ids.iter().any(|&id| link.is_new(id));
+            link.key_id == own.key_id && (all && !link.met_all || anybody())
+        };
         // Where a file cannot be read, nobody is met and nobody is allowed at this look. The
         // sender finds the same trouble, and says so.
         if !matches!(self.home.link(), Ok(Some(link)) if new(&link)) {
             return;
         }
         let met = self.home.old_skips().and_then(|kept_away| {
-            let meet = |link: &mut Link| link.meet(&ids, &kept_away);
+            let meet = |link: &mut Link| link.meet(&ids, &kept_away, all);
             self.home.change_link(&own.key_id, meet)
         });
         match met {

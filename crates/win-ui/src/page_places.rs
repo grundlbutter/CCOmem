@@ -443,12 +443,12 @@ impl<'a, 'b> Flow<'a, 'b> {
         let pad = self.px(18);
         let wide = |text: &str| self.measure(text, Face::Body, i32::MAX).w + pad;
         let mut widths: Vec<i32> = heads.iter().map(|head| wide(head)).collect();
-        if let Some(first) = widths.first_mut() {
-            *first = (*first).max(self.px(44));
-        }
         for row in rows {
-            for (width, cell) in widths.iter_mut().skip(1).zip(&row.cells) {
-                *width = (*width).max(wide(cell));
+            // The box stands before the first text.
+            let mut before = self.px(26);
+            for (width, cell) in widths.iter_mut().zip(&row.cells) {
+                *width = (*width).max(before + wide(cell));
+                before = 0;
             }
         }
         // The last column takes what is left. Where there is too little, the widest one gives.
@@ -724,7 +724,9 @@ mod tests {
             panel(),
             Part::List {
                 control: 5,
-                heads: ["Send", "Character", "Level"].map(str::to_string).to_vec(),
+                heads: ["Send this character", "Level"]
+                    .map(str::to_string)
+                    .to_vec(),
                 rows: vec![ListRow {
                     about: 1,
                     ticked: true,
@@ -928,7 +930,9 @@ mod tests {
         let list = |name: &str| {
             let placed = placed(vec![Part::List {
                 control: 5,
-                heads: ["Send", "Character", "Level"].map(str::to_string).to_vec(),
+                heads: ["Send this character", "Level"]
+                    .map(str::to_string)
+                    .to_vec(),
                 rows: vec![ListRow {
                     about: 1,
                     ticked: true,
@@ -942,9 +946,12 @@ mod tests {
         };
 
         let needs = measure(PLAIN)("Charlie Charlie", Face::Body, i32::MAX).w;
-        assert!(list("Charlie Charlie")[1] > needs);
+        assert!(
+            list("Charlie Charlie")[0] > needs + 20,
+            "the box needs room too"
+        );
         let long = list(&"Charlie ".repeat(40));
-        assert!(long[2] > measure(PLAIN)("Level", Face::Body, i32::MAX).w);
+        assert!(long[1] > measure(PLAIN)("Level", Face::Body, i32::MAX).w);
     }
 
     /// What was typed comes back, and the page's own text stands there only at first.

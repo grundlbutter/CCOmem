@@ -103,14 +103,15 @@ pub(crate) struct TableRow {
     pub(crate) about: u64,
     /// Its box is ticked.
     pub(crate) ticked: bool,
-    /// Its texts, after the column with the box.
+    /// Its texts, one for each column. The box stands before the first, which is the name of the
+    /// row for a screen reader.
     pub(crate) cells: Vec<String>,
 }
 
 /// What stands in a [`Kind::Table`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Table {
-    /// The head of each column and its width. The first is the one with the boxes.
+    /// The head of each column and its width.
     pub(crate) heads: Vec<(String, i32)>,
     pub(crate) rows: Vec<TableRow>,
     /// How high a row is.

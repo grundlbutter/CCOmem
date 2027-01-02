@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use ccomem_notice::notice;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    IsWindowEnabled, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+    IsWindowEnabled, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{NIM_ADD, NIM_DELETE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindow, PeekMessageW, BM_CLICK, PM_REMOVE, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    GetWindowRect, IsWindow, PeekMessageW, BM_CLICK, PM_REMOVE, SWP_NOSIZE, SW_MINIMIZE, WM_CHAR,
     WM_NULL,
 };
 
@@ -20,7 +20,7 @@ use crate::pages::{
     Button, Field, FieldKind, IconState, ListRow, LogRow, Look, Mark, Page, Panel, Part, Sign,
 };
 use crate::place::Kind;
-use crate::sheet::text_of;
+use crate::sheet::{height, text_of, GUARD, SETTLES};
 use crate::DefaultButton;
 
 thread_local! {
@@ -160,7 +160,9 @@ fn everything() -> Page {
             },
             Part::List {
                 control: 5,
-                heads: ["Send", "Character", "Level"].map(str::to_string).to_vec(),
+                heads: ["Send this character", "Level"]
+                    .map(str::to_string)
+                    .to_vec(),
                 rows: vec![row(u64::MAX, "Bravo", true), row(9, "Charlie", false)],
             },
             tick(6, true),
@@ -212,10 +214,15 @@ fn settle(app: &App, pages: &mut Fake) {
     app.work(pages);
 }
 
+/// Lets so many milliseconds go by.
+fn later(by: u64) {
+    TIME.set(Some(now() + by));
+}
+
 /// Lets a second go by for the guarded buttons.
 fn a_second_later(app: &App, pages: &mut Fake) {
     for (by, over) in [(999, false), (1, true)] {
-        TIME.set(Some(now() + by));
+        later(by);
         app.inner.later(Todo::Guards);
         app.work(pages);
         assert_eq!(view(app, |view| !view.sheet.guarding()), over);
@@ -710,10 +717,317 @@ fn a_row_is_known_by_whom_it_is_about() {
         app.work(&mut pages);
         pages.heard_now();
         assert_eq!(table::selected(list), Some(1));
+        // Another row stands now where a click would have met this one.
+        press(&app, &mut pages, VK_SPACE);
+        assert_eq!(pages.heard_now(), []);
+        later(SETTLES);
         press(&app, &mut pages, VK_SPACE);
         assert_eq!(pages.heard_now(), [ticked(u64::MAX, false)]);
         let boxes = [0, 1, 2].map(|row| table::ticked(list, row));
         assert_eq!(boxes, [false, true, false]);
+    });
+}
+
+/// Who cannot see the page hears of each row what stands first in it.
+#[test]
+fn a_row_has_the_name_of_whom_it_is_about() {
+    on_a_desk(|| {
+        let mut pages = Fake::new(vec![everything()]);
+        let app = opened(&mut pages);
+        let list = kinds(&app, |kind| kind == Kind::Table)[0];
+        let names = [0, 1].map(|row| table::name_of(list, row));
+        assert_eq!(names, ["Bravo", "Charlie"]);
+    });
+}
+
+/// A long list does not fit, and the page follows the keyboard from row to row.
+#[test]
+fn the_row_at_the_keyboard_is_in_sight() {
+    on_a_desk(|| {
+        let rows = |count: u64| {
+            let row = |about| ListRow {
+                about,
+                ticked: false,
+                cells: vec![format!("Name {about}"), "1".to_string()],
+            };
+            Part::List {
+                control: 5,
+                heads: ["Send this character", "Level"]
+                    .map(str::to_string)
+                    .to_vec(),
+                rows: (1..=count).map(row).collect(),
+            }
+        };
+        let parts = vec![tick(8, true), rows(40), tick(9, true)];
+        let mut pages = Fake::new(vec![page("one", parts)]);
+        let app = opened(&mut pages);
+        let list = kinds(&app, |kind| kind == Kind::Table)[0];
+        give_focus(app.window, list);
+        let seen = |app: &App| {
+            view(app, |view| {
+                let (row, top, tall) = table::focused_row(list).expect("a row");
+                let y = view.sheet.placed_of(list).expect("the list").place.y + top;
+                let (from, _) = view.sheet.scrolled_to();
+                let room = height(view.sheet.window());
+                assert!(from <= y && y + tall <= from + room, "row {row}");
+                row
+            })
+        };
+        for row in 1..40 {
+            press(&app, &mut pages, VK_DOWN);
+            assert_eq!(seen(&app), row);
+        }
+        press(&app, &mut pages, VK_HOME);
+        assert_eq!(seen(&app), 0);
+        // The head of the list comes with the first row.
+        let (from, _) = view(&app, |view| view.sheet.scrolled_to());
+        let y = view(&app, |view| view.sheet.placed_of(list).unwrap().place.y);
+        assert!(from <= y);
+        press(&app, &mut pages, VK_END);
+        assert_eq!(seen(&app), 39);
+    });
+}
+
+/// What a key does may take something away above the control that it was for.
+#[test]
+fn the_control_of_a_key_stays_in_sight() {
+    on_a_desk(|| {
+        let lines = |from: usize, to: usize| {
+            let line = |at| text(Look::Plain, &format!("Line {at}"));
+            (from..to).map(line).collect::<Vec<Part>>()
+        };
+        let whole = move |from| {
+            let parts = [lines(from, 60), vec![tick(8, true)], lines(60, 120)];
+            page("one", parts.concat())
+        };
+        let mut pages = Fake::with(vec![whole(0)], move |event, _, pages| {
+            if matches!(event, Event::Ticked { .. }) {
+                pages[0] = whole(20);
+            }
+        });
+        let app = opened(&mut pages);
+        let eight = control(&app, "Box 8 & more");
+        give_focus(app.window, eight);
+        view(&app, |view| view.sheet.bring_into_sight(eight));
+        later(SETTLES);
+        let in_sight = |app: &App| {
+            view(app, |view| {
+                let place = view.sheet.placed_of(eight).expect("the box").place;
+                let (from, _) = view.sheet.scrolled_to();
+                let room = height(view.sheet.window());
+                from <= place.y && place.y + place.h <= from + room
+            })
+        };
+        assert!(in_sight(&app));
+        press(&app, &mut pages, VK_SPACE);
+        assert!(matches!(pages.heard_now()[..], [Event::Ticked { .. }]));
+        assert!(in_sight(&app));
+    });
+}
+
+/// All that would be sent of one character can be longer than a control may be when it is made.
+#[test]
+fn a_long_text_is_all_there() {
+    on_a_desk(|| {
+        let long = "A line of it.\n".repeat(10_000);
+        let sheet = Part::Sheet {
+            id: Id::new(3),
+            text: long.clone(),
+        };
+        let mut pages = Fake::new(vec![page("one", vec![sheet])]);
+        let app = opened(&mut pages);
+        let field = kinds(&app, |kind| matches!(kind, Kind::Long { .. }))[0];
+        assert_eq!(text_of(field).replace("\r\n", "\n"), long);
+    });
+}
+
+/// The screen that the window stood on was taken away while it was closed to its icon.
+#[test]
+fn a_window_on_no_screen_comes_back() {
+    on_a_desk(|| {
+        let mut pages = Fake::new(vec![everything()]);
+        let app = opened(&mut pages);
+        let on_a_screen = || {
+            // SAFETY: the call takes the window and a number.
+            !unsafe { MonitorFromWindow(app.window, MONITOR_DEFAULTTONULL) }.is_null()
+        };
+        // SAFETY: the calls take the window and numbers.
+        unsafe {
+            ShowWindow(app.window, SW_HIDE);
+            let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(app.window, null_mut(), -20_000, -20_000, 0, 0, how);
+        }
+        assert!(!on_a_screen());
+        app.inner.later(Todo::Open);
+        app.work(&mut pages);
+        assert!(on_a_screen());
+    });
+}
+
+/// Nobody sees the page of a window that was made small, so nobody asks for it.
+#[test]
+fn a_small_window_asks_for_nothing() {
+    on_a_desk(|| {
+        let mut pages = Fake::new(vec![everything()]);
+        let app = opened(&mut pages);
+        let asks = || {
+            // SAFETY: the message carries numbers.
+            unsafe { SendMessageW(app.window, WM_TIMER, SECOND, 0) };
+            app.inner.todo.take().contains(&Todo::Again)
+        };
+        assert!(asks());
+        for (how, asked) in [(SW_MINIMIZE, false), (SW_RESTORE, true)] {
+            // SAFETY: the call takes the window and a number.
+            unsafe { ShowWindow(app.window, how) };
+            app.inner.todo.take();
+            assert_eq!(asks(), asked);
+        }
+    });
+}
+
+/// The first click of a double click answers the question, and what stands below it moves up.
+/// The second one is not meant for that.
+#[test]
+fn what_has_just_moved_takes_no_click() {
+    on_a_desk(|| {
+        let mut pages = Fake::with(vec![everything()], |event, _, pages| {
+            if matches!(event, Event::Pressed { id, .. } if *id == Id::about(4, 8)) {
+                pages[0].parts.remove(2);
+            }
+        });
+        let app = opened(&mut pages);
+        let no = control(&app, "Do not send it");
+        let (box_6, list) = (
+            control(&app, "Box 6 & more"),
+            kinds(&app, |kind| kind == Kind::Table)[0],
+        );
+        let ticked = |id, on| Event::Ticked {
+            id,
+            on,
+            mark: "one".to_string(),
+        };
+        click(&app, &mut pages, no);
+        assert_eq!(pages.heard_now(), [pressed(Id::about(4, 8))]);
+
+        give_focus(app.window, list);
+        for (by, heard) in [
+            (0, vec![]),
+            (SETTLES - 1, vec![]),
+            (
+                1,
+                vec![
+                    ticked(Id::new(6), false),
+                    ticked(Id::about(5, u64::MAX), false),
+                ],
+            ),
+        ] {
+            later(by);
+            click(&app, &mut pages, box_6);
+            give_focus(app.window, list);
+            press(&app, &mut pages, VK_SPACE);
+            assert_eq!(pages.heard_now(), heard, "{by}");
+            // Nobody took it, so the boxes stand as before.
+            let id = view(&app, |view| view.sheet.placed_of(box_6).unwrap().id);
+            assert!(view(&app, |view| view.sheet.ticked(id)) && table::ticked(list, 0));
+        }
+        // What allows something waits longer.
+        press(&app, &mut pages, VK_DOWN);
+        for (by, heard) in [
+            (GUARD - SETTLES - 1, vec![]),
+            (1, vec![ticked(Id::about(5, 9), true)]),
+        ] {
+            later(by);
+            press(&app, &mut pages, VK_SPACE);
+            assert_eq!(pages.heard_now(), heard, "{by}");
+        }
+    });
+}
+
+/// A key that is pressed twice does nothing to the control that got the keyboard in between.
+#[test]
+fn a_second_key_is_not_for_the_next_one() {
+    on_a_desk(|| {
+        let mut pages = Fake::with(vec![everything()], |event, _, pages| {
+            if matches!(event, Event::Pressed { id, .. } if *id == Id::about(3, 8)) {
+                pages[0].parts.remove(2);
+            }
+        });
+        let app = opened(&mut pages);
+        a_second_later(&app, &mut pages);
+        let (yes, see) = (control(&app, "Send it"), control(&app, "See it"));
+        give_focus(app.window, yes);
+        press(&app, &mut pages, VK_SPACE);
+        assert_eq!(pages.heard_now(), [pressed(Id::about(3, 8))]);
+        assert_eq!(focus(&app), see);
+        press(&app, &mut pages, VK_SPACE);
+        assert_eq!(pages.heard_now(), []);
+        later(SETTLES);
+        press(&app, &mut pages, VK_SPACE);
+        assert_eq!(pages.heard_now(), [pressed(Id::new(1))]);
+    });
+}
+
+/// The same on a page that a button turned to. Whoever chose the page in the list had the mouse
+/// there, and need not wait.
+#[test]
+fn a_page_turned_to_takes_no_click_at_once() {
+    on_a_desk(|| {
+        let pages = vec![everything(), page("one", vec![tick(6, true)])];
+        let mut pages = Fake::with(pages, |event, ui, _| {
+            if matches!(event, Event::Pressed { id, .. } if *id == Id::new(1)) {
+                ui.go_to(1);
+            }
+        });
+        let app = opened(&mut pages);
+        click(&app, &mut pages, control(&app, "See it"));
+        pages.heard_now();
+        let unticked = Event::Ticked {
+            id: Id::new(6),
+            on: false,
+            mark: "one".to_string(),
+        };
+        click(&app, &mut pages, control(&app, "Box 6 & more"));
+        assert_eq!(pages.heard_now(), []);
+        for which in [0, 1] {
+            app.inner.later(Todo::Page(which));
+            settle(&app, &mut pages);
+            click(&app, &mut pages, control(&app, "Box 6 & more"));
+            assert_eq!(pages.heard_now(), [Event::Page(which), unticked.clone()]);
+        }
+    });
+}
+
+/// A message that Windows held back is shown by the clock of the window, as soon as Windows
+/// takes one again.
+#[test]
+fn a_message_that_is_owed_comes_by_itself() {
+    use crate::tray::tests::TAKES;
+    use windows_sys::Win32::UI::Shell::NIM_MODIFY;
+
+    on_a_desk(|| {
+        let (app, told) = window();
+        let given = || {
+            told.borrow()
+                .iter()
+                .filter(|what| **what == NIM_MODIFY)
+                .count()
+        };
+        // SAFETY: the call takes a window and numbers.
+        let clock = || unsafe { SendMessageW(app.window, WM_TIMER, OWED, 0) };
+        app.inner.tray.get().expect("an icon").add();
+        for (over, comes) in [(false, 2), (true, 1)] {
+            TAKES.set(Some(false));
+            let before = given();
+            app.message("A title", "a text");
+            clock();
+            if over {
+                app.message_over();
+            }
+            TAKES.set(Some(true));
+            clock();
+            clock();
+            assert_eq!(given() - before, comes);
+        }
     });
 }
 

@@ -241,6 +241,9 @@ pub struct Link {
     /// The characters that were met with this link, whatever was answered for
     /// them. Only one that is not here can be new: see [`Link::meet`].
     pub met: Vec<u64>,
+    /// Whether everybody who was there when the link was new is among them.
+    /// Until then nobody can be told from one that was there before.
+    pub met_all: bool,
     /// Keys of the file that this version does not know.
     pub other: Keys,
 }
@@ -297,13 +300,14 @@ impl Link {
             allowed: ids(take("allowed")?)?,
             refused: ids(take("refused")?)?,
             sightings: take("sightings")?.as_bool()?,
-            // Version 0.1 wrote none of these three.
+            // Version 0.1 wrote none of these four.
             linked_at: match take("linked_at") {
                 Some(time) => Some(whole(&time)?),
                 None => None,
             },
             send_new: take("send_new").map_or(Some(false), |on| on.as_bool())?,
             met: take("met").map_or(Some(Vec::new()), ids)?,
+            met_all: take("met_all").map_or(Some(false), |all| all.as_bool())?,
             other: keys,
         })
     }
@@ -325,6 +329,7 @@ impl Link {
             "sightings": self.sightings,
             "send_new": self.send_new,
             "met": self.met,
+            "met_all": self.met_all,
         });
         let mut keys = self.other.clone();
         if let Some(time) = self.linked_at {
@@ -393,14 +398,20 @@ impl Link {
     /// person's yes to each one that is new, and it is kept like a yes to a
     /// question. It is none to one that waited before, that was refused, or
     /// that a site kept away: `kept_away` are those of links that are gone.
-    pub fn meet(&mut self, seen: &[u64], kept_away: &[u64]) -> Vec<u64> {
+    ///
+    /// `all` says that nobody who is there now is missing from `seen`. Until
+    /// that was so once it is a yes to nobody: the person may have ticked the
+    /// box before they could see who was there already.
+    pub fn meet(&mut self, seen: &[u64], kept_away: &[u64], all: bool) -> Vec<u64> {
+        let answers = self.send_new && self.met_all;
+        self.met_all |= all;
         let mut allowed = Vec::new();
         for &uid in seen {
             if !self.is_new(uid) {
                 continue;
             }
             self.note(uid);
-            if self.send_new && !kept_away.contains(&uid) {
+            if answers && !kept_away.contains(&uid) {
                 self.choose(uid, true);
                 allowed.push(uid);
             }
@@ -903,6 +914,7 @@ mod tests {
             linked_at: Some(1_798_700_000),
             send_new: true,
             met: vec![1, 2, 3, 4],
+            met_all: true,
             other: Map::new(),
         }
     }
@@ -1031,14 +1043,16 @@ mod tests {
         assert_eq!(keys.remove("linked_at"), Some(json!(1_798_700_000)));
         assert_eq!(keys.remove("send_new"), Some(json!(true)));
         assert_eq!(keys.remove("met"), Some(json!([1, 2, 3, 4])));
+        assert_eq!(keys.remove("met_all"), Some(json!(true)));
         folder.put(LINK, &old.to_string());
         let link = home.link().unwrap().unwrap();
         assert_eq!((link.linked_at, link.send_new), (None, false));
-        assert!(link.met.is_empty());
+        assert!(link.met.is_empty() && !link.met_all);
         // Nobody makes a moment up when the file is written again.
         home.save_link(&link).unwrap();
         old["send_new"] = json!(false);
         old["met"] = json!([]);
+        old["met_all"] = json!(false);
         assert_eq!(folder.json(LINK), old);
         assert_eq!(home.link(), Ok(Some(link)));
     }
@@ -1088,7 +1102,7 @@ mod tests {
             String::from("null"),
             " ".repeat(1 << 20) + "{}",
         ];
-        let newer = ["linked_at", "send_new", "met"];
+        let newer = ["linked_at", "send_new", "met", "met_all"];
         for key in a_link().write().keys() {
             if newer.contains(&key.as_str()) {
                 continue;
@@ -1117,6 +1131,7 @@ mod tests {
             ("linked_at", json!(null)),
             ("send_new", json!(1)),
             ("met", json!([-1])),
+            ("met_all", json!("all")),
         ] {
             let mut wrong = whole.clone();
             wrong[key] = value;
@@ -1184,20 +1199,37 @@ mod tests {
         let mut link = a_link();
         (link.send_new, link.met) = (false, Vec::new());
         assert!(link.is_new(5) && !link.is_new(3));
-        assert!(link.meet(&[5, 6], &[]).is_empty());
+        assert!(link.meet(&[5, 6], &[], true).is_empty());
         assert!(!link.is_new(5));
         link.send_new = true;
-        assert!(link.meet(&[5, 6], &[]).is_empty());
+        assert!(link.meet(&[5, 6], &[], true).is_empty());
         assert_eq!(
             (link.choice(5), link.choice(6)),
             (Choice::NotAsked, Choice::NotAsked)
         );
-        assert_eq!(link.meet(&[6, 7], &[]), [7]);
+        assert_eq!(link.meet(&[6, 7], &[], true), [7]);
         assert_eq!(link.choice(7), Choice::Send);
         // It is a yes like any other: a no takes it back for good.
         link.choose(7, false);
-        assert!(link.meet(&[7], &[]).is_empty());
+        assert!(link.meet(&[7], &[], true).is_empty());
         assert_eq!(link.choice(7), Choice::Never);
+    }
+
+    /// The box may be ticked before the person can see who is there already. Those wait for an
+    /// answer like all who were there before, until the whole list was met once.
+    #[test]
+    fn the_box_is_no_answer_for_the_old_ones() {
+        let mut link = a_link();
+        (link.send_new, link.met_all, link.met) = (true, false, Vec::new());
+        for (seen, all) in [(&[][..], false), (&[5], false), (&[5, 6], true)] {
+            assert!(link.meet(seen, &[], all).is_empty());
+            assert_eq!(link.met_all, all);
+        }
+        for uid in [5, 6] {
+            assert_eq!(link.choice(uid), Choice::NotAsked);
+        }
+        // A later list that is not whole takes nothing of it back.
+        assert_eq!(link.meet(&[5, 6, 7], &[], false), [7]);
     }
 
     /// The box answers for nobody who has an answer, and for nobody whom a site kept away.
@@ -1205,14 +1237,14 @@ mod tests {
     fn the_box_lifts_no_no() {
         let mut link = a_link();
         link.met.clear();
-        assert_eq!(link.meet(&[1, 2, 3, 4, 8, 9], &[8]), [9]);
+        assert_eq!(link.meet(&[1, 2, 3, 4, 8, 9], &[8], true), [9]);
         assert_eq!((&link.skip[..], &link.refused[..]), (&[1, 2][..], &[4][..]));
         assert_eq!(
             (link.choice(8), link.choice(9)),
             (Choice::NotAsked, Choice::Send)
         );
         // The one that was kept away is known now, and waits also when that list is gone.
-        assert!(link.meet(&[8], &[]).is_empty());
+        assert!(link.meet(&[8], &[], true).is_empty());
         // What the site has deleted does not come back by itself, not even when it drops off the
         // list of the skipped ones.
         // Number 3 was allowed by an older version, which noted nobody.
@@ -1223,7 +1255,7 @@ mod tests {
         for uid in [9, 3] {
             assert_eq!(link.choice(uid), Choice::NotAsked);
         }
-        assert!(link.meet(&[9, 3], &[]).is_empty());
+        assert!(link.meet(&[9, 3], &[], true).is_empty());
     }
 
     #[test]
@@ -1231,9 +1263,9 @@ mod tests {
         let mut link = a_link();
         link.met.clear();
         let many: Vec<u64> = (100..1100).collect();
-        assert!(link.meet(&many, &many).is_empty());
+        assert!(link.meet(&many, &many, true).is_empty());
         assert_eq!((link.met.len(), link.is_new(7)), (1000, false));
-        assert!(link.meet(&[7], &[]).is_empty());
+        assert!(link.meet(&[7], &[], true).is_empty());
         assert_eq!(link.choice(7), Choice::NotAsked);
     }
 
