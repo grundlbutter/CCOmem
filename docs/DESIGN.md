@@ -1,8 +1,10 @@
-# CCO Memory Service (CCOmem): the design of version 0.1
+# CCO Memory Service (CCOmem): the design
 
-What the program is made of, what each part may and may not do, and why. The contract with a site is
-`PROTOCOL.md`; the contract between the two halves of the program, and for other local tools, is
-`LOCAL-API.md`. Where this file and one of those two differ, they win.
+What the program is made of, what each part may and may not do, and why, as version 0.2 is built. The contract
+with a site is `PROTOCOL.md`; the contract between the two halves of the program, and for other local tools,
+is `LOCAL-API.md`. Where this file and one of those two differ, they win. What happens with a person's data is
+in `PRIVACY.md`, what is protected from whom is in `SECURITY.md`, and what was tried for real is in the README
+under "The state of the project".
 
 ## 1. What it is for
 
@@ -10,28 +12,29 @@ A person plays on their own PC. CCOmem reads that person's own characters from t
 bag, silver, warehouses, bank counts), and does two things with it:
 
 1. **Local use.** Other programs on the same PC, run by the same person, can ask it for that data over a local
-   pipe (`LOCAL-API.md`), and it can send a summary to the person's own Home Assistant.
-2. **Their account on a site.** After the person links the PC to their account, it sends the lists to that
-   site about once a minute while something changed, so they can see their own characters in a browser.
-   Their data stays theirs, and deleting it is in their own hands: one character or everything, at any time,
-   in their account on the site (My data, then Options). `ccomem unlink` stops all sending to the site at
-   once. The summary for the person's own Home Assistant is separate: it needs no link, and `ccomem ha off`
-   switches it off (section 7).
+   pipe (`LOCAL-API.md`), and it can send a summary to the person's own Home Assistant (section 7). Neither
+   needs an account.
+2. **Their account on a site.** After the person links the PC to their account, it sends the lists of the
+   characters that they chose to that site, at most once a minute while something changes, so they can see
+   their own characters in a browser. Deleting them there is in the person's own hands (`PRIVACY.md`).
 
 It reads. It never writes to the game, never sends input, never injects code, never hides itself, and does not
 touch the game's files, its network traffic or its login.
 
 ## 2. The parts
 
-Four files are built. `ccomem-setup.exe` is the one download: it carries the other three inside it. (No
-release exists yet, so there is nothing to download yet: section 10.)
+Four files are built. `ccomem-setup.exe` is the one that a person starts: it carries the other three inside
+it. (No release exists yet: section 10.)
 
 | File | Runs as | Does | Never |
 |---|---|---|---|
-| `ccomem-setup.exe` | the person, ordinary rights; its elevated part with administrator rights, after the Windows prompt (section 9) | shows the notice and the choices; puts the other three files in place, repairs and removes them; switches raw access | its elevated part takes no folder from an environment variable, starts no command shell, follows no link, never works in a temporary folder |
-| `ccomem-reader.exe` | with high rights, in one of the two ways below | finds game clients, reads them, keeps "the book" (what is known of each character), serves it on local pipes | has no network code; opens nothing but game clients |
-| `ccomem.exe` | the person, ordinary rights, in a console | linking, the PC's key, sending, Home Assistant, and the questions to the person that go with them | does not ask for administrator rights for itself. The person sees the Windows prompt in two cases: for setup's steps (section 9), and, where there is no service, when `ccomem run` or `ccomem start` has to start the reader (below) |
-| `ccomemw.exe` | the same program without a console window | the same `run` loop in the background, started at sign-in or by `ccomem start` | shows no window, also not the notice: before this Windows user has agreed to the notice it ends at once (section 4) |
+| `ccomem-setup.exe` | the person, ordinary rights; its elevated part with administrator rights, after the Windows prompt (section 9) | shows the notice and the choices; puts the other three files in place, makes their entry in the Start menu, repairs and removes them; lets other programs on the PC read the game, or ends that | in its elevated part: takes a folder from an environment variable, starts a command shell, follows a link, works in a temporary folder |
+| `ccomem-reader.exe` | with high rights, in one of the two ways below | finds game clients, reads them, keeps "the book" (what is known of each character), serves it on local pipes | talks to a network (it has no code for that); opens another program than a game client; changes one |
+| `ccomemw.exe` | the person, ordinary rights, with a window and an icon beside the clock | linking, the PC's key, sending, Home Assistant, and the questions to the person that go with them (section 4). It stays until the person ends it, also while its window is closed | asks the reader or a site before the person agreed to the notice; goes on with administrator rights that Windows gave it after a question (it says one sentence and ends) |
+| `ccomem.exe` | the same code, in a console | the same, by typed commands (section 4.1) | asks the reader or a site before that; asks for administrator rights for itself |
+
+The last two are "the app" in this file. The person sees the Windows prompt in two cases: for setup's steps
+(section 9), and, where there is no service, when they have the reader started (below).
 
 **The reader's two ways to run.** With its high rights the reader only ever runs from
 `%ProgramFiles%\CCOmem\`.
@@ -41,12 +44,11 @@ release exists yet, so there is nothing to download yet: section 10.)
   account of Windows itself, with at least the rights of an administrator. It is registered in one of two
   ways, as the person chose:
   - "Start with Windows": start type automatic; the service's command is `ccomem-reader.exe service`. It
-    stays up, and reads nothing while no program asks (section 3, point 10). The app is such a program too:
-    in this way it starts at the person's sign-in, and while it runs the game is read whenever it runs.
+    stays up, and reads nothing while no program asks (section 3, point 10). The app starts at the person's
+    sign-in as well.
   - "Start when I ask": start type manual; the command is `ccomem-reader.exe service --on-demand`. That
-    reader ends by itself 30 s after its last pipe client left (60 s after its start if none ever came), so
-    nothing of CCOmem keeps running in the background. (A pipe client: a program that holds a connection to
-    one of the reader's pipes open.)
+    reader ends by itself 30 s after its last pipe client left (60 s after its start if none ever came).
+    (A pipe client: a program that holds a connection to one of the reader's pipes open.)
 
   People who are signed in may start the service and ask about it, and nothing more: they cannot stop or
   change it.
@@ -57,28 +59,30 @@ release exists yet, so there is nothing to download yet: section 10.)
 Setup registers the service unless it is told not to (`--no-service`). The prompt way is the fallback for a PC
 where a service cannot read the game.
 
-`ccomem run` (in the console) and `ccomem start` (in the background) make sure the reader runs: they start a
-stopped service, and where there is no service they have Windows ask. The program that Windows starts at
-sign-in never causes a Windows prompt: it starts a stopped service, else it waits. `ccomem status`, `preview`
-and `characters` start a stopped service too, and never cause a prompt. Before this Windows user has agreed to
-the notice (section 6), none of them asks the reader.
+**Who starts the reader.** Whatever in the app needs an answer starts a service that is stopped: the loop that
+reads and sends (section 4.3), what the person asks for in the window, and the commands `run`, `start`,
+`status`, `characters`, `preview` and, at its end, `link`. (`ccomem` alone asks only a reader that runs
+already.) Where there is no service, Windows asks for permission only after something that the person did by
+hand: `ccomem run` typed in a console, `ccomem start`, or "Start it" on the page Status. What the app does by
+itself, also after the sign-in, never leads to that question: it waits, and looks again every 15 s. Before
+this Windows user has agreed to the notice (section 6), nothing in the app asks the reader or starts it.
 
 There is one reader per PC. A second one cannot create the pipes and ends with a plain sentence. So does the
 first one when another program has taken the name of a pipe before it (`SECURITY.md`, section 3).
 
-For tests and for development the reader has a third way, `console --stand-in <process id> --data <folder>`
-(`LOCAL-API.md`, section 6). It needs no administrator rights and refuses to start with them. It reads only
-the one process with that id (a stand-in game that a test started), serves it on pipe names of its own that
-carry the word `test`, keeps its files in the folder that the caller names, and ends when its input closes.
-In this way the image's time stamp and size are not asked for (section 3, point 2); the first 8 bytes of the
+**For tests and for development** the reader has a third way, `console --stand-in <process id>`, which
+`LOCAL-API.md` describes in section 6. It needs no administrator rights and refuses to start with them. It
+reads only the one process with that id (a stand-in game that a test started), on pipe names of its own. In
+this way the image's time stamp and size are not asked for (section 3, point 2); the first 8 bytes of the
 record still are. It can never take the real reader's pipe names.
 
 The app has no such switch in a normal build. A build with the cargo feature `stand-in` (a switch that is
 set when the program is built, and never used for a release) adds these options:
 `--stand-in <data pipe name> <reader program file>` (which pipe to ask, and which program must be answering
-on it), `--home <folder>` (where its own files lie instead of the person's folder) and `--no-browser`
-(linking prints the address instead of opening a browser). Such a build refuses to run with administrator
-rights and says DEVELOPMENT BUILD in its first line and in `status`.
+on it), `--home <folder>` (where its own files lie instead of the person's folder), `--no-browser`
+(linking shows the address instead of opening a browser) and `--no-window` (`ccomemw` goes on without its
+window and its icon). Such a build refuses to run with administrator rights, and says DEVELOPMENT BUILD in its
+first line, in `status`, under Settings and in a report.
 
 Why two halves: the part that needs administrator rights is the part that should be small and should not be
 able to talk to the internet; the part that talks to the internet should have no more rights than the person.
@@ -93,7 +97,8 @@ rights.
                        server, the service, the reader's own files. The only crate that may read another
                        process's memory.
     crates/win-user    Windows calls of the app: hashing, the key store, protected storage, random bytes, HTTPS,
-                       the pipe client, opening the browser
+                       the pipe client, opening the browser, the entry for the sign-in, whether other programs
+                       may read the game, and starting the project's other programs: a closed list of fixed lines
     crates/win-ui      Windows calls of the windows: the notice of section 6, setup's choices and messages,
                        and the main window with its icon beside the clock (section 4.2)
     crates/win-setup   Windows calls of setup: its folders and files, the service, the entries that Windows keeps,
@@ -104,9 +109,11 @@ rights.
                        answer and how it is kept. It opens no window and makes no Windows calls.
     crates/settings    settings.json: the one place that reads and writes it, for the app and for setup
     crates/ha          Home Assistant (section 7): which addresses are allowed, the key, the message, when it is
-                       sent, and the three commands
+                       sent, and setting it up, testing it and turning it off, for the window and the commands
     crates/reader      ccomem-reader.exe
-    crates/app         ccomem.exe and ccomemw.exe
+    crates/app         ccomem.exe and ccomemw.exe: the commands; `run`, which reads and sends; `supervisor`, which
+                       keeps that going beside the window; `jobs`, the work that the window hands over; `shown`,
+                       what the window knows, as plain facts without a key; `window`, its pages
     crates/setup       ccomem-setup.exe
     tools/fakegame     a stand-in game for tests: a program that lays out memory the way a build's numbers say
     tools/pipeclient   the caller's side of a pipe, for tests
@@ -115,7 +122,8 @@ Dependencies, all of them: `windows-sys` 0.60 (the four Windows crates, the stan
 `serde_json` (`app`, `setup`, `ha`, `notice`, `ports` and `settings`), `httparse` (the app only),
 `embed-manifest` (at build time, for the programs' manifests). The reader has `core`, `win-read` and
 `windows-sys` and nothing else. Before a crate is added: `cargo tree` must show no `windows-sys` above 0.60
-and no `windows-link` (they do not build with the toolchain the instructions name).
+and no `windows-link` (they do not build with the toolchain the instructions name). The picture of the app's
+two files is drawn by its own build script, which also writes their name and version.
 
 Two things are held by tests on built files: the reader and the setup program name no network library
 (`ws2_32`, `winhttp`, `wininet`, `urlmon`, `mswsock` and others), and neither holds a path of the PC it was
@@ -141,7 +149,8 @@ built on.
    of these match the table: the time stamp and the size of image in the header of the client's program
    image, and the first 8 bytes of the own character's record. Where the table also names the first 8 bytes
    of the map object or of an item, those must match too. Otherwise the client's state is `unknown_build` and
-   nothing more is read from it: no record, no bag, no receive buffer. It does not guess. For build 1108 the
+   nothing more is read from it for the book: no record, no bag, no receive buffer. It does not guess. (What
+   other programs may read for themselves, point 8, does not depend on the build.) For build 1108 the
    time stamp is 0x6b28bc6d and the size of image is 0x28cc000. The table names seven older builds too, but
    their time stamps and sizes were never measured, so 1108 is the only build that is read.
 3. **What it reads from memory, and how often:** the own character's record (id, name, level, silver) once a
@@ -161,7 +170,7 @@ built on.
    the buffer it must look through the memory that the client keeps its own data in; what it passes on the
    way is not decoded, not kept and not logged. The search runs beside the looks, so the character goes on
    being read meanwhile. It reads at most 4 GiB, 64 KiB at a time, and after a search that found nothing it
-   waits 10, 20, 40 and then 60 s. How long it takes in a real client was never measured. The buffer's life:
+   waits 10, 20, 40 and then 60 s. The buffer's life:
    - silent for 25 s: the buffer is retired;
    - up to 16 retired buffers are remembered, with their write position;
    - quiet for 15 s: looked at again every 5 s;
@@ -187,17 +196,21 @@ built on.
    what was already sent: there is nothing to repair, a site keeps the newer time.
 7. **Who is served.** A caller on the pipe gets the book of their own Windows user and nothing of anybody
    else's. The reader finds out who the caller is from Windows, never from what the caller says.
-8. **Raw access is off.** A second pipe that lets a local program read the game client's memory directly
-   (for an overlay that draws live values) exists only after an administrator switched it on (section 9).
+8. **The game itself, for other programs.** A second pipe lets a local program read the memory of the caller's
+   own game clients (for an overlay that draws live values). That is off after an install. Once, when it
+   starts, the reader looks whether an administrator allowed it (section 9), and only then makes that pipe.
+   `LOCAL-API.md` says in section 4 what it answers.
 9. One client's failure drops that client only. The reader's log takes an event number and whole numbers; no
    text from the game can be passed to it. It goes to the error output only. A Windows service has none, so
    an installed reader leaves no log. The text of a panic (what a program leaves when it stops on an error
    of its own) is fixed. The reader asks Windows to leave its heap memory out of error reports.
 10. **Only while somebody asks.** The reader opens the game clients of a Windows user only while a program of
-    that user, in that session, holds a pipe connection open. When the last one closes, the reader keeps its
-    handles and goes on reading for 60 s (so that a restarted app costs no new search); then it closes them
-    and reads nothing. The app is such a program: while `run` is going, the game is read whenever it runs.
-    The list of processes is asked for all the time, but that opens none of them.
+    that user, in that session, holds a connection to one of its pipes. When the last one closes, the reader
+    keeps its handles and goes on reading for 60 s (so that a restarted app costs no new search); then it
+    closes them and reads nothing. The app holds such a connection while it reads and sends (section 4.3).
+    Every other program counts in the same way, whichever of the two pipes it opened. So the game can be read
+    also when the app was ended, or when nobody agreed to its notice. The list of processes is asked for all
+    the time, but that opens none of them.
 11. **Limits in code that no data can raise:** a record span of at most 0x2000 bytes, an item of at most
     0x100, a bag of at most 64 items, a list of at most 4096 places, a name of at most 31 printable ASCII
     characters, an id of at least 1,000,000, a level below 256, eight worn places.
