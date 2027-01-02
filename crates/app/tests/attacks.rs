@@ -118,7 +118,7 @@ impl Pc {
             folder: std::env::temp_dir().join(format!("ccomem-test-{random}")),
             site: Box::new(site),
             running: Cell::default(),
-            until: Cell::new(0),
+            until: Cell::new(u64::MAX),
             sent: RefCell::default(),
             said: RefCell::default(),
             opened: RefCell::default(),

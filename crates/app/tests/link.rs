@@ -1466,7 +1466,7 @@ fn the_end_of_the_program_takes_a_yes_back() {
 }
 
 #[test]
-fn the_window_is_told_when_the_site_cannot_be() {
+fn the_window_hears_of_a_site_not_told() {
     let mut pc = Pc::new(Plays::HandOver, &[]);
     let odd = ("/v1/link/undo", 503, json!({"ok": false}));
     pc.door.lock().unwrap().instead.push_back(odd);
@@ -1480,7 +1480,7 @@ fn the_window_is_told_when_the_site_cannot_be() {
 }
 
 #[test]
-fn a_code_is_typed_in_the_window_after_a_quiet_minute() {
+fn a_code_is_typed_after_a_quiet_minute() {
     let pc = Pc::new(Plays::ApproveOnly, &[]);
     let person = Try::new(&pc, "");
     let typed = ["  ", "0123", " 0123-4567-89ab-cdef "];
@@ -1496,7 +1496,7 @@ fn a_code_is_typed_in_the_window_after_a_quiet_minute() {
 /// The key may be taken for a link when the power goes off after the yes, or while a link is
 /// being ended. The next start tells the site, and deletes the key.
 #[test]
-fn a_power_cut_after_the_yes_leaves_no_link() {
+fn a_power_cut_after_the_yes_links_nothing() {
     let pc = Pc::new(Plays::HandOver, &[]);
     assert_eq!(Try::new(&pc, "").link(), Ok(()));
     let link = pc.home().link().unwrap().unwrap();
@@ -1519,7 +1519,7 @@ fn a_power_cut_after_the_yes_leaves_no_link() {
 
 /// While the site is told, this PC has no link any more, and knows which key has to go.
 #[test]
-fn unlinking_stops_this_pc_before_the_site_is_told() {
+fn unlinking_stops_this_pc_first() {
     struct Looks<'a>(&'a Pc, Cell<bool>);
     impl Web for Looks<'_> {
         fn send(

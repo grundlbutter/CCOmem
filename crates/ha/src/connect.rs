@@ -174,7 +174,7 @@ mod tests {
 
     /// The whole webhook address holds both, in whichever field it stands.
     #[test]
-    fn a_whole_webhook_address_goes_into_either_field() {
+    fn either_field_takes_a_whole_address() {
         let whole = format!("{HOME}/api/webhook/{}/", secret());
         let without = whole.trim_start_matches("http://").to_owned();
         for (address, key) in [
