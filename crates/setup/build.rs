@@ -9,8 +9,10 @@
 mod names;
 #[path = "src/carried/payload.rs"]
 mod payload;
-#[path = "../app/build/picture.rs"]
-mod picture;
+// The other pictures in it are for the icon beside the clock.
+#[allow(dead_code)]
+#[path = "../win-ui/src/icon_picture.rs"]
+mod icon_picture;
 #[path = "../app/build/resources.rs"]
 mod resources;
 #[path = "src/sha256.rs"]
@@ -23,6 +25,7 @@ use std::process::ExitCode;
 
 use embed_manifest::manifest::{DpiAwareness, ExecutionLevel, SupportedOS};
 use embed_manifest::{embed_manifest, empty_manifest};
+use icon_picture::{resource, Picture, SIZES};
 
 /// The variable that names the folder with the three program files. It is read here, while
 /// setup is built, and nowhere else: the setup program itself reads no environment.
@@ -31,6 +34,7 @@ const PAYLOAD: &str = "CCOMEM_PAYLOAD";
 fn main() -> ExitCode {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../app/build");
+    println!("cargo:rerun-if-changed=../win-ui/src/icon_picture.rs");
     println!("cargo:rerun-if-env-changed={PAYLOAD}");
 
     match build() {
@@ -87,7 +91,7 @@ fn describe(manifest: &str, out: &Path) -> Result<(), String> {
             .ok_or("Cargo named no version.")
     };
     let numbers = [part("MAJOR")?, part("MINOR")?, part("PATCH")?];
-    let pictures = picture::SIZES.map(|size| (size, picture::picture(size)));
+    let pictures = SIZES.map(|size| (size, resource(Picture::Sends, size)));
     let mut all = resources::icon(&pictures);
     all.push(resources::version(NAME, env!("CARGO_PKG_VERSION"), numbers));
     all.push(resources::manifest(manifest));

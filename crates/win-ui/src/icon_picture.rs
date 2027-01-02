@@ -1,16 +1,8 @@
 //! The pictures of CCOmem, drawn by plain counting: the icon beside the clock in its four
 //! states, and the icon of the window. The first of them is the sign of the program itself.
 //!
-//! This file uses nothing but the standard library and nothing else of this crate, so a build
-//! script can take it in by its path and write the same picture into a program's file:
-//!
-//! ```text
-//! #[path = "../win-ui/src/icon_picture.rs"]
-//! mod icon_picture;
-//! // ...
-//! let bytes = icon_picture::file(icon_picture::Picture::Sends, &icon_picture::SIZES);
-//! std::fs::write(out.join("ccomem.ico"), bytes)?;
-//! ```
+//! This file uses nothing but the standard library and nothing else of this crate: the build
+//! scripts of the programs take it in by its path and put the first picture into their files.
 //!
 //! The four differ in their shape and in the sign on them, and not only in their colour.
 
@@ -171,26 +163,6 @@ pub fn resource(picture: Picture, size: u32) -> Vec<u8> {
     bytes
 }
 
-/// An icon file with the picture in each of these sizes, which are all below 256.
-pub fn file(picture: Picture, sizes: &[u32]) -> Vec<u8> {
-    let pictures: Vec<Vec<u8>> = sizes.iter().map(|size| resource(picture, *size)).collect();
-    let mut bytes = Vec::new();
-    for value in [0, 1, sizes.len() as u16] {
-        bytes.extend(value.to_le_bytes());
-    }
-    let mut at = 6 + 16 * sizes.len() as u32;
-    for (size, picture) in sizes.iter().zip(&pictures) {
-        bytes.extend([*size as u8, *size as u8, 0, 0]);
-        bytes.extend(1u16.to_le_bytes());
-        bytes.extend(32u16.to_le_bytes());
-        bytes.extend((picture.len() as u32).to_le_bytes());
-        bytes.extend(at.to_le_bytes());
-        at += picture.len() as u32;
-    }
-    bytes.extend(pictures.into_iter().flatten());
-    bytes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,26 +218,16 @@ mod tests {
         }
     }
 
-    /// The parts of the file stand where its own list says, and nothing is left over.
+    /// What Windows gets says its own size, twice as high for the mask, and is as long as that.
     #[test]
-    fn an_icon_file_says_where_each_size_is() {
-        let file = file(Picture::Sends, &SIZES);
-
-        let two = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]);
-        let four = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("four"));
-        assert_eq!([two(0), two(2), two(4)], [0, 1, SIZES.len() as u16]);
-        let mut end = 6 + 16 * SIZES.len();
-        for (at, size) in SIZES.iter().enumerate() {
-            let row = 6 + 16 * at;
-            assert_eq!(u32::from(file[row]), *size);
-            assert_eq!(u32::from(file[row + 1]), *size);
-            let (length, start) = (four(row + 8) as usize, four(row + 12) as usize);
-            assert_eq!(start, end);
-            assert_eq!(file[start..start + length], resource(Picture::Sends, *size));
-            assert_eq!(four(start), 40);
-            assert_eq!(four(start + 8), size * 2);
-            end = start + length;
+    fn what_windows_gets_says_its_size() {
+        for size in SIZES {
+            let bytes = resource(Picture::Sends, size);
+            let four = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four"));
+            assert_eq!([four(0), four(4), four(8)], [40, size, size * 2]);
+            let mask = size.div_ceil(32) * 4 * size;
+            assert_eq!(four(20), size * size * 4 + mask);
+            assert_eq!(bytes.len() as u32, 40 + four(20));
         }
-        assert_eq!(end, file.len());
     }
 }

@@ -3,11 +3,14 @@
 //! with the rights of whoever starts them, and they use version 6 of Windows'
 //! common controls, which the windows of the program come with.
 
-#[path = "build/picture.rs"]
-mod picture;
+// The other pictures in it are for the icon beside the clock.
+#[allow(dead_code)]
+#[path = "../win-ui/src/icon_picture.rs"]
+mod icon_picture;
 #[path = "build/resources.rs"]
 mod resources;
 
+use icon_picture::{resource, Picture, SIZES};
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -17,6 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let about = |name: &str| std::env::var(format!("CARGO_CFG_TARGET_{name}"));
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build");
+    println!("cargo:rerun-if-changed=../win-ui/src/icon_picture.rs");
     if about("OS")? != "windows" {
         return Ok(());
     }
@@ -31,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         number("MINOR")?.parse()?,
         number("PATCH")?.parse()?,
     ];
-    let pictures = picture::SIZES.map(|size| (size, picture::picture(size)));
+    let pictures = SIZES.map(|size| (size, resource(Picture::Sends, size)));
     let mut all = resources::icon(&pictures);
     all.push(resources::version(
         NAME,
