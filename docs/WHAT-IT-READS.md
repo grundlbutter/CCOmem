@@ -62,7 +62,7 @@ CCOmem, and also if you never agreed to CCOmem's notice. What such a program get
 proper starts, its signature, its time stamp and its size. Then the first eight bytes of your character's
 record and of the game's map. Only when all of them fit one line of the table in `crates/core/src/builds.rs`
 does the reader go on. That table has complete numbers for one build: 1108. From any other build it reads
-none of your data, and says so.
+none of your data, and says so. (Other programs can read such a build too, if you let them: section 7.)
 
 **Your character's record**, once a second:
 
