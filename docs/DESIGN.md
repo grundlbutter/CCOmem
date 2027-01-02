@@ -445,7 +445,7 @@ file setup replaces or removes. After a "Cancel" in setup the app does not come 
 programs read it" opens setup's question and waits for the answer, or for the end of the app.
 
 **What was typed** (an address, a key, a code) prints as `<secret>`, and no job and no result prints a name,
-an id, an account or an address. What a report holds stands in `SECURITY.md`.
+an id, an account or an address. What a report holds stands in `PRIVACY.md`.
 
 ## 5. The built-in site
 
@@ -503,10 +503,11 @@ A window (in a console session without a desktop: the same text as a form), with
 >
 > [ I agree ]   [ Cancel ]
 
-In the window the title "Contribute to Known Players" stands in bold right above the box. Where the text is
-too high for the screen it scrolls, and the two buttons are always seen. Enter, Escape and the X mean Cancel;
-the Tab key goes from the box to "I agree" and then to "Cancel". In the form for a console the title has a
-line of its own.
+In the window "Your data stays yours, and deleting it is in your hands." is the large line at the top, and how
+to change the choices later stands at the foot. The title "Contribute to Known Players" stands in bold right
+above the box. Where the text is too high for the screen it scrolls, and the two buttons are always seen.
+Enter, Escape and the X mean Cancel; the Tab key goes from the box to "I agree" and then to "Cancel". In the
+form for a console the title has a line of its own.
 
 The box is never ticked for the person. Somebody who ticked it before, and is shown the notice as new, reads
 beside the empty box: "You ticked this before. Tick it again if you still want it." Cancel stores nothing: an
