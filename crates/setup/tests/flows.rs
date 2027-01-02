@@ -798,7 +798,7 @@ fn a_failed_step_ends_the_install() {
     }
 
     // A number that is none of setup's own is what Windows gives for a program that broke.
-    for number in [8, 255, 256, 0x2A00_0509, 0xC000_0005] {
+    for number in [9, 255, 256, 0x2A00_0509, 0xC000_0005] {
         let mut pc = Pc {
             windows_says: Ok(number),
             ..pc()

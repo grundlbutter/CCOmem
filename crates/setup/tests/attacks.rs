@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use ccomem_setup::carried::Carried;
 use ccomem_setup::elevated::{install, raw};
 use ccomem_setup::machine::{Machine, Outcome, Place};
+use ccomem_setup::names::FolderPath;
 use ccomem_setup::sha256::Sha256;
 use ccomem_setup::status::Status;
 use ccomem_setup::words::Service;
@@ -141,6 +142,15 @@ impl Machine for Pc {
         Ok(true)
     }
     fn remove_entry(&mut self) -> Outcome<()> {
+        Ok(())
+    }
+    fn install_folder(&self) -> FolderPath {
+        FolderPath::new(r"X:\Program Files\CCOmem").expect("a full path")
+    }
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
         Ok(())
     }
     fn set_raw(&mut self, on: bool) -> Outcome<()> {

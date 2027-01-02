@@ -13,8 +13,9 @@ use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState, WinEr
 
 use crate::carried::{Carried, NAMES};
 use crate::machine::{Machine, Outcome, Place};
-use crate::names::{READER_FILE, SETUP_FILE};
+use crate::names::{QUIET_APP_FILE, READER_FILE, SETUP_FILE, SHOW_WORD};
 use crate::sha256::Sha256;
+use crate::shortcut::shortcut;
 use crate::status::{Ended, Left, Status};
 use crate::words::{Service, Switch};
 
@@ -59,6 +60,7 @@ impl Step {
             Status::Done => true,
             Status::ReaderNotStarted
             | Status::NotOnSearchPath
+            | Status::NoStartEntry
             | Status::NoFiles
             | Status::ProgramFolder
             | Status::StillRunning
@@ -145,9 +147,21 @@ fn try_install(
         Service::Manual | Service::NoService => Ok(()),
     };
     let on_search_path = machine.add_to_search_path();
+    let in_start_menu = write_start_entry(machine);
     started.map_err(after(Status::ReaderNotStarted))?;
     entry.map_err(after(Status::NoEntry))?;
-    on_search_path.map_err(after(Status::NotOnSearchPath))
+    on_search_path.map_err(after(Status::NotOnSearchPath))?;
+    in_start_menu
+}
+
+/// Makes the entry in the Start menu. Where the path of the programs is not plain English text
+/// there is none, and then no call of Windows failed.
+fn write_start_entry(machine: &mut dyn Machine) -> Result<(), Ended> {
+    let bytes = shortcut(&machine.install_folder(), QUIET_APP_FILE, SHOW_WORD)
+        .ok_or(Status::NoStartEntry)?;
+    machine
+        .write_start_entry(&bytes)
+        .map_err(after(Status::NoStartEntry))
 }
 
 /// Ends the install before anything is changed when it could not go on later: with a folder
@@ -365,6 +379,7 @@ pub fn uninstall(machine: &mut dyn Machine) -> Status {
         unless(machine.remove_raw_key().is_ok(), Left::ENTRY),
         unless(machine.remove_from_search_path().is_ok(), Left::ENTRY),
         unless(machine.remove_entry().is_ok(), Left::ENTRY),
+        unless(machine.remove_start_entry().is_ok(), Left::ENTRY),
         unless(remove_data(machine), Left::DATA),
         remove_programs(machine),
     ];

@@ -24,6 +24,13 @@ pub const QUIET_APP_FILE: &str = "ccomemw.exe";
 /// The name under which setup keeps a copy of itself in the install folder.
 pub const SETUP_FILE: &str = "ccomem-setup.exe";
 
+/// The file of CCOmem's entry in Windows' Start menu. The entry has the name without the end.
+pub const START_MENU_FILE: &str = "CCOmem.lnk";
+
+/// The folder of the Start menu that everybody on a PC has, inside the machine's program-data
+/// folder. It is Windows' own, and the entries of other programs lie in it too.
+pub(crate) const START_MENU_FOLDERS: [&str; 4] = ["Microsoft", "Windows", "Start Menu", "Programs"];
+
 /// The name of the reader's service.
 pub const SERVICE: &str = "CCOmemReader";
 
@@ -82,6 +89,14 @@ impl FolderPath {
     /// The reader's folder inside this folder. It is meant for CCOmem's data folder.
     pub fn reader(&self) -> FolderPath {
         self.with(READER_FOLDER)
+    }
+
+    /// The folder of everybody's Start menu inside this folder. It is meant for the machine's
+    /// program-data folder.
+    pub fn start_menu(&self) -> FolderPath {
+        START_MENU_FOLDERS
+            .into_iter()
+            .fold(self.clone(), |folder, name| folder.with(name))
     }
 
     /// The folder with one of the fixed names of this module inside this folder.
@@ -153,6 +168,11 @@ pub fn sign_in_command(install_folder: &FolderPath) -> String {
     command(install_folder.as_str(), QUIET_APP_FILE, RUN_WORD)
 }
 
+/// The command of the entry in the Start menu. It opens CCOmem's window.
+pub fn start_menu_command(install_folder: &FolderPath) -> String {
+    command(install_folder.as_str(), QUIET_APP_FILE, SHOW_WORD)
+}
+
 /// What a person types into a console to start the app with these words: its name alone where a
 /// console finds it on the search path, and else its whole path.
 pub fn typed_command(install_folder: &FolderPath, by_name: bool, words: &[&str]) -> String {
@@ -175,6 +195,10 @@ pub(crate) const UNINSTALL_WORD: &str = "uninstall";
 /// The word that the app is started with at sign-in.
 pub(crate) const RUN_WORD: &str = "run";
 
+/// The word that the app is started with to open its window. The one that runs already opens it,
+/// when there is one.
+pub(crate) const SHOW_WORD: &str = "show";
+
 /// The word that the app is started with to link this PC to an account.
 pub(crate) const LINK_WORD: &str = "link";
 
@@ -192,6 +216,7 @@ mod tests {
     use super::{
         reader_command, sign_in_command, uninstall_command, FolderPath, APP_FILE, ENTRY, FOLDER,
         QUIET_APP_FILE, READER_FILE, READER_FOLDER, SERVICE, SETTINGS_FILE, SETUP_FILE, START_KEY,
+        START_MENU_FILE,
     };
     use crate::carried::NAMES;
 
@@ -203,6 +228,7 @@ mod tests {
         assert_eq!(APP_FILE, "ccomem.exe");
         assert_eq!(QUIET_APP_FILE, "ccomemw.exe");
         assert_eq!(SETUP_FILE, "ccomem-setup.exe");
+        assert_eq!(START_MENU_FILE, "CCOmem.lnk");
         assert_eq!(SERVICE, "CCOmemReader");
         assert_eq!(ENTRY, "CCOmem");
         assert_eq!(SETTINGS_FILE, "settings.json");

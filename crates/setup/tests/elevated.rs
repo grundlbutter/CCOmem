@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 use ccomem_setup::carried::Carried;
 use ccomem_setup::elevated::{install, raw, take, uninstall, Step};
 use ccomem_setup::machine::{Machine, Outcome, Place};
+use ccomem_setup::names::FolderPath;
 use ccomem_setup::sha256::Sha256;
+use ccomem_setup::shortcut::shortcut;
 use ccomem_setup::status::{Ended, Left, Status};
 use ccomem_setup::words::{Service, Switch};
 use ccomem_win_setup::{FolderOwner, Inspected, ServiceStart, ServiceState, WinError};
@@ -35,6 +37,9 @@ struct Fake {
     data_left: bool,
     /// The entry in Windows' list of installed programs.
     entry: bool,
+    install_folder: &'static str,
+    /// The file of the entry in the Start menu.
+    start_entry: Option<Vec<u8>>,
 }
 
 impl Fake {
@@ -52,6 +57,8 @@ impl Fake {
             something_else: false,
             data_left: false,
             entry: false,
+            install_folder: r"X:\Program Files\CCOmem",
+            start_entry: None,
         }
     }
 
@@ -193,6 +200,17 @@ impl Machine for Fake {
     }
     fn remove_from_search_path(&mut self) -> Outcome<()> {
         self.note("remove path")
+    }
+    fn install_folder(&self) -> FolderPath {
+        FolderPath::new(self.install_folder).expect("a full path")
+    }
+    fn write_start_entry(&mut self, bytes: &[u8]) -> Outcome<()> {
+        self.note("start menu")?;
+        self.start_entry = Some(bytes.to_vec());
+        Ok(())
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        self.note("remove from start menu")
     }
     fn set_raw(&mut self, on: bool) -> Outcome<()> {
         self.note(format!("raw {on}"))
@@ -336,9 +354,15 @@ fn a_first_install_has_this_order() {
             &PLACED,
             &["entry?", "inspect data", "make data", "make reader"],
             &["register Automatic", "entry 38", "start", "add path"],
+            &["start menu"],
         ])
     );
     assert!(pc.new_files.is_empty());
+    // The entry leads to the program without a console window, which opens the app's window.
+    let folder = FolderPath::new(r"X:\Program Files\CCOmem").expect("a full path");
+    let expected = shortcut(&folder, "ccomemw.exe", "show");
+    assert!(expected.is_some());
+    assert_eq!(pc.start_entry, expected);
 }
 
 #[test]
@@ -360,7 +384,7 @@ fn a_repair_stops_the_service_first() {
                 &PLACED,
                 &["entry?", "inspect data", "access data"],
                 &["inspect reader", "access reader"],
-                &["register OnDemand", "entry 38", "add path"],
+                &["register OnDemand", "entry 38", "add path", "start menu"],
             ])
         );
     }
@@ -386,6 +410,7 @@ fn a_repair_from_the_folder_keeps_setup() {
             &["entry?", "inspect data", "access data"],
             &["inspect reader", "access reader"],
             &["register Automatic", "entry 38", "start", "add path"],
+            &["start menu"],
         ])
     );
 }
@@ -397,7 +422,7 @@ fn without_a_service_an_old_one_is_removed() {
     let status = install(&mut pc, &carried(), Service::NoService);
 
     assert_eq!(status, Status::Done);
-    let last = &["remove service", "entry 38", "add path"][..];
+    let last = &["remove service", "entry 38", "add path", "start menu"][..];
     assert!(pc.calls.ends_with(&all(&[last])));
     assert!(!pc.calls.iter().any(|call| call.starts_with("register")));
     assert!(!pc.calls.contains(&"start".to_string()));
@@ -710,14 +735,25 @@ fn no_service_made_is_status_15() {
 /// From the service on CCOmem is installed. What fails then keeps nothing else from being
 /// done, and the one that matters most is told of.
 #[test]
-fn what_fails_last_is_status_5_17_or_7() {
-    let whole = ["register Automatic", "entry 38", "start", "add path"];
+fn what_fails_last_is_status_5_17_7_or_8() {
+    let whole = [
+        "register Automatic",
+        "entry 38",
+        "start",
+        "add path",
+        "start menu",
+    ];
     for (fails, status) in [
         (&["start"][..], Status::ReaderNotStarted),
         (&["entry 38"], Status::NoEntry),
         (&["add path"], Status::NotOnSearchPath),
+        (&["start menu"], Status::NoStartEntry),
+        (&["add path", "start menu"], Status::NotOnSearchPath),
         (&["entry 38", "add path"], Status::NoEntry),
-        (&["start", "entry 38", "add path"], Status::ReaderNotStarted),
+        (
+            &["start", "entry 38", "add path", "start menu"],
+            Status::ReaderNotStarted,
+        ),
     ] {
         let mut pc = fails.iter().fold(Fake::new(), |pc, call| pc.fails(call));
 
@@ -732,6 +768,20 @@ fn what_fails_last_is_status_5_17_or_7() {
         let mut pc = Fake::new().fails("start");
         assert_eq!(install(&mut pc, &carried(), service), Status::Done);
     }
+}
+
+/// Where the path has other letters, nothing of Windows is asked for the entry: the install stands,
+/// and no number of Windows is told.
+#[test]
+fn no_entry_for_a_path_with_other_letters() {
+    let mut pc = Fake::new();
+    pc.install_folder = "X:\\Programme\u{e4}\\CCOmem";
+
+    let ended = install(&mut pc, &carried(), Service::Auto);
+
+    assert_eq!(ended, Ended::from(Status::NoStartEntry));
+    assert_eq!(pc.calls.last().map(String::as_str), Some("add path"));
+    assert_eq!(pc.start_entry, None);
 }
 
 const REMOVED: [&str; 15] = [
@@ -752,7 +802,7 @@ const REMOVED: [&str; 15] = [
     "remove ccomemw.exe",
 ];
 
-const BEFORE_THE_FOLDERS: [&str; 7] = [
+const BEFORE_THE_FOLDERS: [&str; 8] = [
     "service?",
     "stop",
     "remove service",
@@ -760,6 +810,7 @@ const BEFORE_THE_FOLDERS: [&str; 7] = [
     "remove key",
     "remove path",
     "remove entry",
+    "remove from start menu",
 ];
 
 #[test]
@@ -788,7 +839,8 @@ fn a_removal_with_nothing_there_is_done() {
         pc.calls,
         all(&[
             &["service?", "raw false", "remove key", "remove path"],
-            &["remove entry", "inspect data", "inspect install"],
+            &["remove entry", "remove from start menu"],
+            &["inspect data", "inspect install"],
         ])
     );
 }
@@ -811,7 +863,8 @@ fn what_cannot_be_removed_is_named() {
 
         let left = match call.as_str() {
             "stop" | "remove service" => Left::SERVICE,
-            "raw false" | "remove key" | "remove path" | "remove entry" => Left::ENTRY,
+            "raw false" | "remove key" | "remove path" => Left::ENTRY,
+            "remove entry" | "remove from start menu" => Left::ENTRY,
             "remove data" => Left::DATA,
             _ => Left::PROGRAM_FOLDER,
         };
@@ -1004,7 +1057,7 @@ fn each_step_ends_with_its_own_numbers() {
         (0..300).filter(ends).collect()
     };
     for service in [Service::Auto, Service::Manual, Service::NoService] {
-        let expected = [0, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17];
+        let expected = [0, 5, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17];
         assert_eq!(numbers(Step::Install(service)), expected);
     }
     for switch in [Switch::On, Switch::Off] {

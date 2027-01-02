@@ -225,6 +225,15 @@ impl Machine for Pc {
         self.entry = false;
         Ok(())
     }
+    fn install_folder(&self) -> FolderPath {
+        FolderPath::new(r"X:\Program Files\CCOmem").expect("a full path")
+    }
+    fn write_start_entry(&mut self, _: &[u8]) -> Outcome<()> {
+        Ok(())
+    }
+    fn remove_start_entry(&mut self) -> Outcome<()> {
+        Ok(())
+    }
     fn set_raw(&mut self, _: bool) -> Outcome<()> {
         Ok(())
     }

@@ -351,7 +351,10 @@ pub const LOCAL_DATA_FOLDER_NOT_ASKED: &str = "<your local application data fold
 
 /// A program of CCOmem may be in the install folder, and may be running for the person.
 pub fn plan_end_the_app() -> String {
-    format!("Have the CCOmem that runs for this Windows account end. {PLAN_NOT_WITH_RIGHTS}")
+    format!(
+        "Have the CCOmem that runs for this Windows account end. Setup starts it again at its \
+         end. {PLAN_NOT_WITH_RIGHTS}"
+    )
 }
 
 /// The first step of an install where no program of CCOmem can be running.
@@ -549,6 +552,14 @@ pub fn plan_add_to_search_path(folder: &str) -> String {
     )
 }
 
+/// The entry in the Start menu. The command is the last thing in the line.
+pub fn plan_write_start_entry(file: &str, command: &str) -> String {
+    format!(
+        "Write CCOmem's entry in the Start menu, {file}. Only administrators can change it. Its \
+         command: {command}"
+    )
+}
+
 /// The folder of the person's own settings is not there.
 pub fn plan_make_settings_folder(folder: &str) -> String {
     format!("Make the folder {folder} for your own CCOmem settings. {PLAN_NOT_WITH_RIGHTS}")
@@ -578,8 +589,18 @@ pub fn plan_write_sign_in_entry(entry: &str, command: &str) -> String {
     format!("Write the sign-in entry {entry} for your Windows account. Its command: {command}")
 }
 
-/// The line after it: the install ends by starting CCOmem.
-pub const PLAN_START_APP: &str = "Start CCOmem with that command.";
+/// The last line of every plan: nothing is opened without being asked for.
+pub fn plan_ask_to_open() -> String {
+    format!("Ask in the last window whether to open CCOmem now. {PLAN_NOT_WITH_RIGHTS}")
+}
+
+/// The same after the line of the sign-in entry.
+pub fn plan_ask_to_open_or_start() -> String {
+    format!(
+        "Ask in the last window whether to open CCOmem now, and start it with that command when \
+         you only close the window. {PLAN_NOT_WITH_RIGHTS}"
+    )
+}
 
 /// CCOmem does not start when the person signs in.
 pub fn plan_remove_sign_in_entry(entry: &str) -> String {
@@ -933,8 +954,8 @@ mod tests {
             ),
             (
                 plan_end_the_app(),
-                "Have the CCOmem that runs for this Windows account end. If setup was started \
-                 with administrator rights, it leaves that out.",
+                "Have the CCOmem that runs for this Windows account end. Setup starts it again \
+                 at its end. If setup was started with administrator rights, it leaves that out.",
             ),
             (
                 plan_check_nothing_runs("X:\\Bravo"),
@@ -1018,6 +1039,11 @@ mod tests {
                  finds ccomem by its name.",
             ),
             (
+                plan_write_start_entry("X:\\Alpha.lnk", "COMMAND"),
+                "Write CCOmem's entry in the Start menu, X:\\Alpha.lnk. Only administrators can \
+                 change it. Its command: COMMAND",
+            ),
+            (
                 plan_make_settings_folder("X:\\Bravo"),
                 "Make the folder X:\\Bravo for your own CCOmem settings. If setup was started \
                  with administrator rights, it leaves that out.",
@@ -1038,8 +1064,15 @@ mod tests {
                 "Write the sign-in entry Alpha for your Windows account. Its command: COMMAND",
             ),
             (
-                PLAN_START_APP.to_string(),
-                "Start CCOmem with that command.",
+                plan_ask_to_open(),
+                "Ask in the last window whether to open CCOmem now. If setup was started with \
+                 administrator rights, it leaves that out.",
+            ),
+            (
+                plan_ask_to_open_or_start(),
+                "Ask in the last window whether to open CCOmem now, and start it with that \
+                 command when you only close the window. If setup was started with administrator \
+                 rights, it leaves that out.",
             ),
             (
                 plan_remove_sign_in_entry("Alpha"),

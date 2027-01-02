@@ -11,7 +11,8 @@
 use crate::carried::NAMES;
 use crate::names::{
     command, reader_words, FolderPath, ENTRY, FOLDER, QUIET_APP_FILE, READER_FILE, READER_FOLDER,
-    RUN_WORD, SERVICE, SETTINGS_FILE, SETUP_FILE, START_KEY, UNINSTALL_WORD,
+    RUN_WORD, SERVICE, SETTINGS_FILE, SETUP_FILE, SHOW_WORD, START_KEY, START_MENU_FILE,
+    START_MENU_FOLDERS, UNINSTALL_WORD,
 };
 use crate::sentences as say;
 use crate::words::{Choice, Service};
@@ -203,6 +204,18 @@ pub fn plan(facts: &Facts, choice: Choice) -> Vec<String> {
         UNINSTALL_WORD,
     )));
     steps.push(say::plan_add_to_search_path(&install));
+    let program_data = shown(
+        &facts.program_data_folder,
+        say::PROGRAM_DATA_FOLDER_NOT_ASKED,
+    );
+    let start_menu = START_MENU_FOLDERS
+        .iter()
+        .chain([&START_MENU_FILE])
+        .fold(program_data.to_string(), |path, name| inside(&path, name));
+    steps.push(say::plan_write_start_entry(
+        &start_menu,
+        &command(&install, QUIET_APP_FILE, SHOW_WORD),
+    ));
 
     // As the person, without administrator rights: their settings and their sign-in entry.
     match facts.settings_folder {
@@ -218,9 +231,10 @@ pub fn plan(facts: &Facts, choice: Choice) -> Vec<String> {
     if choice == Choice::StartWithWindows {
         let app_command = command(&install, QUIET_APP_FILE, RUN_WORD);
         steps.push(say::plan_write_sign_in_entry(ENTRY, &app_command));
-        steps.push(say::PLAN_START_APP.to_string());
+        steps.push(say::plan_ask_to_open_or_start());
     } else {
         steps.push(say::plan_remove_sign_in_entry(ENTRY));
+        steps.push(say::plan_ask_to_open());
     }
 
     steps
@@ -264,7 +278,9 @@ fn named(start: StartType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{plan, Facts, Seen, ServiceSeen, StartType};
-    use crate::names::{reader_command, sign_in_command, uninstall_command, FolderPath};
+    use crate::names::{
+        reader_command, sign_in_command, start_menu_command, uninstall_command, FolderPath,
+    };
     use crate::words::Choice;
 
     const RIGHTS: &str =
@@ -272,8 +288,8 @@ mod tests {
 
     /// Where a program of CCOmem may be there already, its end comes first.
     const APP_ENDS: &str = concat!(
-        "1. Have the CCOmem that runs for this Windows account end. If setup was started with ",
-        "administrator rights, it leaves that out.",
+        "1. Have the CCOmem that runs for this Windows account end. Setup starts it again at its ",
+        "end. If setup was started with administrator rights, it leaves that out.",
     );
     const THEN_RIGHTS: &str =
         "2. Ask Windows for administrator rights, once, unless setup was started with them.";
@@ -350,19 +366,29 @@ mod tests {
                 "menu after that finds ccomem by its name.",
             ),
             concat!(
-                r"12. Make the folder X:\People\alpha\Local Data\CCOmem for your own CCOmem ",
+                r"12. Write CCOmem's entry in the Start menu, X:\ProgramData",
+                r"\Microsoft\Windows\Start Menu\Programs\CCOmem.lnk. Only administrators can ",
+                "change it. Its command: ",
+                r#""X:\Program Files\CCOmem\ccomemw.exe" show"#,
+            ),
+            concat!(
+                r"13. Make the folder X:\People\alpha\Local Data\CCOmem for your own CCOmem ",
                 "settings. If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                r#"13. Keep your answer to the notice and "start" = "windows" in "#,
+                r#"14. Keep your answer to the notice and "start" = "windows" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                "14. Write the sign-in entry CCOmem for your Windows account. Its command: ",
+                "15. Write the sign-in entry CCOmem for your Windows account. Its command: ",
                 r#""X:\Program Files\CCOmem\ccomemw.exe" run"#,
             ),
-            "15. Start CCOmem with that command.",
+            concat!(
+                "16. Ask in the last window whether to open CCOmem now, and start it with that ",
+                "command when you only close the window. If setup was started with administrator ",
+                "rights, it leaves that out.",
+            ),
         ];
         assert_eq!(lines, expected);
     }
@@ -425,11 +451,21 @@ mod tests {
                 "menu after that finds ccomem by its name.",
             ),
             concat!(
-                r#"15. Keep your answer to the notice and "start" = "ask" in "#,
+                r"15. Write CCOmem's entry in the Start menu, X:\ProgramData",
+                r"\Microsoft\Windows\Start Menu\Programs\CCOmem.lnk. Only administrators can ",
+                "change it. Its command: ",
+                r#""X:\Program Files\CCOmem\ccomemw.exe" show"#,
+            ),
+            concat!(
+                r#"16. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
-            "16. Remove the sign-in entry CCOmem of your Windows account, if there is one.",
+            "17. Remove the sign-in entry CCOmem of your Windows account, if there is one.",
+            concat!(
+                "18. Ask in the last window whether to open CCOmem now. If setup was started ",
+                "with administrator rights, it leaves that out.",
+            ),
         ];
         assert_eq!(lines, expected);
     }
@@ -440,7 +476,7 @@ mod tests {
         let lines = plan(&nothing_there(), Choice::NoService);
 
         let with_a_service = plan(&nothing_there(), Choice::StartWhenAsked);
-        assert_eq!(lines.len(), 14);
+        assert_eq!(lines.len(), 16);
         assert_eq!(lines.len(), with_a_service.len());
         // All but the line of the service is as it is for "Start when I ask".
         for (at, (line, other)) in lines.iter().zip(&with_a_service).enumerate() {
@@ -454,16 +490,16 @@ mod tests {
             )
         );
         assert_eq!(
-            lines[12],
+            lines[13],
             concat!(
-                r#"13. Keep your answer to the notice and "start" = "ask" in "#,
+                r#"14. Keep your answer to the notice and "start" = "ask" in "#,
                 r"X:\People\alpha\Local Data\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             )
         );
         assert_eq!(
-            lines[13],
-            "14. Remove the sign-in entry CCOmem of your Windows account, if there is one."
+            lines[14],
+            "15. Remove the sign-in entry CCOmem of your Windows account, if there is one."
         );
     }
 
@@ -472,7 +508,7 @@ mod tests {
     fn without_a_service_the_old_one_goes() {
         let lines = plan(&all_there(StartType::OnDemand), Choice::NoService);
 
-        assert_eq!(lines.len(), 16);
+        assert_eq!(lines.len(), 18);
         assert_eq!(
             lines[3],
             concat!(
@@ -588,20 +624,30 @@ mod tests {
                 "from the Start menu after that finds ccomem by its name.",
             ),
             concat!(
-                r"15. Make the folder <your local application data folder>\CCOmem for your ",
+                r"15. Write CCOmem's entry in the Start menu, <the machine's program data folder>",
+                r"\Microsoft\Windows\Start Menu\Programs\CCOmem.lnk. Only administrators can ",
+                "change it. Its command: ",
+                r#""<the machine's program folder>\CCOmem\ccomemw.exe" show"#,
+            ),
+            concat!(
+                r"16. Make the folder <your local application data folder>\CCOmem for your ",
                 "own CCOmem settings, if it is not there (not looked at yet). If setup was ",
                 "started with administrator rights, it leaves that out.",
             ),
             concat!(
-                r#"16. Keep your answer to the notice and "start" = "windows" in "#,
+                r#"17. Keep your answer to the notice and "start" = "windows" in "#,
                 r"<your local application data folder>\CCOmem\settings.json.",
                 " If setup was started with administrator rights, it leaves that out.",
             ),
             concat!(
-                "17. Write the sign-in entry CCOmem for your Windows account. Its command: ",
+                "18. Write the sign-in entry CCOmem for your Windows account. Its command: ",
                 r#""<the machine's program folder>\CCOmem\ccomemw.exe" run"#,
             ),
-            "18. Start CCOmem with that command.",
+            concat!(
+                "19. Ask in the last window whether to open CCOmem now, and start it with that ",
+                "command when you only close the window. If setup was started with administrator ",
+                "rights, it leaves that out.",
+            ),
         ];
         assert_eq!(lines, expected);
     }
@@ -611,7 +657,7 @@ mod tests {
     fn nothing_looked_at_and_no_service() {
         let lines = plan(&Facts::not_looked_at(), Choice::NoService);
 
-        assert_eq!(lines.len(), 17);
+        assert_eq!(lines.len(), 19);
         assert_eq!(
             lines[11],
             concat!(
@@ -621,8 +667,8 @@ mod tests {
             )
         );
         assert_eq!(
-            lines[16],
-            "17. Remove the sign-in entry CCOmem of your Windows account, if there is one."
+            lines[17],
+            "18. Remove the sign-in entry CCOmem of your Windows account, if there is one."
         );
     }
 
@@ -751,8 +797,8 @@ mod tests {
         );
 
         assert_eq!(made.len(), there.len() + 1);
-        assert!(made[11].starts_with(r"12. Make the folder X:\People\alpha\Local Data\CCOmem "));
-        assert!(there[11].starts_with("12. Keep your answer to the notice and "));
+        assert!(made[12].starts_with(r"13. Make the folder X:\People\alpha\Local Data\CCOmem "));
+        assert!(there[12].starts_with("13. Keep your answer to the notice and "));
     }
 
     /// The commands in the lines are the ones that the rest of setup writes down.
@@ -777,7 +823,9 @@ mod tests {
             ". Its removal command: {}",
             uninstall_command(&install)
         )));
-        assert!(auto[13].ends_with(&format!(". Its command: {}", sign_in_command(&install))));
+        assert!(auto[14].ends_with(&format!(". Its command: {}", sign_in_command(&install))));
+        let opens = format!(". Its command: {}", start_menu_command(&install));
+        assert!(auto[11].ends_with(&opens) && manual[11].ends_with(&opens));
     }
 
     const EVERY_SEEN: [Seen; 3] = [Seen::NotLookedAt, Seen::Absent, Seen::Present];
@@ -845,7 +893,7 @@ mod tests {
                 Choice::NoService,
             ] {
                 let lines = plan(facts, choice);
-                assert!((13..=18).contains(&lines.len()), "{facts:?} {choice:?}");
+                assert!((15..=19).contains(&lines.len()), "{facts:?} {choice:?}");
                 // Where no program of CCOmem can be, none has to end.
                 let may_run = facts.install_folder != Seen::Absent
                     && facts.programs.iter().any(|seen| *seen != Seen::Absent);
@@ -888,6 +936,7 @@ mod tests {
                 assert!(folder < service && service < entry && entry < kept);
                 assert_eq!(service + 1, entry, "{lines:?}");
                 assert_eq!(entry + 1, at("Add the folder "), "{lines:?}");
+                assert_eq!(entry + 2, at("Write CCOmem's entry in the Start menu"));
 
                 // A command is the last thing in its line, and its path is in quotes.
                 for step in &steps {
@@ -897,8 +946,14 @@ mod tests {
                         let (path, words) = command[1..].split_once('"').expect("two quotes");
                         assert!(path.ends_with(".exe"), "{step:?}");
                         assert!(
-                            [" service", " service --on-demand", " uninstall", " run"]
-                                .contains(&words),
+                            [
+                                " service",
+                                " service --on-demand",
+                                " uninstall",
+                                " run",
+                                " show"
+                            ]
+                            .contains(&words),
                             "{step:?}"
                         );
                     } else {
@@ -908,14 +963,17 @@ mod tests {
 
                 // The end follows the choice.
                 let last = steps.last().expect("a last step");
+                let before = steps[steps.len() - 2];
+                assert!(last.starts_with("Ask in the last window whether to open CCOmem now"));
                 match choice {
                     Choice::StartWithWindows => {
-                        assert_eq!(*last, "Start CCOmem with that command.");
-                        assert!(steps[steps.len() - 2].starts_with("Write the sign-in entry"));
+                        assert!(last.contains(" start it with that command "));
+                        assert!(before.starts_with("Write the sign-in entry"));
                         assert!(steps[kept].contains("\"start\" = \"windows\""));
                     }
                     Choice::StartWhenAsked | Choice::NoService => {
-                        assert!(last.starts_with("Remove the sign-in entry"));
+                        assert!(!last.contains("command"));
+                        assert!(before.starts_with("Remove the sign-in entry"));
                         assert!(steps[kept].contains("\"start\" = \"ask\""));
                     }
                 }
